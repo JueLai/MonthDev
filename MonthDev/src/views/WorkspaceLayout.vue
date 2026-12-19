@@ -88,11 +88,11 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  height: 48px;
+  height: 42px;
   padding: 0 16px;
-  background: var(--inverse-bg);
-  border-bottom: 1px solid var(--inverse-border);
-  box-shadow: var(--shadow-bar);
+  background: var(--banner-bg);
+  border-bottom: 1px solid var(--banner-border);
+  box-shadow: var(--banner-shadow);
 }
 
 .workspace__left {
@@ -107,12 +107,15 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   width: 20px;
   height: 20px;
+  border: 1px solid var(--banner-logo-border);
   border-radius: 5px;
+  background: var(--banner-logo-bg);
+  box-shadow: var(--banner-logo-shadow);
 }
 
 .workspace__brand {
   flex-shrink: 0;
-  color: var(--inverse-text);
+  color: var(--banner-text);
   font-size: 13px;
   font-weight: 600;
 }
@@ -121,7 +124,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   width: 1px;
   height: 16px;
-  background: var(--inverse-surface);
+  background: var(--banner-divider);
 }
 
 .workspace__nav {
@@ -142,31 +145,33 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: 26px;
   padding: 0 10px;
   border-radius: 4px;
-  color: var(--inverse-text-muted);
+  color: var(--banner-text-muted);
   font-size: 13px;
   font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
   transition:
     background-color 150ms ease,
-    color 150ms ease;
+    color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .workspace__nav-item:hover {
-  background: var(--inverse-surface);
-  color: var(--inverse-text);
+  background: var(--banner-surface);
+  color: var(--banner-text);
 }
 
 .workspace__nav-item.is-active {
-  background: var(--inverse-surface-strong);
-  color: var(--inverse-text);
+  background: var(--banner-surface-strong);
+  color: var(--banner-surface-strong-text);
+  box-shadow: var(--banner-surface-strong-shadow);
 }
 
 .workspace__nav-item:focus-visible {
-  outline: 1px solid #7cb2ff;
+  outline: 1px solid var(--banner-focus);
   outline-offset: -1px;
 }
 

@@ -28,7 +28,7 @@ import { isDark, toggleTheme } from '../../utils/theme'
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: var(--inverse-text-muted);
+  color: var(--banner-text-muted);
   cursor: pointer;
   transition:
     background-color 150ms ease,
@@ -36,12 +36,12 @@ import { isDark, toggleTheme } from '../../utils/theme'
 }
 
 .theme-toggle:hover {
-  background: var(--inverse-surface);
-  color: var(--inverse-text);
+  background: var(--banner-surface);
+  color: var(--banner-text);
 }
 
 .theme-toggle:focus-visible {
-  outline: 1px solid #7cb2ff;
+  outline: 1px solid var(--banner-focus);
   outline-offset: -1px;
 }
 

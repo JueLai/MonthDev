@@ -51,7 +51,7 @@
   --solid-bg-active: #0a0c0f;
   --solid-text: #ffffff;
 
-  /* 反色区域（顶部栏、Tooltip） */
+  /* 反色区域（Tooltip 等） */
   --inverse-bg: #1b1d21;
   --inverse-bg-hover: #2c3037;
   --inverse-border: #0f1115;
@@ -59,6 +59,25 @@
   --inverse-text-muted: rgba(242, 244, 247, 0.66);
   --inverse-surface: rgba(242, 244, 247, 0.12);
   --inverse-surface-strong: rgba(242, 244, 247, 0.18);
+
+  /* 顶栏 Banner（浅色：浅底磨砂质感，与深色反色顶栏区分） */
+  --banner-bg:
+    radial-gradient(120% 240% at 0% 0%, rgba(37, 99, 235, 0.09), transparent 58%),
+    linear-gradient(180deg, #ffffff 0%, #f7f9fc 100%);
+  --banner-border: #dde3ec;
+  --banner-shadow: 0 1px 2px rgba(15, 17, 21, 0.04);
+  --banner-text: #0f1115;
+  --banner-text-muted: #4a5160;
+  --banner-divider: #e3e6ea;
+  --banner-surface: rgba(15, 17, 21, 0.055);
+  --banner-surface-strong: rgba(15, 17, 21, 0.09);
+  --banner-surface-strong-text: #0f1115;
+  --banner-surface-strong-border: transparent;
+  --banner-surface-strong-shadow: none;
+  --banner-logo-bg: #ffffff;
+  --banner-logo-border: #e3e6ea;
+  --banner-logo-shadow: 0 1px 2px rgba(15, 17, 21, 0.08);
+  --banner-focus: #2563eb;
 
   /* 阴影与遮罩 */
   --shadow-1: 0 1px 2px rgba(15, 15, 15, 0.06);
@@ -128,6 +147,23 @@
   --inverse-text-muted: rgba(232, 234, 238, 0.62);
   --inverse-surface: rgba(232, 234, 238, 0.1);
   --inverse-surface-strong: rgba(232, 234, 238, 0.16);
+
+  /* 顶栏 Banner（深色：反色深底） */
+  --banner-bg: #0e1014;
+  --banner-border: #05070a;
+  --banner-shadow: 0 6px 16px -12px rgba(0, 0, 0, 0.8);
+  --banner-text: #e8eaee;
+  --banner-text-muted: rgba(232, 234, 238, 0.62);
+  --banner-divider: rgba(232, 234, 238, 0.1);
+  --banner-surface: rgba(232, 234, 238, 0.1);
+  --banner-surface-strong: rgba(232, 234, 238, 0.16);
+  --banner-surface-strong-text: #e8eaee;
+  --banner-surface-strong-border: #05070a;
+  --banner-surface-strong-shadow: none;
+  --banner-logo-bg: transparent;
+  --banner-logo-border: transparent;
+  --banner-logo-shadow: none;
+  --banner-focus: #7cb2ff;
 
   --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.4);
   --shadow-2: 0 8px 28px rgba(0, 0, 0, 0.55);

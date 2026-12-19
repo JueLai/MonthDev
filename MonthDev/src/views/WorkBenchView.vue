@@ -490,11 +490,11 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
-  height: 48px;
+  height: 42px;
   padding: 0 16px;
-  background: var(--inverse-bg);
-  border-bottom: 1px solid var(--inverse-border);
-  box-shadow: var(--shadow-bar);
+  background: var(--banner-bg);
+  border-bottom: 1px solid var(--banner-border);
+  box-shadow: var(--banner-shadow);
 }
 
 .editor-header__left {
@@ -513,24 +513,27 @@ onBeforeUnmount(() => {
   height: 28px;
   padding: 0 10px;
   border-radius: 4px;
-  color: var(--inverse-text);
+  color: var(--banner-text);
   font-size: 13px;
   font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
-  transition: background-color 150ms ease;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
 }
 
 .editor-header__back:hover {
-  background: var(--inverse-surface);
+  background: var(--banner-surface);
 }
 
 .editor-header__back:active {
-  background: var(--inverse-surface-strong);
+  background: var(--banner-surface);
+  color: var(--banner-surface-strong-text);
 }
 
 .editor-header__back:focus-visible {
-  outline: 1px solid #7cb2ff;
+  outline: 1px solid var(--banner-focus);
   outline-offset: -1px;
 }
 
@@ -544,7 +547,7 @@ onBeforeUnmount(() => {
   border: 1px solid transparent;
   border-radius: 4px;
   background: transparent;
-  color: var(--inverse-text-muted);
+  color: var(--banner-text-muted);
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;
@@ -552,22 +555,24 @@ onBeforeUnmount(() => {
   transition:
     background-color 150ms ease,
     color 150ms ease,
-    border-color 150ms ease;
+    border-color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .editor-header__ai:hover {
-  background: var(--inverse-surface);
-  color: var(--inverse-text);
+  background: var(--banner-surface);
+  color: var(--banner-text);
 }
 
 .editor-header__ai.is-active {
-  border-color: var(--inverse-border);
-  background: var(--inverse-surface-strong);
-  color: var(--inverse-text);
+  border-color: var(--banner-surface-strong-border);
+  background: var(--banner-surface-strong);
+  color: var(--banner-surface-strong-text);
+  box-shadow: var(--banner-surface-strong-shadow);
 }
 
 .editor-header__ai:focus-visible {
-  outline: 1px solid #7cb2ff;
+  outline: 1px solid var(--banner-focus);
   outline-offset: -1px;
 }
 
@@ -584,7 +589,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   font-size: 13px;
   font-weight: 600;
-  color: var(--inverse-text);
+  color: var(--banner-text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -595,18 +600,20 @@ onBeforeUnmount(() => {
   }
 }
 
-.editor-header__logo {
+.editor-header .editor-header__logo {
   flex-shrink: 0;
   width: 20px;
   height: 20px;
+  border: 1px solid var(--banner-logo-border);
   border-radius: 5px;
-  background: transparent;
-  color: var(--inverse-text-muted);
+  background: var(--banner-logo-bg);
+  box-shadow: var(--banner-logo-shadow);
+  color: var(--banner-text-muted);
 }
 
 .editor-header__brand {
   flex-shrink: 0;
-  color: var(--inverse-text);
+  color: var(--banner-text);
   font-size: 13px;
   font-weight: 600;
 }
@@ -615,7 +622,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   width: 1px;
   height: 16px;
-  background: rgba(237, 234, 228, 0.16);
+  background: var(--banner-divider);
 }
 
 .editor-header__nav {
@@ -637,12 +644,12 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: 26px;
   padding: 0 10px;
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: var(--inverse-text-muted);
+  color: var(--banner-text-muted);
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;
@@ -650,21 +657,23 @@ onBeforeUnmount(() => {
   cursor: pointer;
   transition:
     background-color 150ms ease,
-    color 150ms ease;
+    color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .editor-header__nav-item:hover {
-  background: var(--inverse-surface);
-  color: var(--inverse-text);
+  background: var(--banner-surface);
+  color: var(--banner-text);
 }
 
 .editor-header__nav-item.is-active {
-  background: var(--inverse-surface-strong);
-  color: var(--inverse-text);
+  background: var(--banner-surface-strong);
+  color: var(--banner-surface-strong-text);
+  box-shadow: var(--banner-surface-strong-shadow);
 }
 
 .editor-header__nav-item:focus-visible {
-  outline: 1px solid #7cb2ff;
+  outline: 1px solid var(--banner-focus);
   outline-offset: -1px;
 }
 
