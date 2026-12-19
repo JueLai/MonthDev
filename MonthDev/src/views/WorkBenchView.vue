@@ -51,7 +51,26 @@ const projectId = computed(() =>
 )
 const projectName = ref('WorkBench')
 const projectLogo = `${import.meta.env.BASE_URL}favicon.svg`
-const chatOpen = ref(false)
+
+const CHAT_OPEN_KEY = 'monthdev.ai.open'
+
+function readChatOpen(): boolean {
+  try {
+    return localStorage.getItem(CHAT_OPEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const chatOpen = ref(readChatOpen())
+
+watch(chatOpen, (open) => {
+  try {
+    localStorage.setItem(CHAT_OPEN_KEY, open ? '1' : '0')
+  } catch {
+    // 本地存储不可用时忽略
+  }
+})
 
 const currentProject = computed(() => workspace.projectById(projectId.value) ?? null)
 
@@ -649,10 +668,21 @@ onBeforeUnmount(() => {
 
 .editor-splitter {
   position: relative;
+  z-index: 5;
   flex-shrink: 0;
-  width: 7px;
+  width: 0;
   cursor: col-resize;
   touch-action: none;
+}
+
+/* 拖拽热区以绝对定位覆盖在分界线上，不占据布局宽度，避免侧栏与编辑区之间出现空白 */
+.editor-splitter::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
 }
 
 .editor-splitter::after {
@@ -660,10 +690,11 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 3px;
+  left: -1px;
   width: 1px;
   background: var(--border);
   transition: background-color 150ms ease;
+  pointer-events: none;
 }
 
 .editor-splitter:hover::after,

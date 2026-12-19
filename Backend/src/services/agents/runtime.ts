@@ -19,7 +19,13 @@ import {
   executeTool,
   resolveToolDefs,
 } from './tools.js'
-import { AgentConfigError, type Dict, type ToolCall, type ToolOutcome } from './types.js'
+import { AgentConfigError, toolOutcome, type Dict, type ToolCall, type ToolOutcome } from './types.js'
+import {
+  runVerification,
+  verificationLines,
+  verificationText,
+  type VerifyResult,
+} from './verify.js'
 
 const ACTIVE_STATUSES = new Set(['queued', 'running'])
 const TERMINAL_STATUSES = new Set(['done', 'error', 'stopped'])
@@ -73,6 +79,9 @@ interface LiveRun {
   taskId: string
   agent: Dict
   task: Dict
+  /** 项目原始目录 */
+  projectRoot: string
+  /** 本次运行的隔离工作区（git worktree） */
   root: string
   provider: OpenAICompatibleProvider
   status: string
@@ -154,13 +163,22 @@ export class AgentRuntime {
       model: String(model.model ?? ''),
     })
 
-    const workspace = this.workspace.prepare(projectId, String(run.id), root)
+    let workspace: string
+    try {
+      workspace = this.workspace.prepare(projectId, String(run.id), root)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      store.updateRun(String(run.id), { status: 'error', error: message, ended_at: nowIso() })
+      throw error instanceof HttpError ? error : new HttpError(500, message)
+    }
+
     const live: LiveRun = {
       runId: String(run.id),
       projectId,
       taskId,
       agent,
       task: task as Dict,
+      projectRoot: root,
       root: path.resolve(workspace),
       provider,
       status: 'queued',
@@ -265,11 +283,15 @@ export class AgentRuntime {
         release()
       }
     } catch (error) {
-      if (error instanceof AgentConfigError) this.finish(live, 'error', error.message)
+      if (live.cancel.signal.aborted) this.finish(live, 'stopped', '运行已停止')
+      else if (error instanceof AgentConfigError) this.finish(live, 'error', error.message)
       else this.finish(live, 'error', `运行失败：${(error as Error).message}`)
     } finally {
       try {
-        this.workspace.cleanup(live.projectId, live.runId, live.root)
+        // 成功的运行保留 worktree 与分支，等待用户确认合并或丢弃
+        if (live.status !== 'done') {
+          this.workspace.cleanup(live.projectId, live.runId, live.projectRoot, live.root)
+        }
       } catch {
         // 清理失败不影响结果
       }
@@ -307,7 +329,7 @@ export class AgentRuntime {
       for (const text of live.pending) messages.push({ role: 'user', content: text })
       live.pending = []
 
-      const result = await live.provider.complete(messages)
+      const result = await live.provider.complete(messages, live.cancel.signal)
       live.tokensIn += result.input_tokens
       live.tokensOut += result.output_tokens
       if (result.input_tokens || result.output_tokens) {
@@ -366,6 +388,45 @@ export class AgentRuntime {
             progress: null,
             acceptance: null,
           }
+        } else if (call.name === 'finish') {
+          // 自动验收门槛：typecheck / build 未通过时不允许结束任务
+          const verification = await this.verify(live)
+          if (live.cancel.signal.aborted) {
+            this.finish(live, 'stopped', '运行已停止')
+            return
+          }
+          if (!verification.passed) {
+            const message = '自动验收未通过，请修复问题后重新调用 finish'
+            outcome = toolOutcome({
+              result: { error: message, verification },
+              tool: 'test',
+              title: '自动验收',
+              summary: message,
+              detail: { output: verificationLines(verification) },
+              state: 'error',
+            })
+          } else {
+            const context = createToolContext({
+              run_id: live.runId,
+              project_id: live.projectId,
+              root: live.root,
+              task: live.task,
+              runner: this.runner,
+              signal: live.cancel.signal,
+              acceptance: live.acceptance,
+              changed_files: live.changedFiles,
+              decisions: live.decisions,
+            })
+            const args: Dict = {
+              ...call.arguments,
+              verification:
+                String(call.arguments.verification ?? '').trim() || verificationText(verification),
+            }
+            outcome = await executeTool(call.name, args, context)
+            live.acceptance = context.acceptance
+            live.changedFiles = context.changed_files
+            live.decisions = context.decisions
+          }
         } else {
           const context = createToolContext({
             run_id: live.runId,
@@ -373,6 +434,7 @@ export class AgentRuntime {
             root: live.root,
             task: live.task,
             runner: this.runner,
+            signal: live.cancel.signal,
             acceptance: live.acceptance,
             changed_files: live.changedFiles,
             decisions: live.decisions,
@@ -421,6 +483,25 @@ export class AgentRuntime {
 
   // ------------------------------------------------------------ 内部工具
 
+  private async verify(live: LiveRun): Promise<VerifyResult> {
+    this.emit(live, 'verify.started', { message: '开始自动验收（typecheck / build）' })
+    const result = await runVerification(live.root, this.runner, live.cancel.signal)
+    this.emit(live, 'verify.finished', {
+      passed: result.passed,
+      skipped: result.skipped,
+      items: result.items.map((item) => ({
+        dir: item.dir,
+        script: item.script,
+        command: item.command,
+        exit_code: item.exit_code,
+        timed_out: item.timed_out,
+        ok: item.ok,
+        output: item.output.slice(-2000),
+      })),
+    })
+    return result
+  }
+
   private emit(live: LiveRun, eventType: string, data: Dict): void {
     const step = store.appendStep(live.runId, eventType, data)
     const event: Dict = {
@@ -435,43 +516,73 @@ export class AgentRuntime {
 
   private finish(live: LiveRun, status: string, message = ''): void {
     if (TERMINAL_STATUSES.has(live.status)) return
-    live.status = status
+
+    let finalStatus = status
+    let finalMessage = message
+    let committedFiles: string[] | null = null
+
+    if (finalStatus === 'done') {
+      const summary = live.finishSummary || '任务完成'
+      try {
+        const result = this.workspace.finalize(
+          live.projectId,
+          live.runId,
+          live.projectRoot,
+          live.root,
+          `feat(agent): ${summary}`
+        )
+        if (result.committed) committedFiles = result.files
+      } catch (error) {
+        finalStatus = 'error'
+        finalMessage = `提交运行改动失败：${(error as Error).message}`
+      }
+    }
+
+    live.status = finalStatus
     const timestamp = nowIso()
     const fields: store.RunUpdate = {
-      status,
+      status: finalStatus,
       ended_at: timestamp,
       tokens_in: live.tokensIn,
       tokens_out: live.tokensOut,
     }
 
-    if (status === 'done') {
+    if (finalStatus === 'done') {
       const summary = live.finishSummary || '任务完成'
       store.updateRun(live.runId, fields)
+      const filesChanged =
+        committedFiles && committedFiles.length ? committedFiles : [...live.changedFiles].sort()
       store.saveSummary({
         runId: live.runId,
         projectId: live.projectId,
         taskId: live.taskId,
         taskTitle: String(live.task.title ?? ''),
         summary,
-        filesChanged: [...live.changedFiles].sort(),
+        filesChanged,
         decisions: live.decisions,
         openQuestions: live.openQuestions,
         verification: live.verification,
         nextSteps: live.nextSteps,
       })
-      this.emit(live, 'run.finished', { status: 'done', summary })
+      this.emit(live, 'run.finished', {
+        status: 'done',
+        summary,
+        files_changed: filesChanged,
+        next_steps: live.nextSteps,
+        open_questions: live.openQuestions,
+      })
       return
     }
 
-    if (status === 'stopped') {
+    if (finalStatus === 'stopped') {
       store.updateRun(live.runId, fields)
-      this.emit(live, 'run.stopped', { message: message || '运行已停止' })
+      this.emit(live, 'run.stopped', { message: finalMessage || '运行已停止' })
       return
     }
 
-    fields.error = message
+    fields.error = finalMessage
     store.updateRun(live.runId, fields)
-    this.emit(live, 'run.error', { message })
+    this.emit(live, 'run.error', { message: finalMessage })
   }
 
   private signalDone(live: LiveRun): void {

@@ -109,23 +109,26 @@ export class OpenAICompatibleProvider {
     }
   }
 
-  private async post(messages: Dict[], stream: boolean): Promise<Response> {
+  private async post(messages: Dict[], stream: boolean, signal?: AbortSignal): Promise<Response> {
     const payload = this.payload(messages, stream)
+    const timeout = AbortSignal.timeout(DEFAULT_TIMEOUT_MS)
+    const combined = signal ? AbortSignal.any([timeout, signal]) : timeout
     try {
       return await fetch(endpoint(this.baseUrl), {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+        signal: combined,
       })
     } catch (error) {
+      if (signal?.aborted) throw new Error('对话已停止')
       throw new Error(`模型请求失败：${(error as Error).message}`)
     }
   }
 
   /** 一次性调用，返回完整结果。 */
-  async complete(messages: Dict[]): Promise<ProviderResult> {
-    const response = await this.post(messages, false)
+  async complete(messages: Dict[], signal?: AbortSignal): Promise<ProviderResult> {
+    const response = await this.post(messages, false, signal)
 
     if (response.status >= 400) {
       const detail = (await response.text()).slice(0, 600)
@@ -199,9 +202,10 @@ export class OpenAICompatibleProvider {
   /** 以 SSE 流式调用模型，逐段回调 content，最终返回完整结果。 */
   async streamComplete(
     messages: Dict[],
-    onDelta?: ((text: string) => void) | null
+    onDelta?: ((text: string) => void) | null,
+    signal?: AbortSignal
   ): Promise<ProviderResult> {
-    const response = await this.post(messages, true)
+    const response = await this.post(messages, true, signal)
 
     if (response.status >= 400) {
       const detail = (await response.text()).slice(0, 600)
@@ -271,7 +275,9 @@ export class OpenAICompatibleProvider {
 
     try {
       while (!done) {
+        if (signal?.aborted) throw new Error('对话已停止')
         const { value, done: streamDone } = await reader.read()
+        if (signal?.aborted) throw new Error('对话已停止')
         if (streamDone) break
         buffer += decoder.decode(value, { stream: true })
         let index = buffer.indexOf('\n')
@@ -286,6 +292,7 @@ export class OpenAICompatibleProvider {
       if (!done && buffer) handleLine(buffer)
     } catch (error) {
       if (error instanceof AgentConfigError) throw error
+      if (signal?.aborted) throw new Error('对话已停止')
       throw new Error(`模型请求失败：${(error as Error).message}`)
     } finally {
       reader.releaseLock()

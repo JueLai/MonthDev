@@ -1,8 +1,8 @@
-# 本地运行环境与工作区数据
-Env/
-WorkSpace/
-.screenshots/
-.trae/
+# 本地运行环境与工作区数据（仅匹配仓库根目录，避免误伤 src/components/workspace）
+/Env/
+/WorkSpace/
+/.screenshots/
+/.trae/
 
 # 后端运行时数据与密钥
 /.env

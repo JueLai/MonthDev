@@ -1,9 +1,10 @@
 /** Windows / 本机执行实现：命令不经 PTY，直接捕获 stdout/stderr。 */
 
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { statSync } from 'node:fs'
 
 import { settings } from '../../config.js'
+import { cleanupWorktree, commitWorktree, prepareWorktree } from '../agents/worktree.js'
 import type { CommandResult, ProcessRunner, WorkspaceManager } from './base.js'
 
 const IS_WINDOWS = process.platform === 'win32'
@@ -53,6 +54,22 @@ function argvOf(command: string): string[] {
   return ['/bin/bash', '-lc', command]
 }
 
+function killProcessTree(pid: number | undefined): void {
+  if (!pid) return
+  try {
+    if (IS_WINDOWS) {
+      spawnSync('taskkill', ['/pid', String(pid), '/f', '/t'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      })
+    } else {
+      process.kill(pid, 'SIGKILL')
+    }
+  } catch {
+    // 进程可能已退出
+  }
+}
+
 export class LocalProcessRunner implements ProcessRunner {
   describe(): Record<string, string> {
     if (IS_WINDOWS) {
@@ -61,7 +78,12 @@ export class LocalProcessRunner implements ProcessRunner {
     return { os: 'linux', shell: 'bash' }
   }
 
-  run(command: string, cwd: string, timeout?: number | null): Promise<CommandResult> {
+  run(
+    command: string,
+    cwd: string,
+    timeout?: number | null,
+    signal?: AbortSignal
+  ): Promise<CommandResult> {
     const started = performance.now()
     if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
       return Promise.resolve({
@@ -82,23 +104,34 @@ export class LocalProcessRunner implements ProcessRunner {
       let stdout = ''
       let stderr = ''
       let timedOut = false
+      let aborted = false
       let settled = false
+      let onAbort: (() => void) | null = null
 
       const child = spawn(argv[0] as string, argv.slice(1), {
         cwd,
         windowsHide: true,
       })
 
+      onAbort = (): void => {
+        if (settled || aborted) return
+        aborted = true
+        killProcessTree(child.pid)
+      }
+      if (signal?.aborted) onAbort()
+      else signal?.addEventListener('abort', onAbort, { once: true })
+
       const finish = (result: CommandResult): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        if (onAbort) signal?.removeEventListener('abort', onAbort)
         resolve(result)
       }
 
       const timer = setTimeout(() => {
         timedOut = true
-        child.kill()
+        killProcessTree(child.pid)
       }, timeoutSeconds * 1000)
 
       child.stdout?.on('data', (chunk: Buffer) => {
@@ -120,6 +153,18 @@ export class LocalProcessRunner implements ProcessRunner {
       })
       child.on('close', (code) => {
         const elapsed = Math.trunc(performance.now() - started)
+        if (aborted) {
+          finish({
+            command,
+            cwd,
+            exit_code: null,
+            stdout: limitOutput(stdout),
+            stderr: limitOutput(`${stderr}\n命令已停止`.trim()),
+            duration_ms: elapsed,
+            timed_out: false,
+          })
+          return
+        }
         if (timedOut) {
           finish({
             command,
@@ -147,12 +192,22 @@ export class LocalProcessRunner implements ProcessRunner {
 }
 
 export class LocalWorkspaceManager implements WorkspaceManager {
-  /** 个人版直接使用项目根目录。 */
-  prepare(_projectId: string, _runId: string, root: string): string {
-    return root
+  /** 每次运行在独立 git worktree + 分支中执行，不干扰项目当前工作区。 */
+  prepare(projectId: string, runId: string, root: string): string {
+    return prepareWorktree(projectId, runId, root)
   }
 
-  cleanup(_projectId: string, _runId: string, _workspace: string): void {
-    // 本地执行不做清理
+  finalize(
+    _projectId: string,
+    _runId: string,
+    _root: string,
+    workspace: string,
+    message: string
+  ): { committed: boolean; files: string[] } {
+    return commitWorktree(workspace, message)
+  }
+
+  cleanup(projectId: string, runId: string, root: string, _workspace: string): void {
+    cleanupWorktree(root, projectId, runId)
   }
 }

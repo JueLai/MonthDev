@@ -259,6 +259,14 @@ export function searchSummaries(projectId: string, query: string, limit = 8): Di
   }))
 }
 
+export function listActiveRuns(): Array<{ id: string; projectId: string }> {
+  return db
+    .select({ id: agentRuns.id, projectId: agentRuns.projectId })
+    .from(agentRuns)
+    .where(inArray(agentRuns.status, ACTIVE_STATUSES))
+    .all()
+}
+
 export function failOrphans(): number {
   const timestamp = nowIso()
   const result = db

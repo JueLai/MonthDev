@@ -13,7 +13,6 @@ import { OpenAICompatibleProvider } from './providers.js'
 import { TOOL_DEFS, TOOL_META, createToolContext, executeTool } from './tools.js'
 import { type Dict, type ToolCall, type ToolOutcome } from './types.js'
 
-const MAX_STEPS = 12
 const MAX_HISTORY = 40
 const APPROVAL_TIMEOUT = 600
 
@@ -150,7 +149,7 @@ async function askApproval(
   })
   const approved = await waitApproval(approvalId, signal)
   _pending.delete(approvalId)
-  emit({ type: 'approval_result', approval_id: approvalId, approved })
+  if (!signal.aborted) emit({ type: 'approval_result', approval_id: approvalId, approved })
   return approved
 }
 
@@ -193,7 +192,8 @@ async function runChat(
 
   try {
     let finished = false
-    for (let step = 0; step < MAX_STEPS; step += 1) {
+    const maxSteps = settings.chatMaxSteps
+    for (let step = 0; step < maxSteps; step += 1) {
       if (signal.aborted) {
         status = 'stopped'
         finished = true
@@ -206,7 +206,7 @@ async function runChat(
         break
       }
 
-      const result = await provider.streamComplete(messages, emitDelta)
+      const result = await provider.streamComplete(messages, emitDelta, signal)
       tokensIn += result.input_tokens
       tokensOut += result.output_tokens
       if (result.content) reply = result.content
@@ -240,6 +240,10 @@ async function runChat(
           let approved = true
           if (mode === 'agent' && approvalMode === 'ask' && APPROVAL_TOOLS.has(call.name)) {
             approved = await askApproval(call, tool, title, emit, signal)
+            if (!approved && signal.aborted) {
+              canceled = true
+              break
+            }
           }
 
           if (!approved) {
@@ -257,10 +261,13 @@ async function runChat(
               root,
               task: {},
               runner: _runner,
+              signal,
             })
             outcome = await executeTool(call.name, call.arguments, context)
           }
         }
+
+        if (canceled) break
 
         emit({
           type: 'tool_end',
@@ -271,6 +278,10 @@ async function runChat(
           state: outcome.state,
           detail: outcome.detail,
         })
+        if (signal.aborted) {
+          canceled = true
+          break
+        }
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -287,10 +298,13 @@ async function runChat(
 
     if (!finished) {
       status = 'error'
-      error = `达到最大步数（${MAX_STEPS}），对话未完成`
+      error = `达到最大步数（${maxSteps}），对话未完成`
     }
   } catch (caught) {
-    if ((caught as Error).name === 'AgentConfigError') {
+    if (signal.aborted) {
+      status = 'stopped'
+      error = ''
+    } else if ((caught as Error).name === 'AgentConfigError') {
       status = 'error'
       error = (caught as Error).message
     } else {

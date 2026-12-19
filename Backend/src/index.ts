@@ -6,8 +6,9 @@ import { ensureSchema } from './db/bootstrap.js'
 import { closeDatabase, describeDatabase } from './db/client.js'
 import { shutdown as shutdownApiTests } from './services/apiTests/index.js'
 import { ensureSeeded } from './services/agents/registry.js'
-import { failOrphans } from './services/agents/store.js'
-import { ensureStorage } from './services/projects.js'
+import { failOrphans, listActiveRuns } from './services/agents/store.js'
+import { cleanupWorktree } from './services/agents/worktree.js'
+import { ensureStorage, projectPath } from './services/projects.js'
 import { shutdownAll, startReaper } from './services/terminal/index.js'
 
 // Windows 传统控制台默认 GBK 代码页，切到 UTF-8 避免中文日志乱码
@@ -25,7 +26,16 @@ ensureSeeded()
 
 const app = await buildApp()
 startReaper()
+// 服务重启前未结束的运行会被标记为失败，同时清理它们残留的隔离工作区
+const orphanRuns = listActiveRuns()
 failOrphans()
+for (const stale of orphanRuns) {
+  try {
+    cleanupWorktree(projectPath(stale.projectId), stale.projectId, stale.id)
+  } catch {
+    // 项目目录不可用时忽略清理
+  }
+}
 
 async function shutdown(signal: string): Promise<void> {
   app.log.info(`收到 ${signal}，正在关闭`)

@@ -208,6 +208,7 @@ function approvalLabel(block: Extract<AiChatBlock, { type: 'tool' }>) {
   if (!block.approval) return ''
   if (block.approval.state === 'pending') return '等待审批'
   if (block.approval.state === 'approved') return '已允许'
+  if (block.approval.state === 'canceled') return '已取消'
   return '已拒绝'
 }
 
@@ -323,6 +324,11 @@ onMounted(async () => {
                   class="ai-chat__spin"
                 />
                 <Check v-else-if="block.state === 'done'" :size="12" class="ai-chat__ok" />
+                <Square
+                  v-else-if="block.state === 'stopped'"
+                  :size="10"
+                  class="ai-chat__stopped"
+                />
               </div>
 
               <div v-if="block.approval" class="ai-chat__approval">
@@ -722,6 +728,11 @@ onMounted(async () => {
 .ai-chat__ok {
   flex-shrink: 0;
   color: var(--success, #2f9e44);
+}
+
+.ai-chat__stopped {
+  flex-shrink: 0;
+  color: var(--text-subtle);
 }
 
 .ai-chat__approval {

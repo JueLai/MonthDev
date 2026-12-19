@@ -13,13 +13,26 @@ export interface CommandResult {
 export interface ProcessRunner {
   /** 返回 os/shell 等环境信息，用于注入提示词。 */
   describe(): Record<string, string>
-  /** 执行一次性命令并返回捕获结果。 */
-  run(command: string, cwd: string, timeout?: number | null): Promise<CommandResult>
+  /** 执行一次性命令并返回捕获结果；信号中止时终止进程树。 */
+  run(
+    command: string,
+    cwd: string,
+    timeout?: number | null,
+    signal?: AbortSignal
+  ): Promise<CommandResult>
 }
 
 export interface WorkspaceManager {
   /** 为一次运行准备工作区，返回实际执行目录。 */
   prepare(projectId: string, runId: string, root: string): string
-  /** 运行结束后清理工作区。 */
-  cleanup(projectId: string, runId: string, workspace: string): void
+  /** 运行成功后把工作区改动提交到运行分支，返回改动文件。 */
+  finalize(
+    projectId: string,
+    runId: string,
+    root: string,
+    workspace: string,
+    message: string
+  ): { committed: boolean; files: string[] }
+  /** 运行失败或取消时清理工作区。 */
+  cleanup(projectId: string, runId: string, root: string, workspace: string): void
 }

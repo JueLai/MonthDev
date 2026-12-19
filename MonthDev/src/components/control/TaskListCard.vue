@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { ListTodo, Plus, Sparkles, Trash2 } from 'lucide-vue-next'
+import { ListTodo, Play, Plus, Sparkles, Trash2 } from 'lucide-vue-next'
+import AgentRunDialog from './AgentRunDialog.vue'
 import ControlCard from './ControlCard.vue'
 import UiButton from '../ui/UiButton.vue'
 import UiConfirmDialog from '../ui/UiConfirmDialog.vue'
@@ -35,6 +36,8 @@ const aiBusy = ref(false)
 const pendingDelete = ref<ProjectTask | null>(null)
 const deleteVisible = ref(false)
 const deleting = ref(false)
+const runTask = ref<ProjectTask | null>(null)
+const runVisible = ref(false)
 
 const STATUS_LABELS: Record<TaskStatus, string> = {
   todo: '待办',
@@ -114,6 +117,11 @@ async function cycleStatus(task: ProjectTask) {
   } catch (error) {
     toast.error(getErrorMessage(error))
   }
+}
+
+function openRun(task: ProjectTask) {
+  runTask.value = task
+  runVisible.value = true
 }
 
 function askDelete(task: ProjectTask) {
@@ -236,12 +244,22 @@ watch(
             {{ PRIORITY_LABELS[task.priority] }}
           </span>
           <span v-if="task.source === 'ai'" class="task__source">AI</span>
+          <button type="button" class="task__run" title="执行任务" @click="openRun(task)">
+            <Play :size="12" />
+          </button>
           <button type="button" class="task__delete" title="删除任务" @click="askDelete(task)">
             <Trash2 :size="12" />
           </button>
         </div>
       </div>
     </div>
+
+    <AgentRunDialog
+      v-model:visible="runVisible"
+      :project-id="projectId"
+      :task="runTask"
+      @changed="load"
+    />
 
     <UiConfirmDialog
       v-model:visible="deleteVisible"
@@ -392,6 +410,31 @@ watch(
   color: var(--accent-text);
   font-size: 9px;
   line-height: 15px;
+}
+
+.task__run {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-subtle);
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.task:hover .task__run {
+  opacity: 1;
+}
+
+.task__run:hover {
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .task__delete {

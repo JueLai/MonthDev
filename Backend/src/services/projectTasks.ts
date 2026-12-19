@@ -89,6 +89,11 @@ function findRow(projectId: string, taskId: string): TaskRow {
   return row
 }
 
+export function getTask(projectId: string, taskId: string): ProjectTask {
+  getProject(projectId)
+  return toDict(findRow(projectId, taskId))
+}
+
 export function listTasks(projectId: string): ProjectTask[] {
   getProject(projectId)
   return db

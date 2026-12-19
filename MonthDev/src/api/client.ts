@@ -72,20 +72,10 @@ export function resolveApiAsset(url: string): string {
   return `${API_BASE}${url.slice(4)}`
 }
 
-/** POST 并按 SSE（data: 行）逐条回调服务端事件。 */
-export async function postStream(
-  path: string,
-  body: unknown,
+async function readSse(
+  response: Response,
   onEvent: (data: unknown) => void,
-  signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body ?? {}),
-    signal,
-  })
-
   if (!response.ok) {
     let detail = `请求失败（${response.status}）`
     try {
@@ -124,6 +114,36 @@ export async function postStream(
       index = buffer.indexOf('\n\n')
     }
   }
+}
+
+/** POST 并按 SSE（data: 行）逐条回调服务端事件。 */
+export async function postStream(
+  path: string,
+  body: unknown,
+  onEvent: (data: unknown) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+    signal,
+  })
+  await readSse(response, onEvent)
+}
+
+/** GET 并按 SSE（data: 行）逐条回调服务端事件。 */
+export async function getStream(
+  path: string,
+  onEvent: (data: unknown) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: 'GET',
+    headers: { Accept: 'text/event-stream' },
+    signal,
+  })
+  await readSse(response, onEvent)
 }
 
 export function getErrorMessage(error: unknown) {

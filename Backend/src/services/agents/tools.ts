@@ -294,6 +294,8 @@ export interface ToolContext {
   root: string
   task: Dict
   runner: ProcessRunner
+  /** 外部停止信号：用于中止正在执行的命令 */
+  signal?: AbortSignal
   acceptance: Dict[]
   changed_files: Set<string>
   decisions: Dict[]
@@ -310,6 +312,7 @@ export function createToolContext(init: {
   root: string
   task?: Dict
   runner: ProcessRunner
+  signal?: AbortSignal
   acceptance?: Dict[]
   changed_files?: Set<string>
   decisions?: Dict[]
@@ -320,6 +323,7 @@ export function createToolContext(init: {
     root: init.root,
     task: init.task ?? {},
     runner: init.runner,
+    signal: init.signal,
     acceptance: init.acceptance ?? [],
     changed_files: init.changed_files ?? new Set<string>(),
     decisions: init.decisions ?? [],
@@ -922,7 +926,8 @@ export async function executeTool(
         1,
         Math.min(Number(args.timeout ?? 0) || settings.agentCommandTimeout, 600)
       )
-      const result = await ctx.runner.run(command, cwd, timeout)
+      const result = await ctx.runner.run(command, cwd, timeout, ctx.signal)
+      if (ctx.signal?.aborted) throw new ToolError('命令已停止')
       const output = textLines(`${result.stdout}\n${result.stderr}`.trim())
       return toolOutcome({
         result: {

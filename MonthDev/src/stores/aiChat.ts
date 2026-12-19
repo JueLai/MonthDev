@@ -17,7 +17,7 @@ import {
 
 export interface AiToolApproval {
   id: string
-  state: 'pending' | 'approved' | 'rejected'
+  state: 'pending' | 'approved' | 'rejected' | 'canceled'
 }
 
 export type AiChatBlock =
@@ -28,7 +28,7 @@ export type AiChatBlock =
       tool: string
       title: string
       summary: string
-      state: 'running' | 'done' | 'error'
+      state: 'running' | 'done' | 'error' | 'stopped'
       detail: AiToolDetail | null
       approval: AiToolApproval | null
     }
@@ -141,6 +141,33 @@ export const useAiChatStore = defineStore('aiChat', () => {
     else message.blocks.push({ type: 'text', text })
   }
 
+  /** 把消息里仍在转圈的工具调用与待审批项收尾，避免停止后继续显示运行态。 */
+  function settleMessage(message: AiChatMessage, errorText = '') {
+    message.streaming = false
+    for (const block of message.blocks) {
+      if (block.type !== 'tool') continue
+      if (block.state === 'running') block.state = 'stopped'
+      if (block.approval?.state === 'pending') block.approval.state = 'canceled'
+    }
+    if (errorText && !message.error) message.error = errorText
+  }
+
+  function settleProject(projectId: string, errorText = '') {
+    const list = chats.value[projectId]
+    if (!list) return
+    for (const message of list) {
+      if (message.role !== 'assistant') continue
+      const active =
+        message.streaming ||
+        message.blocks.some(
+          (block) =>
+            block.type === 'tool' &&
+            (block.state === 'running' || block.approval?.state === 'pending'),
+        )
+      if (active) settleMessage(message, errorText)
+    }
+  }
+
   function historyFor(projectId: string): AiChatHistoryItem[] {
     const items: AiChatHistoryItem[] = []
     for (const message of messages(projectId)) {
@@ -213,13 +240,13 @@ export const useAiChatStore = defineStore('aiChat', () => {
           (item) => item.type === 'text' && item.text.trim(),
         )
         if (!hasText && event.text) appendText(message, event.text)
-        message.error = event.error || ''
-        message.streaming = false
+        settleMessage(message)
+        message.error = event.error || (event.status === 'stopped' ? '已停止' : '')
         return
       }
       if (event.type === 'error') {
+        settleMessage(message, event.message)
         message.error = event.message
-        message.streaming = false
       }
     })
   }
@@ -274,25 +301,34 @@ export const useAiChatStore = defineStore('aiChat', () => {
         controller.signal,
       )
     } catch (error) {
+      const aborted = controller.signal.aborted
       patchMessage(projectId, assistantId, (message) => {
-        message.error =
-          controller.signal.aborted && error instanceof DOMException
-            ? '已停止'
-            : error instanceof Error
-              ? error.message
-              : '请求失败，请稍后重试'
+        if (aborted) {
+          settleMessage(message, '已停止')
+          return
+        }
+        settleMessage(message)
+        message.error = error instanceof Error ? error.message : '请求失败，请稍后重试'
       })
     } finally {
-      delete controllers[projectId]
+      if (controllers[projectId] === controller) {
+        delete controllers[projectId]
+        busy.value = { ...busy.value, [projectId]: false }
+      }
       patchMessage(projectId, assistantId, (message) => {
+        if (controller.signal.aborted) settleMessage(message, '已停止')
         message.streaming = false
       })
-      busy.value = { ...busy.value, [projectId]: false }
     }
   }
 
   function stop(projectId: string) {
-    controllers[projectId]?.abort()
+    const controller = controllers[projectId]
+    if (!controller) return
+    controller.abort()
+    delete controllers[projectId]
+    busy.value = { ...busy.value, [projectId]: false }
+    settleProject(projectId, '已停止')
   }
 
   async function approve(projectId: string, approvalId: string, approved: boolean) {
