@@ -106,8 +106,12 @@ const bodyStyle = computed(() => {
   overflow: auto;
 }
 
-/* 窄屏不撑满栅格行时，填充卡片回到固定高度，内容内部滚动 */
-@media (max-width: 1100px) {
+/* 控制面板变窄、卡片不再撑满栅格行时，填充卡片回到固定高度，内容内部滚动 */
+@container control-panel (max-width: 1000px) {
+  .control-card.is-fill {
+    height: auto;
+  }
+
   .control-card.is-fill .control-card__body {
     flex: none;
     height: var(--card-body-height, 300px);

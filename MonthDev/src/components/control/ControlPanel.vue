@@ -52,6 +52,9 @@ const emit = defineEmits<{
   padding: 16px;
   overflow-y: auto;
   background: var(--bg);
+  /* 以面板自身宽度驱动卡片栅格，侧栏或 AI 面板挤压时也能正确折行 */
+  container-type: inline-size;
+  container-name: control-panel;
 }
 
 .control-panel__grid {
@@ -62,7 +65,7 @@ const emit = defineEmits<{
   align-items: stretch;
 }
 
-@media (min-width: 1101px) {
+@container control-panel (min-width: 1001px) {
   .control-panel__grid {
     grid-template-rows: auto minmax(336px, 1fr);
   }
@@ -92,7 +95,7 @@ const emit = defineEmits<{
   grid-column: span 7;
 }
 
-@media (max-width: 1100px) {
+@container control-panel (max-width: 1000px) {
   .is-info,
   .is-scripts {
     grid-column: span 6;
@@ -105,11 +108,8 @@ const emit = defineEmits<{
   }
 }
 
-@media (max-width: 720px) {
-  .control-panel {
-    padding: 12px;
-  }
-
+/* 面板过窄时全部改为单列，卡片各占一行 */
+@container control-panel (max-width: 640px) {
   .is-info,
   .is-scripts,
   .is-size,
