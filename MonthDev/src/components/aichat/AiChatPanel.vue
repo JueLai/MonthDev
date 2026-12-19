@@ -4,10 +4,12 @@ import {
   ArrowUp,
   Bot,
   ChevronDown,
+  FoldHorizontal,
   History,
   ListTree,
   LoaderCircle,
   MessageSquare,
+  Minimize2,
   Pencil,
   Plus,
   ShieldAlert,
@@ -16,12 +18,14 @@ import {
   Square,
   SquarePen,
   Trash2,
+  UnfoldHorizontal,
   X,
 } from 'lucide-vue-next'
 import UiButton from '../ui/UiButton.vue'
 import UiDialog from '../ui/UiDialog.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import AiChatBlockItem from './AiChatBlock.vue'
+import AiBrandWordmark from './AiBrandWordmark.vue'
 import AiMessageBar from './AiMessageBar.vue'
 import AiModelDialog from './AiModelDialog.vue'
 import { getErrorMessage } from '../../api/client'
@@ -30,9 +34,13 @@ import type { AiChatBlock, AiChatMessage } from '../../stores/aiChat'
 import { useAiChatStore } from '../../stores/aiChat'
 import { useToastStore } from '../../stores/toast'
 
-const props = defineProps<{ projectId: string }>()
+const props = withDefaults(defineProps<{ projectId: string; expanded?: boolean }>(), {
+  expanded: false,
+})
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'expand'): void
+  (e: 'restore'): void
   (e: 'open-file', path: string): void
   (e: 'open-diff', payload: { path: string; original: string; modified: string }): void
 }>()
@@ -43,15 +51,82 @@ const toast = useToastStore()
 const draft = ref('')
 const scroller = ref<HTMLElement | null>(null)
 const modelDialog = ref(false)
+const composer = ref<HTMLFormElement | null>(null)
+const input = ref<HTMLTextAreaElement | null>(null)
+
+/** 输入框默认高度，拖拽调高时作为最小高度 */
+const MIN_INPUT_HEIGHT = 40
+const inputHeight = ref(MIN_INPUT_HEIGHT)
+/** 输入框是否处于拖拽最大高度，用于视口变化时重新计算高度 */
+const inputMaxed = ref(false)
+const inputChrome = ref(0)
+
+function maxInputHeight() {
+  return Math.max(MIN_INPUT_HEIGHT, Math.round(window.innerHeight / 2) - inputChrome.value)
+}
+
+const CONTENT_WIDE_KEY = 'monthdev.ai.contentWide'
+
+function readContentWide() {
+  try {
+    return localStorage.getItem(CONTENT_WIDE_KEY) === '1'
+  } catch {
+    // 本地存储不可用时默认固定宽度居中
+    return false
+  }
+}
+
+/** 对话主体内容区：false 固定最大宽度居中，true 无限延展铺满面板 */
+const contentWide = ref(readContentWide())
+
+watch(contentWide, (wide) => {
+  try {
+    localStorage.setItem(CONTENT_WIDE_KEY, wide ? '1' : '0')
+  } catch {
+    // 本地存储不可用时忽略
+  }
+})
+
+function startInputResize(event: PointerEvent) {
+  if (event.button !== 0) return
+  const box = composer.value
+  const textarea = input.value
+  if (!box || !textarea) return
+
+  const startY = event.clientY
+  const startHeight = textarea.offsetHeight
+  // 除输入框外的工具栏等固定占用高度，用于确保整个输入框不超过页面一半
+  inputChrome.value = Math.max(0, box.offsetHeight - textarea.offsetHeight)
+  document.body.classList.add('is-resizing-row')
+
+  function handleMove(moveEvent: PointerEvent) {
+    const next = startHeight + startY - moveEvent.clientY
+    const maxHeight = maxInputHeight()
+    inputHeight.value = Math.min(maxHeight, Math.max(MIN_INPUT_HEIGHT, next))
+    inputMaxed.value = next >= maxHeight
+  }
+
+  function stopResize() {
+    window.removeEventListener('pointermove', handleMove)
+    window.removeEventListener('pointerup', stopResize)
+    document.body.classList.remove('is-resizing-row')
+  }
+
+  window.addEventListener('pointermove', handleMove)
+  window.addEventListener('pointerup', stopResize)
+}
 
 const MIN_WIDTH = 300
-const MAX_WIDTH = 760
+/** 分栏模式下左侧保留的最小宽度，继续拖宽则切换为仅显示对话面板 */
+const MIN_LEFT_WIDTH = 420
 const WIDTH_KEY = 'monthdev.ai.width'
 
 function readWidth() {
   try {
     const value = Number(localStorage.getItem(WIDTH_KEY))
-    if (Number.isFinite(value) && value >= MIN_WIDTH) return Math.min(value, MAX_WIDTH)
+    if (Number.isFinite(value) && value >= MIN_WIDTH) {
+      return Math.min(value, Math.max(MIN_WIDTH, window.innerWidth - MIN_LEFT_WIDTH))
+    }
   } catch {
     // 本地存储不可用时使用默认宽度
   }
@@ -59,9 +134,28 @@ function readWidth() {
 }
 
 const width = ref(readWidth())
+const viewportWidth = ref(window.innerWidth)
+
+/** 分栏模式下对话面板可拖到的最大宽度（超过后左侧区域收起） */
+function splitLimit() {
+  const sessions = sessionsOpen.value ? sessionsWidth.value : 0
+  return Math.max(MIN_WIDTH, viewportWidth.value - MIN_LEFT_WIDTH - sessions)
+}
+
+const maxWidth = computed(() => splitLimit())
 
 function setWidth(next: number) {
-  width.value = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, next))
+  width.value = Math.min(splitLimit(), Math.max(MIN_WIDTH, next))
+}
+
+function clampWidthToViewport() {
+  if (!props.expanded) width.value = Math.min(width.value, splitLimit())
+}
+
+function handleViewportResize() {
+  viewportWidth.value = window.innerWidth
+  clampWidthToViewport()
+  if (inputMaxed.value) inputHeight.value = maxInputHeight()
 }
 
 function persistWidth() {
@@ -73,14 +167,21 @@ function persistWidth() {
 }
 
 function startResize(event: PointerEvent) {
-  if (event.button !== 0) return
+  if (event.button !== 0 || props.expanded) return
 
   const startX = event.clientX
   const startWidth = width.value
   document.body.classList.add('is-resizing')
 
   function handleMove(moveEvent: PointerEvent) {
-    setWidth(startWidth + startX - moveEvent.clientX)
+    const next = startWidth + startX - moveEvent.clientX
+    // 拖到左侧区域无法保留最小宽度时，切换为仅保留对话面板
+    if (next > splitLimit()) {
+      stopResize()
+      emit('expand')
+      return
+    }
+    setWidth(next)
   }
 
   function stopResize() {
@@ -98,7 +199,12 @@ function handleResizeKey(event: KeyboardEvent) {
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
 
   event.preventDefault()
-  setWidth(width.value + (event.key === 'ArrowLeft' ? 16 : -16))
+  const next = width.value + (event.key === 'ArrowLeft' ? 16 : -16)
+  if (next > splitLimit()) {
+    emit('expand')
+    return
+  }
+  setWidth(next)
   persistWidth()
 }
 
@@ -194,6 +300,8 @@ const messages = computed(() => store.messages(props.projectId))
 const sessions = computed(() => store.sessionList(props.projectId))
 const activeSessionId = computed(() => store.activeSessionId(props.projectId))
 const busy = computed(() => store.isBusy(props.projectId))
+/** 新对话空状态下输入框垂直居中显示 */
+const composerCentered = computed(() => messages.value.length === 0)
 const currentMode = computed(() => store.mode(props.projectId))
 const currentApproval = computed(() => store.approvalMode(props.projectId))
 
@@ -374,6 +482,20 @@ watch(sessionsOpen, (open) => {
     // 本地存储不可用时忽略
   }
 })
+
+// 退出全宽模式恢复分栏时默认占视窗三分之一；其余情况把宽度收回到当前视口允许的分栏上限
+watch(
+  () => props.expanded,
+  (expanded, wasExpanded) => {
+    if (expanded) return
+    if (wasExpanded) {
+      width.value = Math.min(splitLimit(), Math.max(MIN_WIDTH, Math.round(viewportWidth.value / 3)))
+      persistWidth()
+      return
+    }
+    clampWidthToViewport()
+  },
+)
 
 const editingId = ref('')
 const editingTitle = ref('')
@@ -567,6 +689,7 @@ watch(
 
 onBeforeUnmount(() => {
   if (elapsedTimer !== undefined) window.clearInterval(elapsedTimer)
+  window.removeEventListener('resize', handleViewportResize)
 })
 
 /** 本轮执行耗时：结束后取记录值，流式过程中按当前时间实时计算 */
@@ -633,6 +756,7 @@ watch(
 )
 
 onMounted(async () => {
+  window.addEventListener('resize', handleViewportResize)
   try {
     await store.loadModels()
   } catch (error) {
@@ -643,14 +767,19 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="ai-chat-shell">
-    <aside class="ai-chat" :style="{ width: `${width}px` }">
+  <div class="ai-chat-shell" :class="{ 'is-expanded': expanded }">
+    <aside
+      class="ai-chat"
+      :class="{ 'is-wide-content': contentWide, 'is-composer-centered': composerCentered }"
+      :style="expanded ? undefined : { width: `${width}px` }"
+    >
       <div
+        v-if="!expanded"
         class="ai-chat__splitter"
         role="separator"
         aria-orientation="vertical"
         :aria-valuemin="MIN_WIDTH"
-        :aria-valuemax="MAX_WIDTH"
+        :aria-valuemax="maxWidth"
         :aria-valuenow="width"
         tabindex="0"
         @pointerdown.prevent="startResize"
@@ -680,6 +809,25 @@ onMounted(async () => {
           >
             <History :size="13" />
           </button>
+          <button
+            type="button"
+            class="ai-chat__icon"
+            :class="{ 'is-active': contentWide }"
+            :title="contentWide ? '内容区固定宽度居中' : '内容区延展至全宽'"
+            @click="contentWide = !contentWide"
+          >
+            <FoldHorizontal v-if="contentWide" :size="13" />
+            <UnfoldHorizontal v-else :size="13" />
+          </button>
+          <button
+            v-if="expanded"
+            type="button"
+            class="ai-chat__icon"
+            title="恢复分栏"
+            @click="emit('restore')"
+          >
+            <Minimize2 :size="13" />
+          </button>
           <button type="button" class="ai-chat__icon" title="关闭面板" @click="emit('close')">
             <X :size="14" />
           </button>
@@ -687,14 +835,6 @@ onMounted(async () => {
       </header>
 
       <div ref="scroller" class="ai-chat__body">
-        <p v-if="!messages.length" class="ai-chat__empty">
-          {{
-            currentMode === 'agent'
-              ? 'Agent 模式可以读取代码、修改文件并执行命令。描述你的需求，写操作与命令会按审批设置处理。'
-              : 'Chat 模式只读问答：可以阅读代码、搜索项目，但不会修改文件或执行命令。'
-          }}
-        </p>
-
         <template v-for="view in messageViews" :key="view.message.id">
           <div v-if="view.message.role === 'user'" class="ai-chat__user">
             <div v-if="view.message.images?.length" class="ai-chat__user-images">
@@ -789,7 +929,10 @@ onMounted(async () => {
       </div>
 
       <footer class="ai-chat__foot">
+        <AiBrandWordmark v-if="!messages.length" class="ai-chat__welcome" />
+        <p v-if="!messages.length" class="ai-chat__slogan">相信自己，剩下交给时间</p>
         <form
+          ref="composer"
           class="ai-chat__composer"
           :class="{ 'is-dragging': dragging }"
           @submit.prevent="submit()"
@@ -798,6 +941,14 @@ onMounted(async () => {
           @dragleave="handleDragLeave"
           @drop.prevent="handleDrop"
         >
+          <div
+            class="ai-chat__input-resize"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="拖拽调整输入框高度"
+            title="拖拽调整输入框高度"
+            @pointerdown.prevent="startInputResize"
+          />
           <input
             ref="fileInput"
             class="ai-chat__file"
@@ -823,9 +974,11 @@ onMounted(async () => {
           </div>
 
           <textarea
+            ref="input"
             v-model="draft"
             class="ai-chat__input"
             rows="2"
+            :style="{ height: `${inputHeight}px` }"
             :placeholder="
               dragging
                 ? '松开以上传图片'
@@ -1014,6 +1167,18 @@ onMounted(async () => {
   min-height: 0;
 }
 
+/* 全宽模式：隐藏左侧区域后对话面板占满剩余空间 */
+.ai-chat-shell.is-expanded {
+  flex: 1;
+  min-width: 0;
+}
+
+.ai-chat-shell.is-expanded .ai-chat {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
 .ai-chat {
   position: relative;
   display: flex;
@@ -1088,7 +1253,7 @@ onMounted(async () => {
   height: 22px;
   border-radius: 4px;
   background: var(--surface-hover);
-  color: var(--accent);
+  color: var(--text);
 }
 
 .ai-chat__name {
@@ -1362,11 +1527,18 @@ onMounted(async () => {
   overscroll-behavior: contain;
 }
 
-.ai-chat__empty {
-  margin: 0;
+.ai-chat__welcome {
+  margin: 0 0 14px;
+  user-select: none;
+}
+
+.ai-chat__slogan {
+  margin: 0 0 20px;
   color: var(--text-subtle);
-  font-size: 12px;
-  line-height: 1.7;
+  font-size: 13px;
+  letter-spacing: 0.14em;
+  text-align: center;
+  user-select: none;
 }
 
 .ai-chat__user {
@@ -1535,10 +1707,37 @@ onMounted(async () => {
 .ai-chat__foot {
   flex-shrink: 0;
   padding: 8px 10px 10px;
-  border-top: 1px solid var(--border);
+}
+
+/* 默认输入与输出区域限制最大宽度并居中，顶栏可切换为全宽延展 */
+.ai-chat:not(.is-wide-content) .ai-chat__body {
+  padding-right: max(16px, calc((100% - 760px) / 2));
+  padding-left: max(16px, calc((100% - 760px) / 2));
+}
+
+.ai-chat:not(.is-wide-content) .ai-chat__foot {
+  padding-right: max(10px, calc((100% - 760px) / 2));
+  padding-left: max(10px, calc((100% - 760px) / 2));
+}
+
+/* 新对话空状态下标题与输入框整体垂直居中 */
+.ai-chat.is-composer-centered .ai-chat__body {
+  display: none;
+}
+
+.ai-chat.is-composer-centered .ai-chat__foot {
+  margin-top: auto;
+  margin-bottom: auto;
+  transform: translateY(-70px);
+}
+
+/* 新对话空状态下输入框默认高度增加 40px */
+.ai-chat.is-composer-centered .ai-chat__input {
+  min-height: 80px;
 }
 
 .ai-chat__composer {
+  position: relative;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);
@@ -1547,6 +1746,36 @@ onMounted(async () => {
   transition:
     border-color 150ms ease,
     box-shadow 150ms ease;
+}
+
+/* 输入框顶部拖拽手柄：上下拖动调整输入框高度 */
+.ai-chat__input-resize {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  height: 8px;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.ai-chat__input-resize::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  width: 28px;
+  height: 2px;
+  margin-left: -14px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 150ms ease;
+}
+
+.ai-chat__input-resize:hover::after,
+.ai-chat__input-resize:active::after {
+  background: var(--border-strong);
 }
 
 .ai-chat__composer:focus-within {
@@ -1617,8 +1846,7 @@ onMounted(async () => {
   width: 100%;
   box-sizing: border-box;
   min-height: 40px;
-  max-height: 140px;
-  padding: 10px 10px 4px;
+  padding: 6px 10px 2px;
   border: none;
   background: transparent;
   color: var(--text);
@@ -1802,6 +2030,7 @@ onMounted(async () => {
   }
 
   .ai-chat__composer,
+  .ai-chat__input-resize::after,
   .ai-chat__tool-btn,
   .ai-chat__send {
     transition: none;

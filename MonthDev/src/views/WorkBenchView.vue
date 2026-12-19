@@ -55,6 +55,7 @@ const projectName = ref('WorkBench')
 const projectLogo = `${import.meta.env.BASE_URL}favicon.svg`
 
 const CHAT_OPEN_KEY = 'monthdev.ai.open'
+const CHAT_EXPANDED_KEY = 'monthdev.ai.expanded'
 
 function readChatOpen(): boolean {
   try {
@@ -64,11 +65,30 @@ function readChatOpen(): boolean {
   }
 }
 
+function readChatExpanded(): boolean {
+  try {
+    return localStorage.getItem(CHAT_EXPANDED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
 const chatOpen = ref(readChatOpen())
+/** 对话面板全宽模式：隐藏左侧目录与编辑区，仅保留对话面板 */
+const chatExpanded = ref(readChatExpanded())
 
 watch(chatOpen, (open) => {
   try {
     localStorage.setItem(CHAT_OPEN_KEY, open ? '1' : '0')
+  } catch {
+    // 本地存储不可用时忽略
+  }
+  if (!open) chatExpanded.value = false
+})
+
+watch(chatExpanded, (expanded) => {
+  try {
+    localStorage.setItem(CHAT_EXPANDED_KEY, expanded ? '1' : '0')
   } catch {
     // 本地存储不可用时忽略
   }
@@ -162,8 +182,14 @@ function openTerminal(sessionId: string) {
   selectSection('terminal')
 }
 
+/** 对话全宽时打开文件后恢复分栏，让编辑区重新可见 */
+function restoreChatSplit() {
+  if (chatExpanded.value) chatExpanded.value = false
+}
+
 /** 从控制面板打开脚本文件：在代码编辑器里新增并激活对应标签。 */
 function openScriptFile(path: string) {
+  restoreChatSplit()
   void store.openFile(path)
 }
 
@@ -287,7 +313,6 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="editor-header__right">
-        <span class="editor-header__title">{{ projectName }}</span>
         <button
           v-if="activeSection === 'code'"
           type="button"
@@ -307,7 +332,10 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div class="editor-body">
+    <div
+      class="editor-body"
+      :class="{ 'is-chat-expanded': activeSection === 'code' && chatOpen && chatExpanded }"
+    >
       <template v-if="activeSection === 'code'">
         <aside class="editor-sidebar" :style="{ width: `${sidebarWidth}px` }">
           <ExplorerHeader />
@@ -315,7 +343,7 @@ onBeforeUnmount(() => {
             class="editor-sidebar__tree"
             @contextmenu.prevent="store.openTreeMenu($event, null)"
           >
-            <FileTree :nodes="store.tree" />
+            <FileTree :nodes="store.tree" @open-file="restoreChatSplit" />
           </div>
         </aside>
 
@@ -456,6 +484,9 @@ onBeforeUnmount(() => {
       <AiChatPanel
         v-if="activeSection === 'code' && chatOpen"
         :project-id="projectId"
+        :expanded="chatExpanded"
+        @expand="chatExpanded = true"
+        @restore="chatExpanded = false"
         @close="chatOpen = false"
         @open-file="openScriptFile"
         @open-diff="openAiDiff"
@@ -584,22 +615,6 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.editor-header__title {
-  max-width: 240px;
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--banner-text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-@media (max-width: 1024px) {
-  .editor-header__title {
-    display: none;
-  }
-}
-
 .editor-header .editor-header__logo {
   flex-shrink: 0;
   width: 20px;
@@ -681,6 +696,12 @@ onBeforeUnmount(() => {
   display: flex;
   flex: 1;
   min-height: 0;
+}
+
+/* 对话全宽模式：隐藏编辑区与分隔条，保留左侧目录，点击文件恢复分栏 */
+.editor-body.is-chat-expanded .editor-splitter,
+.editor-body.is-chat-expanded .editor-main {
+  display: none;
 }
 
 .editor-sidebar {

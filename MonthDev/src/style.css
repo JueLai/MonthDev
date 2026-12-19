@@ -1,3 +1,12 @@
+/* 品牌字标字体：Syne（SIL Open Font License 1.1，可自由商用与再分发） */
+@font-face {
+  font-family: 'Syne';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/syne-latin-700.woff2') format('woff2');
+}
+
 html {
   background: var(--bg);
 }
@@ -120,6 +129,11 @@ body.fullscreen-route {
 
 body.is-resizing {
   cursor: col-resize;
+  user-select: none;
+}
+
+body.is-resizing-row {
+  cursor: row-resize;
   user-select: none;
 }
 

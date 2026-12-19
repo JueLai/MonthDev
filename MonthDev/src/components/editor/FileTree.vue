@@ -18,7 +18,16 @@ const props = withDefaults(
   },
 )
 
+const emit = defineEmits<{
+  (e: 'open-file', path: string): void
+}>()
+
 const store = useEditorStore()
+
+function openFile(path: string) {
+  void store.openFile(path)
+  emit('open-file', path)
+}
 
 const entry = computed(() => store.entryDialog)
 const createState = computed(() => {
@@ -104,7 +113,7 @@ function rowStyle(depth: number) {
         class="file-tree__item"
         :class="{ 'is-active': store.activePath === node.path }"
         :style="rowStyle(depth)"
-        @click="store.openFile(node.path)"
+        @click="openFile(node.path)"
         @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
         @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
       >
@@ -118,6 +127,7 @@ function rowStyle(depth: number) {
         :nodes="node.children"
         :depth="depth + 1"
         :parent-path="node.path"
+        @open-file="emit('open-file', $event)"
       />
     </li>
   </ul>
