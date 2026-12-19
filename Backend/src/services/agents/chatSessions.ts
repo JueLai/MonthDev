@@ -583,7 +583,12 @@ export function forkSession(sessionId: string, messageId = ''): ChatSessionDto {
   }
   if (needsDir) mkdirSync(path.join(settings.chatAttachmentDir, newId), { recursive: true })
 
-  const sessionTitle = `${source.title || '未命名对话'} · 副本`.slice(0, 120)
+  // 分叉标题在前缀序号上递增，如 (1)标题、(2)标题
+  const sourceTitle = source.title || '未命名对话'
+  const prefix = /^[（(](\d+)[）)]\s*(.*)$/.exec(sourceTitle)
+  const nextIndex = prefix ? Number(prefix[1]) + 1 : 1
+  const baseTitle = (prefix ? prefix[2] : sourceTitle) || '未命名对话'
+  const sessionTitle = `(${nextIndex})${baseTitle}`.slice(0, 120)
   const nextSession: SessionRow = {
     id: newId,
     projectId: source.projectId,

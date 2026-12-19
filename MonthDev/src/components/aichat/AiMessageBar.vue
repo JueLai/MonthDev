@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { Check, Copy, Gauge, GitFork, RotateCcw } from 'lucide-vue-next'
+import { Check, Copy, Gauge, RotateCcw, Split } from 'lucide-vue-next'
 import { useToastStore } from '../../stores/toast'
 import type { AiChatMessage } from '../../stores/aiChat'
 import type { AiModelConfig } from '../../api/aiChat'
@@ -162,7 +162,7 @@ function formatNumber(value: number): string {
           :disabled="busy"
           @click="emit('fork')"
         >
-          <GitFork :size="12" />
+          <Split :size="13" class="ai-chat__fork-icon" />
         </button>
       </div>
 
@@ -300,6 +300,12 @@ function formatNumber(value: number): string {
 .ai-chat__msg-action:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
+}
+
+/* lucide Split 顺时针旋转 90°，呈现水平主干向右上下分叉的分支图标 */
+.ai-chat__fork-icon {
+  flex-shrink: 0;
+  transform: rotate(90deg);
 }
 
 .ai-chat__context {
