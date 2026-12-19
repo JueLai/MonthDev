@@ -21,6 +21,7 @@ const TransferSchema = z.object({
   target: z.string(),
   mode: z.enum(['copy', 'move']),
 })
+const RevealSchema = z.object({ path: z.string().default('') })
 
 function sendFile(
   reply: FastifyReply,
@@ -99,5 +100,12 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
     const { projectId } = request.params as { projectId: string }
     const body = parseBody(TransferSchema, request.body)
     return service.transferEntry(projectId, body.source, body.target, body.mode)
+  })
+
+  app.post('/projects/:projectId/reveal', async (request) => {
+    const { projectId } = request.params as { projectId: string }
+    const body = parseBody(RevealSchema, request.body ?? {})
+    service.revealInExplorer(projectId, body.path)
+    return { ok: true }
   })
 }

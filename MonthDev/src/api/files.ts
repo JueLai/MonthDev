@@ -56,6 +56,13 @@ export function transferEntry(
   })
 }
 
+/** 在系统文件管理器中定位项目内的文件或目录。 */
+export function revealInExplorer(projectId: string, path: string): Promise<{ ok: boolean }> {
+  return api.post<{ ok: boolean }>(`/projects/${encodeURIComponent(projectId)}/reveal`, {
+    path,
+  })
+}
+
 /** 项目内静态文件的浏览器预览地址，用于在浏览器中打开 HTML。 */
 export function previewUrl(projectId: string, path: string): string {
   const encoded = path.split('/').map(encodeURIComponent).join('/')

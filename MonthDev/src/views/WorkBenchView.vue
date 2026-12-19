@@ -35,7 +35,9 @@ import { useTerminalStore } from '../stores/terminal'
 import { useWorkspaceStore } from '../stores/workspace'
 import { useVersionStore } from '../stores/version'
 import { detectLanguage, isHtmlFile, isImageFile, isMarkdownFile } from '../utils/language'
-import { previewUrl } from '../api/files'
+import { previewUrl, revealInExplorer } from '../api/files'
+import { getErrorMessage } from '../api/client'
+import { useToastStore } from '../stores/toast'
 import type { Project } from '../api/types'
 import { CONTROL_PANEL_PATH } from '../types/editor'
 
@@ -187,6 +189,17 @@ function handleUpdate(value: string) {
 function openInBrowser(path: string) {
   if (!projectId.value || !isHtmlFile(path)) return
   window.open(previewUrl(projectId.value, path), '_blank', 'noopener')
+}
+
+const toast = useToastStore()
+
+async function revealInExplorerAt(path: string) {
+  if (!projectId.value) return
+  try {
+    await revealInExplorer(projectId.value, path)
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  }
 }
 
 const MIN_SIDEBAR_WIDTH = 160
@@ -389,6 +402,7 @@ onBeforeUnmount(() => {
               @update:model-value="handleUpdate"
               @save="store.saveFile()"
               @open-in-browser="openInBrowser"
+              @reveal-in-explorer="revealInExplorerAt"
             />
           </template>
           <div v-else class="editor-empty">从左侧选择文件</div>

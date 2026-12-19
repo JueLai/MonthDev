@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import {
   cp,
@@ -18,6 +19,69 @@ import { projectPath, refreshProject } from './projects.js'
 export function resolvePath(projectId: string, relative: string): string {
   const root = projectPath(projectId)
   return resolveWithin(root, relative)
+}
+
+function quotePowerShell(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`
+}
+
+/**
+ * Windows：explorer.exe 由后台进程启动时，窗口常被系统前台锁挡住，只出现在任务栏而不弹出。
+ * 这里通过 PowerShell 打开资源管理器，再用 Win32 API 还原并激活对应窗口。
+ */
+function revealOnWindows(target: string, isDirectory: boolean): void {
+  const script = `
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class MonthDevWin32 { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); }'
+$target = ${quotePowerShell(target)}
+$isDir = $${isDirectory ? 'true' : 'false'}
+if ($isDir) { $launchArgs = '"' + $target + '"' } else { $launchArgs = '/select,"' + $target + '"' }
+Start-Process -FilePath 'explorer.exe' -ArgumentList $launchArgs
+$folder = if ($isDir) { $target } else { Split-Path -Parent $target }
+$shell = New-Object -ComObject Shell.Application
+for ($i = 0; $i -lt 24; $i++) {
+  Start-Sleep -Milliseconds 250
+  $win = @($shell.Windows()) | Where-Object { $_.Document -and $_.Document.Folder -and $_.Document.Folder.Self.Path -ieq $folder } | Select-Object -First 1
+  if ($win) {
+    $hwnd = [IntPtr]$win.HWND
+    [MonthDevWin32]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+    [MonthDevWin32]::ShowWindowAsync($hwnd, 9) | Out-Null
+    [MonthDevWin32]::SetForegroundWindow($hwnd) | Out-Null
+    [MonthDevWin32]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+    [MonthDevWin32]::ShowWindowAsync($hwnd, 9) | Out-Null
+    [MonthDevWin32]::SetForegroundWindow($hwnd) | Out-Null
+    break
+  }
+}
+`
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  // 注意：Windows 下 detached + windowsHide 会导致 PowerShell 静默不执行，这里不能加 detached
+  spawn(
+    'powershell.exe',
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+    { stdio: 'ignore', windowsHide: true }
+  ).unref()
+}
+
+/** 在系统文件管理器中定位文件或打开目录（Windows 资源管理器 / macOS 访达 / Linux 文件管理器）。 */
+export function revealInExplorer(projectId: string, relative = ''): void {
+  const target = resolvePath(projectId, relative)
+  const info = statSync(target, { throwIfNoEntry: false })
+  if (!info) throw new HttpError(404, '文件或目录不存在')
+
+  if (process.platform === 'win32') {
+    revealOnWindows(target, info.isDirectory())
+    return
+  }
+
+  if (process.platform === 'darwin') {
+    const args = info.isDirectory() ? [target] : ['-R', target]
+    spawn('open', args, { detached: true, stdio: 'ignore' }).unref()
+    return
+  }
+
+  const dir = info.isDirectory() ? target : path.dirname(target)
+  spawn('xdg-open', [dir], { detached: true, stdio: 'ignore' }).unref()
 }
 
 function sortEntries(a: { name: string; isFile: boolean }, b: { name: string; isFile: boolean }): number {

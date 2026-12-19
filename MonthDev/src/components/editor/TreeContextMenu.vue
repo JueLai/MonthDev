@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useEditorStore } from '../../stores/editor'
-import { previewUrl } from '../../api/files'
+import { useToastStore } from '../../stores/toast'
+import { getErrorMessage } from '../../api/client'
+import { previewUrl, revealInExplorer } from '../../api/files'
 import { isHtmlFile } from '../../utils/language'
+import { revealLabel } from '../../utils/platform'
 
 const props = defineProps<{
   mode?: 'code' | 'docs'
 }>()
 
 const store = useEditorStore()
+const toast = useToastStore()
 const docsMode = computed(() => props.mode === 'docs')
+const explorerLabel = revealLabel()
 
 const node = computed(() => {
   const path = store.treeMenu?.path
@@ -89,6 +94,18 @@ function openDiff() {
 
   store.openDiff(path)
   store.closeTreeMenu()
+}
+
+async function reveal() {
+  const path = store.treeMenu?.path ?? ''
+  const projectId = store.projectId
+  store.closeTreeMenu()
+  if (!projectId) return
+  try {
+    await revealInExplorer(projectId, path)
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  }
 }
 
 function handleGlobalKeydown(event: KeyboardEvent) {
@@ -185,6 +202,15 @@ onBeforeUnmount(() => {
         <button type="button" class="tree-menu__item" role="menuitem" @click="copyRelativePath">
           复制相对路径
         </button>
+        <button
+          v-if="!docsMode"
+          type="button"
+          class="tree-menu__item"
+          role="menuitem"
+          @click="reveal"
+        >
+          {{ explorerLabel }}
+        </button>
         <button type="button" class="tree-menu__item" role="menuitem" @click="rename">
           重命名
         </button>
@@ -221,6 +247,15 @@ onBeforeUnmount(() => {
           @click="openDiff"
         >
           查看差异
+        </button>
+        <button
+          v-if="!docsMode"
+          type="button"
+          class="tree-menu__item"
+          role="menuitem"
+          @click="reveal"
+        >
+          {{ explorerLabel }}
         </button>
         <button
           v-if="isHtml"

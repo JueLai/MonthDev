@@ -4,6 +4,7 @@ import * as monaco from '../../utils/monaco'
 import { getMonacoTheme } from '../../utils/monaco'
 import { isDark } from '../../utils/theme'
 import { isHtmlFile } from '../../utils/language'
+import { revealLabel } from '../../utils/platform'
 
 const props = defineProps<{
   path: string
@@ -17,6 +18,7 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
   (e: 'save'): void
   (e: 'open-in-browser', path: string): void
+  (e: 'reveal-in-explorer', path: string): void
 }>()
 
 const container = ref<HTMLDivElement | null>(null)
@@ -70,6 +72,14 @@ onMounted(() => {
     contextMenuGroupId: 'navigation',
     contextMenuOrder: 1,
     run: () => emit('open-in-browser', props.path),
+  })
+
+  editor.addAction({
+    id: 'monthdev.revealInExplorer',
+    label: revealLabel(),
+    contextMenuGroupId: 'navigation',
+    contextMenuOrder: 2,
+    run: () => emit('reveal-in-explorer', props.path),
   })
 
   editor.onDidChangeModelContent(() => {
