@@ -37,11 +37,55 @@ export type UpdateAiModelInput = Partial<AiModelOptions> & {
 
 export type AiChatMode = 'agent' | 'chat'
 export type AiApprovalMode = 'auto' | 'ask'
+export type AiChatMessageStatus = 'streaming' | 'done' | 'error' | 'stopped'
 
-export interface AiChatHistoryItem {
+export interface AiChatAttachment {
+  id: string
+  name: string
+  mime: string
+  size: number
+  url: string
+}
+
+export interface AiChatSession {
+  id: string
+  project_id: string
+  title: string
+  model_id: string
+  mode: AiChatMode
+  approval_mode: AiApprovalMode
+  tokens_in: number
+  tokens_out: number
+  created_at: string
+  updated_at: string
+}
+
+export interface AiChatMessageDto {
+  id: string
+  session_id: string
+  seq: number
   role: 'user' | 'assistant'
   content: string
-  images?: string[]
+  images: AiChatAttachment[]
+  blocks: unknown[]
+  status: AiChatMessageStatus
+  error: string
+  model_id: string
+  tokens_in: number
+  tokens_out: number
+  created_at: string
+  updated_at: string
+}
+
+export interface AiChatSessionDetail extends AiChatSession {
+  messages: AiChatMessageDto[]
+}
+
+export interface CreateAiChatSessionInput {
+  title?: string
+  model_id?: string
+  mode?: AiChatMode
+  approval_mode?: AiApprovalMode
 }
 
 export interface AiDiffLine {
@@ -61,6 +105,7 @@ export interface AiToolDetail {
 }
 
 export type AiChatEvent =
+  | { type: 'session'; session_id: string }
   | { type: 'delta'; text: string }
   | { type: 'tool_start'; id: string; tool: string; title: string; summary: string }
   | {
@@ -98,8 +143,7 @@ export interface AiChatRequest {
   mode: AiChatMode
   approval_mode: AiApprovalMode
   model_id: string
-  chat_id: string
-  history: AiChatHistoryItem[]
+  session_id: string
 }
 
 export function listAiModels(): Promise<AiModelConfig[]> {
@@ -132,6 +176,39 @@ export function testAiModel(input: {
   model_id?: string
 }): Promise<AiModelTestResult> {
   return api.post<AiModelTestResult>('/ai/models/test', input)
+}
+
+export function listAiChatSessions(projectId: string): Promise<AiChatSession[]> {
+  return api.get<AiChatSession[]>(
+    `/projects/${encodeURIComponent(projectId)}/chat/sessions`,
+  )
+}
+
+export function createAiChatSession(
+  projectId: string,
+  input: CreateAiChatSessionInput = {},
+): Promise<AiChatSession> {
+  return api.post<AiChatSession>(
+    `/projects/${encodeURIComponent(projectId)}/chat/sessions`,
+    input,
+  )
+}
+
+export function getAiChatSession(sessionId: string): Promise<AiChatSessionDetail> {
+  return api.get<AiChatSessionDetail>(
+    `/chat/sessions/${encodeURIComponent(sessionId)}`,
+  )
+}
+
+export function renameAiChatSession(sessionId: string, title: string): Promise<AiChatSession> {
+  return api.patch<AiChatSession>(
+    `/chat/sessions/${encodeURIComponent(sessionId)}`,
+    { title },
+  )
+}
+
+export function deleteAiChatSession(sessionId: string): Promise<void> {
+  return api.delete<void>(`/chat/sessions/${encodeURIComponent(sessionId)}`)
 }
 
 export function streamAiChat(

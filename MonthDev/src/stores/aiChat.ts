@@ -2,20 +2,26 @@ import { acceptHMRUpdate, defineStore } from 'pinia'
 import { ref } from 'vue'
 import {
   createAiModel,
+  deleteAiChatSession,
   deleteAiModel,
+  getAiChatSession,
+  listAiChatSessions,
   listAiModels,
+  renameAiChatSession,
   resolveAiApproval,
   streamAiChat,
   updateAiModel,
   type AiApprovalMode,
   type AiChatEvent,
-  type AiChatHistoryItem,
+  type AiChatMessageDto,
   type AiChatMode,
+  type AiChatSession,
   type AiModelConfig,
   type AiToolDetail,
   type CreateAiModelInput,
   type UpdateAiModelInput,
 } from '../api/aiChat'
+import { resolveApiAsset } from '../api/client'
 
 export interface AiToolApproval {
   id: string
@@ -48,6 +54,7 @@ export interface AiChatMessage {
 const MODEL_KEY = 'monthdev.ai.model'
 const MODES_KEY = 'monthdev.ai.modes'
 const APPROVAL_MODES_KEY = 'monthdev.ai.approvalModes'
+const ACTIVE_SESSIONS_KEY = 'monthdev.ai.activeSessions'
 
 let seq = 0
 
@@ -80,6 +87,21 @@ function readRecord<T extends string>(key: string, allowed: readonly T[]): Recor
   }
 }
 
+/** 读取“项目 -> 当前会话 ID”的本地记录。 */
+function readStringMap(key: string): Record<string, string> {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(key) || '{}')
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const result: Record<string, string> = {}
+    for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof value === 'string' && value) result[id] = value
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
 function writeRecord(key: string, value: Record<string, string>) {
   try {
     localStorage.setItem(key, JSON.stringify(value))
@@ -88,16 +110,81 @@ function writeRecord(key: string, value: Record<string, string>) {
   }
 }
 
+function draftKey(projectId: string): string {
+  return `draft:${projectId}`
+}
+
+function normalizeApproval(raw: unknown): AiToolApproval | null {
+  if (!raw || typeof raw !== 'object') return null
+  const value = raw as Record<string, unknown>
+  const id = typeof value.id === 'string' ? value.id : ''
+  const state = value.state
+  if (!id) return null
+  if (state !== 'pending' && state !== 'approved' && state !== 'rejected' && state !== 'canceled') {
+    return null
+  }
+  return { id, state }
+}
+
+/** 还原后端落库的渲染块 JSON，非法项直接丢弃。 */
+function normalizeBlocks(raw: unknown): AiChatBlock[] {
+  if (!Array.isArray(raw)) return []
+  const result: AiChatBlock[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const value = item as Record<string, unknown>
+    if (value.type === 'text' && typeof value.text === 'string') {
+      result.push({ type: 'text', text: value.text })
+      continue
+    }
+    if (value.type !== 'tool') continue
+    const state = value.state
+    result.push({
+      type: 'tool',
+      id: String(value.id ?? ''),
+      tool: String(value.tool ?? 'read'),
+      title: String(value.title ?? ''),
+      summary: String(value.summary ?? ''),
+      state: state === 'running' || state === 'error' || state === 'stopped' ? state : 'done',
+      detail: value.detail && typeof value.detail === 'object' ? (value.detail as AiToolDetail) : null,
+      approval: normalizeApproval(value.approval),
+    })
+  }
+  return result
+}
+
+/** 把落库消息转成界面消息；遗留的运行态与待审批状态统一收尾。 */
+function messageFromDto(item: AiChatMessageDto): AiChatMessage {
+  const blocks = normalizeBlocks(item.blocks)
+  for (const block of blocks) {
+    if (block.type !== 'tool') continue
+    if (block.state === 'running') block.state = 'stopped'
+    if (block.approval?.state === 'pending') block.approval.state = 'canceled'
+  }
+  return {
+    id: item.id,
+    role: item.role,
+    text: item.role === 'user' ? item.content : '',
+    images: (Array.isArray(item.images) ? item.images : [])
+      .map((image) => resolveApiAsset(image?.url || ''))
+      .filter(Boolean),
+    blocks,
+    error: item.error || '',
+    streaming: false,
+  }
+}
+
 export const useAiChatStore = defineStore('aiChat', () => {
   const models = ref<AiModelConfig[]>([])
   const selectedModelId = ref(readModel())
+  const sessions = ref<Record<string, AiChatSession[]>>({})
+  const activeSessionIds = ref<Record<string, string>>(readStringMap(ACTIVE_SESSIONS_KEY))
   const chats = ref<Record<string, AiChatMessage[]>>({})
   const busy = ref<Record<string, boolean>>({})
   const modes = ref<Record<string, AiChatMode>>(readRecord(MODES_KEY, ['agent', 'chat']))
   const approvalModes = ref<Record<string, AiApprovalMode>>(
     readRecord(APPROVAL_MODES_KEY, ['auto', 'ask']),
   )
-  const chatIds: Record<string, string> = {}
   const controllers: Record<string, AbortController> = {}
 
   function selectModel(modelId: string) {
@@ -156,8 +243,105 @@ export const useAiChatStore = defineStore('aiChat', () => {
     writeRecord(APPROVAL_MODES_KEY, approvalModes.value)
   }
 
+  // ------------------------------------------------------------ 会话
+
+  function sessionList(projectId: string): AiChatSession[] {
+    return sessions.value[projectId] ?? []
+  }
+
+  function activeSessionId(projectId: string): string {
+    return activeSessionIds.value[projectId] ?? ''
+  }
+
+  function currentKey(projectId: string): string {
+    return activeSessionId(projectId) || draftKey(projectId)
+  }
+
+  function setActiveSession(projectId: string, sessionId: string) {
+    activeSessionIds.value = { ...activeSessionIds.value, [projectId]: sessionId }
+    writeRecord(ACTIVE_SESSIONS_KEY, activeSessionIds.value)
+  }
+
+  function clearDraft(projectId: string) {
+    const key = draftKey(projectId)
+    if (!chats.value[key]) return
+    const next = { ...chats.value }
+    delete next[key]
+    chats.value = next
+  }
+
+  async function refreshSessions(projectId: string): Promise<AiChatSession[]> {
+    const list = await listAiChatSessions(projectId)
+    sessions.value = { ...sessions.value, [projectId]: list }
+    return list
+  }
+
+  async function loadSession(sessionId: string) {
+    const detail = await getAiChatSession(sessionId)
+    chats.value = {
+      ...chats.value,
+      [sessionId]: detail.messages.map(messageFromDto),
+    }
+  }
+
+  /** 首次进入项目：拉取会话列表并恢复上次选中的会话（没有则选最近一条）。 */
+  async function loadSessions(projectId: string) {
+    const list = await refreshSessions(projectId)
+    const saved = activeSessionId(projectId)
+    const target = list.some((item) => item.id === saved) ? saved : (list[0]?.id ?? '')
+    if (!target) {
+      setActiveSession(projectId, '')
+      return
+    }
+    setActiveSession(projectId, target)
+    await loadSession(target)
+  }
+
+  async function openSession(projectId: string, sessionId: string) {
+    if (busy.value[projectId]) return
+    setActiveSession(projectId, sessionId)
+    await loadSession(sessionId)
+  }
+
+  function newChat(projectId: string) {
+    if (busy.value[projectId]) return
+    setActiveSession(projectId, '')
+    clearDraft(projectId)
+  }
+
+  async function renameSession(projectId: string, sessionId: string, title: string) {
+    const updated = await renameAiChatSession(sessionId, title)
+    sessions.value = {
+      ...sessions.value,
+      [projectId]: sessionList(projectId).map((item) =>
+        item.id === sessionId ? { ...item, ...updated } : item,
+      ),
+    }
+    return updated
+  }
+
+  async function deleteSession(projectId: string, sessionId: string) {
+    if (busy.value[projectId]) return
+    await deleteAiChatSession(sessionId)
+    const next = sessionList(projectId).filter((item) => item.id !== sessionId)
+    sessions.value = { ...sessions.value, [projectId]: next }
+
+    const nextChats = { ...chats.value }
+    delete nextChats[sessionId]
+    chats.value = nextChats
+
+    if (activeSessionId(projectId) === sessionId) {
+      const fallback = next[0]?.id ?? ''
+      setActiveSession(projectId, fallback)
+      if (fallback) await loadSession(fallback)
+      else clearDraft(projectId)
+    }
+  }
+
+  // ------------------------------------------------------------ 消息
+
   function messages(projectId: string) {
-    return chats.value[projectId] ?? []
+    return chats.value[currentKey(projectId)] ?? []
   }
 
   function isBusy(projectId: string) {
@@ -169,7 +353,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     messageId: string,
     updater: (message: AiChatMessage) => void,
   ) {
-    const target = chats.value[projectId]?.find((item) => item.id === messageId)
+    const target = chats.value[currentKey(projectId)]?.find((item) => item.id === messageId)
     if (target) updater(target)
   }
 
@@ -192,7 +376,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
 
   function settleProject(projectId: string, errorText = '') {
-    const list = chats.value[projectId]
+    const list = chats.value[currentKey(projectId)]
     if (!list) return
     for (const message of list) {
       if (message.role !== 'assistant') continue
@@ -207,32 +391,21 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
   }
 
-  function historyFor(projectId: string): AiChatHistoryItem[] {
-    const items: AiChatHistoryItem[] = []
-    for (const message of messages(projectId)) {
-      if (message.role === 'user') {
-        const text = message.text.trim()
-        const images = message.images ?? []
-        if (text || images.length) {
-          items.push({
-            role: 'user',
-            content: text,
-            ...(images.length ? { images: [...images] } : {}),
-          })
-        }
-        continue
-      }
-      const text = message.blocks
-        .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-        .map((block) => block.text)
-        .join('\n')
-        .trim()
-      if (text) items.push({ role: 'assistant', content: text })
-    }
-    return items.slice(-40)
-  }
-
   function applyEvent(projectId: string, messageId: string, event: AiChatEvent) {
+    if (event.type === 'session') {
+      if (!activeSessionId(projectId)) {
+        const key = draftKey(projectId)
+        const list = chats.value[key] ?? []
+        const next = { ...chats.value }
+        delete next[key]
+        next[event.session_id] = list
+        chats.value = next
+        setActiveSession(projectId, event.session_id)
+        void refreshSessions(projectId).catch(() => undefined)
+      }
+      return
+    }
+
     patchMessage(projectId, messageId, (message) => {
       if (event.type === 'delta') {
         appendText(message, event.text)
@@ -303,15 +476,14 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const attachments = images.filter(Boolean)
     if ((!content && attachments.length === 0) || busy.value[projectId]) return
 
-    const history = historyFor(projectId)
-    const chatId = chatIds[projectId] ?? uid('chat')
-    chatIds[projectId] = chatId
+    const key = currentKey(projectId)
+    const sessionId = activeSessionId(projectId)
     const assistantId = uid('msg')
 
     chats.value = {
       ...chats.value,
-      [projectId]: [
-        ...messages(projectId),
+      [key]: [
+        ...(chats.value[key] ?? []),
         {
           id: uid('msg'),
           role: 'user',
@@ -345,8 +517,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
           mode: mode(projectId),
           approval_mode: approvalMode(projectId),
           model_id: selectedModelId.value,
-          chat_id: chatId,
-          history,
+          session_id: sessionId,
         },
         (event) => applyEvent(projectId, assistantId, event),
         controller.signal,
@@ -370,6 +541,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
         if (controller.signal.aborted) settleMessage(message, '已停止')
         message.streaming = false
       })
+      void refreshSessions(projectId).catch(() => undefined)
     }
   }
 
@@ -400,14 +572,6 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
   }
 
-  function reset(projectId: string) {
-    controllers[projectId]?.abort()
-    delete chatIds[projectId]
-    const next = { ...chats.value }
-    delete next[projectId]
-    chats.value = next
-  }
-
   return {
     models,
     selectedModelId,
@@ -420,12 +584,18 @@ export const useAiChatStore = defineStore('aiChat', () => {
     setMode,
     approvalMode,
     setApprovalMode,
+    sessionList,
+    activeSessionId,
+    loadSessions,
+    openSession,
+    newChat,
+    renameSession,
+    deleteSession,
     messages,
     isBusy,
     send,
     stop,
     approve,
-    reset,
   }
 })
 

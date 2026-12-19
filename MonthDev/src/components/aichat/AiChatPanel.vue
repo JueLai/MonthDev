@@ -3,8 +3,11 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
   ArrowUp,
   Check,
+  ChevronDown,
   FileText,
+  History,
   LoaderCircle,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -16,9 +19,11 @@ import {
 } from 'lucide-vue-next'
 import MarkdownIt from 'markdown-it'
 import UiButton from '../ui/UiButton.vue'
+import UiDialog from '../ui/UiDialog.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import AiModelDialog from './AiModelDialog.vue'
 import { getErrorMessage } from '../../api/client'
+import type { AiChatSession } from '../../api/aiChat'
 import type { AiChatBlock } from '../../stores/aiChat'
 import { useAiChatStore } from '../../stores/aiChat'
 import { useToastStore } from '../../stores/toast'
@@ -91,6 +96,84 @@ function handleResizeKey(event: KeyboardEvent) {
   persistWidth()
 }
 
+const SESSIONS_WIDTH_KEY = 'monthdev.ai.sessionsWidth'
+const SESSIONS_OPEN_KEY = 'monthdev.ai.sessionsOpen'
+const MIN_SESSIONS_WIDTH = 150
+const MAX_SESSIONS_WIDTH = 420
+const DEFAULT_SESSIONS_WIDTH = 240
+
+function readSessionsWidth() {
+  try {
+    const value = Number(localStorage.getItem(SESSIONS_WIDTH_KEY))
+    if (Number.isFinite(value) && value >= MIN_SESSIONS_WIDTH) {
+      return Math.min(value, MAX_SESSIONS_WIDTH)
+    }
+  } catch {
+    // 本地存储不可用时使用默认宽度
+  }
+  return DEFAULT_SESSIONS_WIDTH
+}
+
+function readSessionsOpen() {
+  try {
+    return localStorage.getItem(SESSIONS_OPEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const sessionsWidth = ref(readSessionsWidth())
+
+function persistSessionsWidth() {
+  try {
+    localStorage.setItem(SESSIONS_WIDTH_KEY, String(sessionsWidth.value))
+  } catch {
+    // 本地存储不可用时忽略
+  }
+}
+
+function startSessionsResize(event: PointerEvent) {
+  if (event.button !== 0) return
+
+  const startX = event.clientX
+  const startWidth = sessionsWidth.value
+  document.body.classList.add('is-resizing')
+
+  function handleMove(moveEvent: PointerEvent) {
+    // 会话列表在右侧，分隔条向左拖变宽
+    const next = startWidth + (startX - moveEvent.clientX)
+    if (next < MIN_SESSIONS_WIDTH) {
+      sessionsOpen.value = false
+      stopResize()
+      return
+    }
+    sessionsWidth.value = Math.min(MAX_SESSIONS_WIDTH, next)
+  }
+
+  function stopResize() {
+    window.removeEventListener('pointermove', handleMove)
+    window.removeEventListener('pointerup', stopResize)
+    document.body.classList.remove('is-resizing')
+    persistSessionsWidth()
+  }
+
+  window.addEventListener('pointermove', handleMove)
+  window.addEventListener('pointerup', stopResize)
+}
+
+function handleSessionsResizeKey(event: KeyboardEvent) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+
+  event.preventDefault()
+  const next = sessionsWidth.value + (event.key === 'ArrowLeft' ? 16 : -16)
+  if (next < MIN_SESSIONS_WIDTH) {
+    sessionsOpen.value = false
+    return
+  }
+  sessionsWidth.value = Math.min(MAX_SESSIONS_WIDTH, next)
+  persistSessionsWidth()
+}
+
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
 const linkOpen =
   markdown.renderer.rules.link_open ??
@@ -116,6 +199,8 @@ const APPROVAL_OPTIONS = [
 ] as const
 
 const messages = computed(() => store.messages(props.projectId))
+const sessions = computed(() => store.sessionList(props.projectId))
+const activeSessionId = computed(() => store.activeSessionId(props.projectId))
 const busy = computed(() => store.isBusy(props.projectId))
 const currentMode = computed(() => store.mode(props.projectId))
 const currentApproval = computed(() => store.approvalMode(props.projectId))
@@ -300,9 +385,127 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
-function clear() {
+const sessionsOpen = ref(readSessionsOpen())
+
+watch(sessionsOpen, (open) => {
+  try {
+    localStorage.setItem(SESSIONS_OPEN_KEY, open ? '1' : '0')
+  } catch {
+    // 本地存储不可用时忽略
+  }
+})
+
+const editingId = ref('')
+const editingTitle = ref('')
+const editingInput = ref<HTMLInputElement | null>(null)
+const deleteTarget = ref<AiChatSession | null>(null)
+const deleting = ref(false)
+let renameBusy = false
+
+function setEditingInput(element: unknown) {
+  editingInput.value = element instanceof HTMLInputElement ? element : null
+}
+
+function formatSessionTime(value: string) {
+  const time = new Date(value)
+  if (Number.isNaN(time.getTime())) return ''
+  const now = new Date()
+  const sameDay =
+    time.getFullYear() === now.getFullYear() &&
+    time.getMonth() === now.getMonth() &&
+    time.getDate() === now.getDate()
+  const hh = String(time.getHours()).padStart(2, '0')
+  const mm = String(time.getMinutes()).padStart(2, '0')
+  if (sameDay) return `${hh}:${mm}`
+  return `${time.getMonth() + 1}/${time.getDate()}`
+}
+
+function startNewChat() {
   if (busy.value) return
-  store.reset(props.projectId)
+  store.newChat(props.projectId)
+  editingId.value = ''
+  deleteTarget.value = null
+}
+
+async function selectSession(sessionId: string) {
+  if (busy.value || sessionId === activeSessionId.value) return
+  try {
+    await store.openSession(props.projectId, sessionId)
+    editingId.value = ''
+    void scrollToBottom()
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  }
+}
+
+async function startRename(session: AiChatSession) {
+  if (busy.value) return
+  editingId.value = session.id
+  editingTitle.value = session.title || '新对话'
+  await nextTick()
+  editingInput.value?.focus()
+  editingInput.value?.select()
+}
+
+function cancelRename() {
+  editingId.value = ''
+}
+
+async function commitRename() {
+  const sessionId = editingId.value
+  if (!sessionId || renameBusy) return
+  const title = editingTitle.value.trim()
+  editingId.value = ''
+  if (!title) return
+  const current = sessions.value.find((item) => item.id === sessionId)
+  if (current && current.title === title) return
+  renameBusy = true
+  try {
+    await store.renameSession(props.projectId, sessionId, title)
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  } finally {
+    renameBusy = false
+  }
+}
+
+function askDelete(session: AiChatSession) {
+  if (busy.value) return
+  deleteTarget.value = session
+}
+
+function cancelDelete() {
+  if (deleting.value) return
+  deleteTarget.value = null
+}
+
+function handleDeleteVisible(value: boolean) {
+  if (!value) cancelDelete()
+}
+
+async function confirmDelete() {
+  const target = deleteTarget.value
+  if (!target || deleting.value) return
+  deleting.value = true
+  try {
+    await store.deleteSession(props.projectId, target.id)
+    deleteTarget.value = null
+    if (editingId.value === target.id) editingId.value = ''
+    void scrollToBottom()
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  } finally {
+    deleting.value = false
+  }
+}
+
+async function loadProjectChats(projectId: string) {
+  try {
+    await store.loadSessions(projectId)
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  }
+  void scrollToBottom()
 }
 
 async function decide(approvalId: string, approved: boolean) {
@@ -333,6 +536,22 @@ function approvalLabel(block: Extract<AiChatBlock, { type: 'tool' }>) {
   return '已拒绝'
 }
 
+/** 是否包含可折叠的下发输出（命令、输出日志或改动差异） */
+function hasToolDetail(block: Extract<AiChatBlock, { type: 'tool' }>) {
+  const detail = block.detail
+  return Boolean(detail?.command || detail?.output?.length || detail?.diff?.length)
+}
+
+/** 记录用户手动展开的工具块，默认全部折叠 */
+const expandedTools = ref<Set<string>>(new Set())
+
+function toggleTool(id: string) {
+  const next = new Set(expandedTools.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expandedTools.value = next
+}
+
 watch(
   () => [messages.value.length, contentLength.value, busy.value] as const,
   () => {
@@ -342,8 +561,10 @@ watch(
 
 watch(
   () => props.projectId,
-  () => {
-    void scrollToBottom()
+  (projectId) => {
+    editingId.value = ''
+    deleteTarget.value = null
+    void loadProjectChats(projectId)
   },
 )
 
@@ -353,249 +574,388 @@ onMounted(async () => {
   } catch (error) {
     toast.error(getErrorMessage(error))
   }
-  void scrollToBottom()
+  await loadProjectChats(props.projectId)
 })
 </script>
 
 <template>
-  <aside class="ai-chat" :style="{ width: `${width}px` }">
-    <div
-      class="ai-chat__splitter"
-      role="separator"
-      aria-orientation="vertical"
-      :aria-valuemin="MIN_WIDTH"
-      :aria-valuemax="MAX_WIDTH"
-      :aria-valuenow="width"
-      tabindex="0"
-      @pointerdown.prevent="startResize"
-      @keydown="handleResizeKey"
-    />
-    <header class="ai-chat__head">
-      <div class="ai-chat__top">
-        <span class="ai-chat__badge">
-          <Sparkles :size="13" />
-        </span>
-        <span class="ai-chat__name">July</span>
-        <button
-          type="button"
-          class="ai-chat__icon"
-          title="清空对话"
-          :disabled="busy || !messages.length"
-          @click="clear"
-        >
-          <Trash2 :size="13" />
-        </button>
-        <button type="button" class="ai-chat__icon" title="关闭面板" @click="emit('close')">
-          <X :size="14" />
-        </button>
-      </div>
-    </header>
-
-    <div ref="scroller" class="ai-chat__body">
-      <p v-if="!messages.length" class="ai-chat__empty">
-        {{
-          currentMode === 'agent'
-            ? 'Agent 模式可以读取代码、修改文件并执行命令。描述你的需求，写操作与命令会按审批设置处理。'
-            : 'Chat 模式只读问答：可以阅读代码、搜索项目，但不会修改文件或执行命令。'
-        }}
-      </p>
-
-      <template v-for="message in messages" :key="message.id">
-        <div v-if="message.role === 'user'" class="ai-chat__user">
-          <div v-if="message.images?.length" class="ai-chat__user-images">
-            <img
-              v-for="(src, imageIndex) in message.images"
-              :key="imageIndex"
-              class="ai-chat__user-image"
-              :src="src"
-              alt="上传的图片"
-            />
-          </div>
-          <span v-if="message.text" class="ai-chat__user-text">{{ message.text }}</span>
-        </div>
-
-        <div v-else class="ai-chat__answer">
-          <template v-for="(block, index) in message.blocks" :key="`${message.id}-${index}`">
-            <div
-              v-if="block.type === 'text'"
-              class="ai-chat__text"
-              v-html="renderText(block.text)"
-            />
-
-            <div v-else-if="isToolBlock(block)" class="ai-chat__tool" :class="{ 'is-error': block.state === 'error' }">
-              <div class="ai-chat__tool-head">
-                <component :is="toolIcon(block.tool)" :size="12" class="ai-chat__tool-icon" />
-                <span class="ai-chat__tool-title">{{ block.title }}</span>
-                <span class="ai-chat__tool-summary">{{ block.summary }}</span>
-                <LoaderCircle
-                  v-if="block.state === 'running'"
-                  :size="12"
-                  class="ai-chat__spin"
-                />
-                <Check v-else-if="block.state === 'done'" :size="12" class="ai-chat__ok" />
-                <Square
-                  v-else-if="block.state === 'stopped'"
-                  :size="10"
-                  class="ai-chat__stopped"
-                />
-              </div>
-
-              <div v-if="block.approval" class="ai-chat__approval">
-                <span class="ai-chat__approval-label">{{ approvalLabel(block) }}</span>
-                <div v-if="block.approval.state === 'pending'" class="ai-chat__approval-actions">
-                  <button
-                    type="button"
-                    class="ai-chat__approve"
-                    @click="decide(block.approval.id, true)"
-                  >
-                    允许
-                  </button>
-                  <button
-                    type="button"
-                    class="ai-chat__reject"
-                    @click="decide(block.approval.id, false)"
-                  >
-                    拒绝
-                  </button>
-                </div>
-              </div>
-
-              <pre v-if="block.detail?.command" class="ai-chat__cmd">{{ block.detail.command }}</pre>
-              <pre v-if="block.detail?.output?.length" class="ai-chat__out">{{
-                block.detail.output.join('\n')
-              }}</pre>
-              <div v-if="block.detail?.diff?.length" class="ai-chat__diff">
-                <div
-                  v-for="(line, lineIndex) in block.detail.diff"
-                  :key="lineIndex"
-                  class="ai-chat__diff-line"
-                  :class="`is-${line.type}`"
-                >
-                  {{ line.text }}
-                </div>
-              </div>
-            </div>
-          </template>
-
-          <span v-if="message.streaming" class="ai-chat__caret" aria-hidden="true" />
-          <p v-if="message.error" class="ai-chat__error">{{ message.error }}</p>
-        </div>
-      </template>
-
-      <div v-if="busy" class="ai-chat__typing">
-        <LoaderCircle :size="12" class="ai-chat__spin" />
-        {{ currentMode === 'agent' ? 'Agent 正在处理…' : '正在回答…' }}
-      </div>
-    </div>
-
-    <footer class="ai-chat__foot">
-      <form
-        class="ai-chat__composer"
-        :class="{ 'is-dragging': dragging }"
-        @submit.prevent="submit()"
-        @paste="handlePaste"
-        @dragover="handleDragOver"
-        @dragleave="handleDragLeave"
-        @drop.prevent="handleDrop"
-      >
-        <input
-          ref="fileInput"
-          class="ai-chat__file"
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          multiple
-          @change="handleFileChange"
-        />
-
-        <div v-if="attachments.length" class="ai-chat__attachments">
-          <div v-for="(src, index) in attachments" :key="index" class="ai-chat__attachment">
-            <img :src="src" alt="待发送图片" />
-            <button
-              type="button"
-              class="ai-chat__attachment-remove"
-              title="移除图片"
-              :disabled="busy"
-              @click="removeAttachment(index)"
-            >
-              <X :size="10" />
-            </button>
-          </div>
-        </div>
-
-        <textarea
-          v-model="draft"
-          class="ai-chat__input"
-          rows="2"
-          :placeholder="
-            dragging
-              ? '松开以上传图片'
-              : currentMode === 'agent'
-                ? '描述要实现的功能或要修复的问题…'
-                : '询问项目里的代码或实现…'
-          "
-          @keydown="handleKeydown"
-        />
-
-        <div class="ai-chat__toolbar">
-          <div class="ai-chat__tools">
-            <button
-              type="button"
-              class="ai-chat__tool-btn"
-              title="上传图片（支持粘贴、拖拽）"
-              :disabled="busy"
-              @click="pickImages"
-            >
-              <Plus :size="16" />
-            </button>
-            <UiSelect
-              v-if="currentMode === 'agent'"
-              v-model="approvalValue"
-              class="ai-chat__tool-select"
-              :options="[...APPROVAL_OPTIONS]"
-              :disabled="busy"
-            />
-            <UiSelect
-              v-model="modeValue"
-              class="ai-chat__tool-select"
-              :options="[...MODE_OPTIONS]"
-              :disabled="busy"
-            />
-            <UiSelect
-              v-model="modelValue"
-              class="ai-chat__tool-select is-model"
-              :options="modelOptions"
-              placeholder="默认模型"
-            />
-          </div>
-
-          <UiButton
-            v-if="busy"
-            variant="secondary"
-            size="sm"
-            type="button"
-            @click="store.stop(props.projectId)"
-          >
-            <Square :size="11" />
-            停止
-          </UiButton>
+  <div class="ai-chat-shell">
+    <aside class="ai-chat" :style="{ width: `${width}px` }">
+      <div
+        class="ai-chat__splitter"
+        role="separator"
+        aria-orientation="vertical"
+        :aria-valuemin="MIN_WIDTH"
+        :aria-valuemax="MAX_WIDTH"
+        :aria-valuenow="width"
+        tabindex="0"
+        @pointerdown.prevent="startResize"
+        @keydown="handleResizeKey"
+      />
+      <header class="ai-chat__head">
+        <div class="ai-chat__top">
+          <span class="ai-chat__badge">
+            <Sparkles :size="13" />
+          </span>
+          <span class="ai-chat__name">July</span>
           <button
-            v-else
-            type="submit"
-            class="ai-chat__send"
-            title="发送"
-            :disabled="!canSend"
+            type="button"
+            class="ai-chat__icon"
+            title="新建对话"
+            :disabled="busy"
+            @click="startNewChat"
           >
-            <ArrowUp :size="15" />
+            <SquarePen :size="13" />
+          </button>
+          <button
+            type="button"
+            class="ai-chat__icon"
+            :class="{ 'is-active': sessionsOpen }"
+            title="历史会话"
+            @click="sessionsOpen = !sessionsOpen"
+          >
+            <History :size="13" />
+          </button>
+          <button type="button" class="ai-chat__icon" title="关闭面板" @click="emit('close')">
+            <X :size="14" />
           </button>
         </div>
-      </form>
-    </footer>
+      </header>
 
-    <AiModelDialog v-model:visible="modelDialog" />
-  </aside>
+      <div ref="scroller" class="ai-chat__body">
+        <p v-if="!messages.length" class="ai-chat__empty">
+          {{
+            currentMode === 'agent'
+              ? 'Agent 模式可以读取代码、修改文件并执行命令。描述你的需求，写操作与命令会按审批设置处理。'
+              : 'Chat 模式只读问答：可以阅读代码、搜索项目，但不会修改文件或执行命令。'
+          }}
+        </p>
+
+        <template v-for="message in messages" :key="message.id">
+          <div v-if="message.role === 'user'" class="ai-chat__user">
+            <div v-if="message.images?.length" class="ai-chat__user-images">
+              <img
+                v-for="(src, imageIndex) in message.images"
+                :key="imageIndex"
+                class="ai-chat__user-image"
+                :src="src"
+                alt="上传的图片"
+              />
+            </div>
+            <span v-if="message.text" class="ai-chat__user-text">{{ message.text }}</span>
+          </div>
+
+          <div v-else class="ai-chat__answer">
+            <template v-for="(block, index) in message.blocks" :key="`${message.id}-${index}`">
+              <div
+                v-if="block.type === 'text'"
+                class="ai-chat__text"
+                v-html="renderText(block.text)"
+              />
+
+              <div v-else-if="isToolBlock(block)" class="ai-chat__tool" :class="{ 'is-error': block.state === 'error' }">
+                <button
+                  type="button"
+                  class="ai-chat__tool-head"
+                  :class="{ 'is-toggle': hasToolDetail(block) }"
+                  :aria-expanded="hasToolDetail(block) ? expandedTools.has(block.id) : undefined"
+                  @click="toggleTool(block.id)"
+                >
+                  <component :is="toolIcon(block.tool)" :size="12" class="ai-chat__tool-icon" />
+                  <span class="ai-chat__tool-title">{{ block.title }}</span>
+                  <span class="ai-chat__tool-summary">{{ block.summary }}</span>
+                  <LoaderCircle
+                    v-if="block.state === 'running'"
+                    :size="12"
+                    class="ai-chat__spin"
+                  />
+                  <Check v-else-if="block.state === 'done'" :size="12" class="ai-chat__ok" />
+                  <Square
+                    v-else-if="block.state === 'stopped'"
+                    :size="10"
+                    class="ai-chat__stopped"
+                  />
+                  <ChevronDown
+                    v-if="hasToolDetail(block)"
+                    :size="12"
+                    class="ai-chat__tool-chevron"
+                    :class="{ 'is-collapsed': !expandedTools.has(block.id) }"
+                  />
+                </button>
+
+                <div v-if="block.approval" class="ai-chat__approval">
+                  <span class="ai-chat__approval-label">{{ approvalLabel(block) }}</span>
+                  <div v-if="block.approval.state === 'pending'" class="ai-chat__approval-actions">
+                    <button
+                      type="button"
+                      class="ai-chat__approve"
+                      @click="decide(block.approval.id, true)"
+                    >
+                      允许
+                    </button>
+                    <button
+                      type="button"
+                      class="ai-chat__reject"
+                      @click="decide(block.approval.id, false)"
+                    >
+                      拒绝
+                    </button>
+                  </div>
+                </div>
+
+                <template v-if="expandedTools.has(block.id)">
+                  <pre v-if="block.detail?.command" class="ai-chat__cmd">{{ block.detail.command }}</pre>
+                  <pre v-if="block.detail?.output?.length" class="ai-chat__out">{{
+                    block.detail.output.join('\n')
+                  }}</pre>
+                  <div v-if="block.detail?.diff?.length" class="ai-chat__diff">
+                    <div
+                      v-for="(line, lineIndex) in block.detail.diff"
+                      :key="lineIndex"
+                      class="ai-chat__diff-line"
+                      :class="`is-${line.type}`"
+                    >
+                      {{ line.text }}
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </template>
+
+            <span v-if="message.streaming" class="ai-chat__caret" aria-hidden="true" />
+            <p v-if="message.error" class="ai-chat__error">{{ message.error }}</p>
+          </div>
+        </template>
+
+        <div v-if="busy" class="ai-chat__typing">
+          <LoaderCircle :size="12" class="ai-chat__spin" />
+          {{ currentMode === 'agent' ? 'Agent 正在处理…' : '正在回答…' }}
+        </div>
+      </div>
+
+      <footer class="ai-chat__foot">
+        <form
+          class="ai-chat__composer"
+          :class="{ 'is-dragging': dragging }"
+          @submit.prevent="submit()"
+          @paste="handlePaste"
+          @dragover="handleDragOver"
+          @dragleave="handleDragLeave"
+          @drop.prevent="handleDrop"
+        >
+          <input
+            ref="fileInput"
+            class="ai-chat__file"
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            @change="handleFileChange"
+          />
+
+          <div v-if="attachments.length" class="ai-chat__attachments">
+            <div v-for="(src, index) in attachments" :key="index" class="ai-chat__attachment">
+              <img :src="src" alt="待发送图片" />
+              <button
+                type="button"
+                class="ai-chat__attachment-remove"
+                title="移除图片"
+                :disabled="busy"
+                @click="removeAttachment(index)"
+              >
+                <X :size="10" />
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            v-model="draft"
+            class="ai-chat__input"
+            rows="2"
+            :placeholder="
+              dragging
+                ? '松开以上传图片'
+                : currentMode === 'agent'
+                  ? '描述要实现的功能或要修复的问题…'
+                  : '询问项目里的代码或实现…'
+            "
+            @keydown="handleKeydown"
+          />
+
+          <div class="ai-chat__toolbar">
+            <div class="ai-chat__tools">
+              <button
+                type="button"
+                class="ai-chat__tool-btn"
+                title="上传图片（支持粘贴、拖拽）"
+                :disabled="busy"
+                @click="pickImages"
+              >
+                <Plus :size="16" />
+              </button>
+              <UiSelect
+                v-if="currentMode === 'agent'"
+                v-model="approvalValue"
+                class="ai-chat__tool-select"
+                :options="[...APPROVAL_OPTIONS]"
+                :disabled="busy"
+              />
+              <UiSelect
+                v-model="modeValue"
+                class="ai-chat__tool-select"
+                :options="[...MODE_OPTIONS]"
+                :disabled="busy"
+              />
+              <UiSelect
+                v-model="modelValue"
+                class="ai-chat__tool-select is-model"
+                :options="modelOptions"
+                placeholder="默认模型"
+              />
+            </div>
+
+            <UiButton
+              v-if="busy"
+              variant="secondary"
+              size="sm"
+              type="button"
+              @click="store.stop(props.projectId)"
+            >
+              <Square :size="11" />
+              停止
+            </UiButton>
+            <button
+              v-else
+              type="submit"
+              class="ai-chat__send"
+              title="发送"
+              :disabled="!canSend"
+            >
+              <ArrowUp :size="15" />
+            </button>
+          </div>
+        </form>
+      </footer>
+
+      <AiModelDialog v-model:visible="modelDialog" />
+
+      <UiDialog
+        :visible="Boolean(deleteTarget)"
+        title="删除会话"
+        :icon="Trash2"
+        :width="400"
+        @update:visible="handleDeleteVisible"
+      >
+        <p class="ai-chat__confirm">
+          确定删除会话“{{ deleteTarget?.title || '未命名对话' }}”？消息记录与图片会一并删除，且不可恢复。
+        </p>
+        <template #actions>
+          <UiButton variant="secondary" :disabled="deleting" @click="cancelDelete">取消</UiButton>
+          <UiButton variant="danger" :loading="deleting" @click="confirmDelete">删除</UiButton>
+        </template>
+      </UiDialog>
+    </aside>
+
+    <template v-if="sessionsOpen">
+      <div
+        class="ai-chat__sessions-splitter"
+        role="separator"
+        aria-orientation="vertical"
+        :aria-valuemin="MIN_SESSIONS_WIDTH"
+        :aria-valuemax="MAX_SESSIONS_WIDTH"
+        :aria-valuenow="sessionsWidth"
+        tabindex="0"
+        @pointerdown.prevent="startSessionsResize"
+        @keydown="handleSessionsResizeKey"
+      />
+      <aside
+        class="ai-chat__sessions-panel"
+        :style="{ width: `${sessionsWidth}px` }"
+        aria-label="会话历史"
+      >
+        <div class="ai-chat__sessions-head">
+          <span class="ai-chat__sessions-title">会话历史</span>
+          <button
+            type="button"
+            class="ai-chat__icon"
+            title="新建对话"
+            :disabled="busy"
+            @click="startNewChat"
+          >
+            <SquarePen :size="13" />
+          </button>
+          <button
+            type="button"
+            class="ai-chat__icon"
+            title="关闭会话列表"
+            @click="sessionsOpen = false"
+          >
+            <X :size="13" />
+          </button>
+        </div>
+        <div class="ai-chat__sessions">
+          <div
+            v-for="session in sessions"
+            :key="session.id"
+            class="ai-chat__session"
+            :class="{ 'is-active': session.id === activeSessionId }"
+          >
+            <input
+              v-if="editingId === session.id"
+              :ref="setEditingInput"
+              v-model="editingTitle"
+              class="ai-chat__session-input"
+              maxlength="120"
+              @keydown.enter.prevent="commitRename"
+              @keydown.esc.prevent="cancelRename"
+              @blur="commitRename"
+            />
+            <template v-else>
+              <button
+                type="button"
+                class="ai-chat__session-open"
+                :disabled="busy"
+                title="单击切换，双击重命名"
+                @click="selectSession(session.id)"
+                @dblclick.prevent="startRename(session)"
+              >
+                <span class="ai-chat__session-title">{{ session.title || '未命名对话' }}</span>
+                <span class="ai-chat__session-time">{{ formatSessionTime(session.updated_at) }}</span>
+              </button>
+              <button
+                type="button"
+                class="ai-chat__session-action"
+                title="重命名"
+                :disabled="busy"
+                @click.stop="startRename(session)"
+              >
+                <Pencil :size="11" />
+              </button>
+              <button
+                type="button"
+                class="ai-chat__session-action is-danger"
+                title="删除会话"
+                :disabled="busy"
+                @click.stop="askDelete(session)"
+              >
+                <Trash2 :size="11" />
+              </button>
+            </template>
+          </div>
+          <p v-if="!sessions.length" class="ai-chat__sessions-empty">暂无历史会话</p>
+        </div>
+      </aside>
+    </template>
+  </div>
 </template>
 
 <style scoped>
+/* 对话框与会话列表共用的外层容器，横向 flex 排布 */
+.ai-chat-shell {
+  display: flex;
+  flex-shrink: 0;
+  min-height: 0;
+}
+
 .ai-chat {
   position: relative;
   display: flex;
@@ -710,6 +1070,227 @@ onMounted(async () => {
 .ai-chat__icon:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.ai-chat__icon.is-active {
+  background: var(--surface-hover);
+  color: var(--accent);
+}
+
+/* 拖动分隔条调整会话列表宽度，向左拖变宽，拖到最小宽度以下自动收起 */
+.ai-chat__sessions-splitter {
+  position: relative;
+  z-index: 5;
+  flex-shrink: 0;
+  width: 0;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* 拖拽热区以绝对定位覆盖在分界线上，不占据布局宽度，避免对话区与会话列表之间出现空白 */
+.ai-chat__sessions-splitter::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+}
+
+.ai-chat__sessions-splitter::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: transparent;
+  transition: background-color 150ms ease;
+}
+
+.ai-chat__sessions-splitter:hover::after,
+.ai-chat__sessions-splitter:focus-visible::after {
+  background: var(--accent);
+}
+
+.ai-chat__sessions-splitter:focus-visible {
+  outline: none;
+}
+
+/* 会话列表：与对话框同属 .ai-chat-shell，flex 排在右侧，列表内部滚动 */
+.ai-chat__sessions-panel {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  width: 240px;
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  animation: ai-chat-sessions-in 140ms ease-out;
+}
+
+@keyframes ai-chat-sessions-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ai-chat__sessions-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.ai-chat__sessions-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.ai-chat__sessions {
+  flex: 1;
+  min-height: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ai-chat__session {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 30px;
+  padding: 0 4px 0 8px;
+  border-radius: 5px;
+  transition: background-color 150ms ease;
+}
+
+.ai-chat__session:hover {
+  background: var(--surface-hover);
+}
+
+.ai-chat__session.is-active {
+  background: var(--accent-soft);
+}
+
+.ai-chat__session-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ai-chat__session-open:disabled {
+  cursor: default;
+}
+
+.ai-chat__session-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__session.is-active .ai-chat__session-title {
+  font-weight: 500;
+}
+
+.ai-chat__session-time {
+  flex-shrink: 0;
+  color: var(--text-subtle);
+  font-size: 10.5px;
+}
+
+.ai-chat__session-action {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-subtle);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    opacity 150ms ease;
+}
+
+.ai-chat__session:hover .ai-chat__session-action,
+.ai-chat__session.is-active .ai-chat__session-action,
+.ai-chat__session-action:focus-visible {
+  opacity: 1;
+}
+
+.ai-chat__session-action:hover:not(:disabled) {
+  background: var(--surface-active);
+  color: var(--text);
+}
+
+.ai-chat__session-action.is-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.ai-chat__session-action:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.ai-chat__session-input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.ai-chat__sessions-empty {
+  margin: 0;
+  padding: 16px 8px;
+  color: var(--text-subtle);
+  font-size: 12px;
+  text-align: center;
+}
+
+.ai-chat__confirm {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.7;
 }
 
 .ai-chat__body {
@@ -843,8 +1424,27 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
   padding: 6px 8px;
+  border: none;
+  background: transparent;
   color: var(--text-muted);
+  font-family: inherit;
+  text-align: left;
+}
+
+.ai-chat__tool-head.is-toggle {
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.ai-chat__tool-head.is-toggle:hover {
+  background: var(--surface-hover);
+}
+
+.ai-chat__tool-head:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .ai-chat__tool-icon {
@@ -876,6 +1476,16 @@ onMounted(async () => {
 .ai-chat__stopped {
   flex-shrink: 0;
   color: var(--text-subtle);
+}
+
+.ai-chat__tool-chevron {
+  flex-shrink: 0;
+  color: var(--text-subtle);
+  transition: transform 150ms ease;
+}
+
+.ai-chat__tool-chevron.is-collapsed {
+  transform: rotate(-90deg);
 }
 
 .ai-chat__approval {
@@ -1247,8 +1857,18 @@ onMounted(async () => {
 
 @media (prefers-reduced-motion: reduce) {
   .ai-chat__spin,
-  .ai-chat__caret {
+  .ai-chat__caret,
+  .ai-chat__sessions-panel {
     animation: none;
+  }
+
+  .ai-chat__sessions-splitter::after,
+  .ai-chat__tool-chevron {
+    transition: none;
+  }
+
+  .ai-chat__tool-head.is-toggle {
+    transition: none;
   }
 
   .ai-chat__composer,
