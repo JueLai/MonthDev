@@ -174,6 +174,15 @@ function handleProjectUpdated(project: Project) {
 const language = computed(() =>
   store.activeTab ? detectLanguage(store.activeTab.name) : 'plaintext',
 )
+const diffTitle = computed(() => {
+  const name = store.diffNode?.name ?? store.diffPath?.split('/').pop() ?? ''
+  return store.diffCustom ? `${name} · AI 修改` : `${name} · 已保存 ↔ 当前`
+})
+
+/** 从 AI 对话打开工具修改前后的对比视图 */
+function openAiDiff(payload: { path: string; original: string; modified: string }) {
+  store.openTextDiff(payload.path, payload.original, payload.modified)
+}
 const diffLanguage = computed(() =>
   store.diffNode ? detectLanguage(store.diffNode.name) : 'plaintext',
 )
@@ -354,9 +363,7 @@ onBeforeUnmount(() => {
           </EditorTabs>
           <template v-if="store.diffPath">
             <div class="diff-header">
-              <span class="diff-header__title">
-                {{ store.diffNode?.name }} · 已保存 ↔ 当前
-              </span>
+              <span class="diff-header__title">{{ diffTitle }}</span>
               <button type="button" class="diff-header__close" @click="store.closeDiff()">
                 <X :size="13" />
                 退出对比
@@ -450,6 +457,8 @@ onBeforeUnmount(() => {
         v-if="activeSection === 'code' && chatOpen"
         :project-id="projectId"
         @close="chatOpen = false"
+        @open-file="openScriptFile"
+        @open-diff="openAiDiff"
       />
     </div>
 

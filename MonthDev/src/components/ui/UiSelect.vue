@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { Check, ChevronDown } from 'lucide-vue-next'
 
 interface SelectOption {
   label: string
   value: string
+  /** 可选的选项图标，展示在触发器与菜单项文字前 */
+  icon?: Component
 }
 
 const props = withDefaults(
@@ -13,11 +15,14 @@ const props = withDefaults(
     placeholder?: string
     disabled?: boolean
     placement?: 'bottom' | 'top'
+    /** 附加到下拉菜单上的自定义类名，便于调用方按场景调整菜单样式 */
+    menuClass?: string
   }>(),
   {
     placeholder: '请选择',
     disabled: false,
     placement: 'bottom',
+    menuClass: '',
   },
 )
 
@@ -141,6 +146,12 @@ onBeforeUnmount(() => {
       :disabled="disabled"
       @click="toggle"
     >
+      <component
+        :is="current.icon"
+        v-if="current?.icon"
+        :size="12"
+        class="ui-select__icon"
+      />
       <span class="ui-select__label">{{ current?.label ?? placeholder }}</span>
       <ChevronDown class="ui-select__chevron" :class="{ 'is-open': open }" :size="14" />
     </button>
@@ -150,6 +161,7 @@ onBeforeUnmount(() => {
         v-if="open"
         ref="menu"
         class="ui-select__menu"
+        :class="menuClass"
         :style="menuStyle"
         role="listbox"
       >
@@ -163,7 +175,15 @@ onBeforeUnmount(() => {
           :aria-selected="option.value === model"
           @click="select(option)"
         >
-          <span class="ui-select__option-label">{{ option.label }}</span>
+          <span class="ui-select__option-main">
+            <component
+              :is="option.icon"
+              v-if="option.icon"
+              :size="12"
+              class="ui-select__icon"
+            />
+            <span class="ui-select__option-label">{{ option.label }}</span>
+          </span>
           <Check v-if="option.value === model" :size="13" />
         </button>
       </div>
@@ -217,6 +237,11 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 
+.ui-select__icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
 .ui-select__label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -262,6 +287,13 @@ onBeforeUnmount(() => {
   line-height: 1.6;
   text-align: left;
   cursor: pointer;
+}
+
+.ui-select__option-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .ui-select__option-label {

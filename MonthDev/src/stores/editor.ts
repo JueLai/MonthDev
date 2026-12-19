@@ -99,6 +99,8 @@ export const useEditorStore = defineStore('editor', () => {
   const clipboard = ref<{ path: string; mode: 'copy' | 'cut' } | null>(null)
   const treeMenu = ref<{ x: number; y: number; path: string | null } | null>(null)
   const diffPath = ref<string | null>(null)
+  /** 自定义对比内容（如 AI 修改前后的文本）；为空时对比已保存与当前编辑器内容 */
+  const diffCustom = ref<{ original: string; modified: string } | null>(null)
   const entryDialog = ref<EntryDialogState | null>(null)
   const entryBusy = ref(false)
   const deleteDialog = ref<DeleteDialogState | null>(null)
@@ -137,12 +139,16 @@ export const useEditorStore = defineStore('editor', () => {
     return (docsContents.value[path] ?? '') !== (docsSavedContents.value[path] ?? '')
   })
   const diffNode = computed(() => (diffPath.value ? nodeAt(diffPath.value) : undefined))
-  const diffOriginal = computed(() =>
-    diffPath.value ? (savedContents.value[diffPath.value] ?? '') : '',
-  )
-  const diffModified = computed(() =>
-    diffPath.value ? (contents.value[diffPath.value] ?? '') : '',
-  )
+  const diffOriginal = computed(() => {
+    if (!diffPath.value) return ''
+    if (diffCustom.value) return diffCustom.value.original
+    return savedContents.value[diffPath.value] ?? ''
+  })
+  const diffModified = computed(() => {
+    if (!diffPath.value) return ''
+    if (diffCustom.value) return diffCustom.value.modified
+    return contents.value[diffPath.value] ?? ''
+  })
 
   function nodeAt(path: string, nodes: FileNode[] = tree.value): FileNode | undefined {
     for (const node of nodes) {
@@ -798,11 +804,19 @@ export const useEditorStore = defineStore('editor', () => {
 
   function openDiff(path: string) {
     if (!resolveNode(path)) return
+    diffCustom.value = null
+    diffPath.value = path
+  }
+
+  /** 以指定文本打开对比视图，不依赖文件当前内容或是否已在文件树中 */
+  function openTextDiff(path: string, original: string, modified: string) {
+    diffCustom.value = { original, modified }
     diffPath.value = path
   }
 
   function closeDiff() {
     diffPath.value = null
+    diffCustom.value = null
   }
 
   return {
@@ -829,6 +843,7 @@ export const useEditorStore = defineStore('editor', () => {
     clipboard,
     treeMenu,
     diffPath,
+    diffCustom,
     diffNode,
     diffOriginal,
     diffModified,
@@ -877,6 +892,7 @@ export const useEditorStore = defineStore('editor', () => {
     openTreeMenu,
     closeTreeMenu,
     openDiff,
+    openTextDiff,
     closeDiff,
   }
 })

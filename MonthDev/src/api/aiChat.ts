@@ -73,6 +73,9 @@ export interface AiChatMessageDto {
   model_id: string
   tokens_in: number
   tokens_out: number
+  cache_hit_tokens: number
+  cache_miss_tokens: number
+  context_tokens: number
   created_at: string
   updated_at: string
 }
@@ -107,6 +110,7 @@ export interface AiToolDetail {
 export type AiChatEvent =
   | { type: 'session'; session_id: string }
   | { type: 'delta'; text: string }
+  | { type: 'think_delta'; text: string }
   | { type: 'tool_start'; id: string; tool: string; title: string; summary: string }
   | {
       type: 'tool_end'
@@ -134,6 +138,10 @@ export type AiChatEvent =
       error: string
       tokens_in: number
       tokens_out: number
+      cache_hit_tokens?: number
+      cache_miss_tokens?: number
+      context_tokens?: number
+      model_id?: string
     }
   | { type: 'error'; message: string }
 
@@ -209,6 +217,38 @@ export function renameAiChatSession(sessionId: string, title: string): Promise<A
 
 export function deleteAiChatSession(sessionId: string): Promise<void> {
   return api.delete<void>(`/chat/sessions/${encodeURIComponent(sessionId)}`)
+}
+
+export function forkAiChatSession(
+  sessionId: string,
+  messageId?: string,
+): Promise<AiChatSession> {
+  return api.post<AiChatSession>(
+    `/chat/sessions/${encodeURIComponent(sessionId)}/fork`,
+    messageId ? { message_id: messageId } : {},
+  )
+}
+
+export interface AiChatRetryRequest {
+  session_id: string
+  message_id: string
+  model_id: string
+  mode: AiChatMode
+  approval_mode: AiApprovalMode
+}
+
+export function retryAiChat(
+  projectId: string,
+  payload: AiChatRetryRequest,
+  onEvent: (event: AiChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return postStream(
+    `/projects/${encodeURIComponent(projectId)}/chat/retry`,
+    payload,
+    (data) => onEvent(data as AiChatEvent),
+    signal,
+  )
 }
 
 export function streamAiChat(

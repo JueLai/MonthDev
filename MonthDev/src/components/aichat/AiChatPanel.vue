@@ -1,35 +1,41 @@
 ﻿<script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowUp,
-  Check,
+  Bot,
   ChevronDown,
-  FileText,
   History,
+  ListTree,
   LoaderCircle,
+  MessageSquare,
   Pencil,
   Plus,
-  Search,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
   SquarePen,
-  Terminal,
   Trash2,
   X,
 } from 'lucide-vue-next'
-import MarkdownIt from 'markdown-it'
 import UiButton from '../ui/UiButton.vue'
 import UiDialog from '../ui/UiDialog.vue'
 import UiSelect from '../ui/UiSelect.vue'
+import AiChatBlockItem from './AiChatBlock.vue'
+import AiMessageBar from './AiMessageBar.vue'
 import AiModelDialog from './AiModelDialog.vue'
 import { getErrorMessage } from '../../api/client'
-import type { AiChatSession } from '../../api/aiChat'
-import type { AiChatBlock } from '../../stores/aiChat'
+import type { AiChatSession, AiModelConfig } from '../../api/aiChat'
+import type { AiChatBlock, AiChatMessage } from '../../stores/aiChat'
 import { useAiChatStore } from '../../stores/aiChat'
 import { useToastStore } from '../../stores/toast'
 
 const props = defineProps<{ projectId: string }>()
-const emit = defineEmits<{ (e: 'close'): void }>()
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'open-file', path: string): void
+  (e: 'open-diff', payload: { path: string; original: string; modified: string }): void
+}>()
 
 const store = useAiChatStore()
 const toast = useToastStore()
@@ -174,28 +180,14 @@ function handleSessionsResizeKey(event: KeyboardEvent) {
   persistSessionsWidth()
 }
 
-const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
-const linkOpen =
-  markdown.renderer.rules.link_open ??
-  ((tokens, index, options, _, self) => self.renderToken(tokens, index, options))
-markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
-  tokens[index].attrSet('target', '_blank')
-  tokens[index].attrSet('rel', 'noopener noreferrer')
-  return linkOpen(tokens, index, options, env, self)
-}
-
-function renderText(text: string) {
-  return markdown.render(text)
-}
-
 const MODE_OPTIONS = [
-  { label: 'Agent', value: 'agent' },
-  { label: 'Chat', value: 'chat' },
+  { label: 'Agent', value: 'agent', icon: Bot },
+  { label: 'Chat', value: 'chat', icon: MessageSquare },
 ] as const
 
 const APPROVAL_OPTIONS = [
-  { label: '需审批', value: 'ask' },
-  { label: '自动审批', value: 'auto' },
+  { label: '需审批', value: 'ask', icon: ShieldAlert },
+  { label: '自动审批', value: 'auto', icon: ShieldCheck },
 ] as const
 
 const messages = computed(() => store.messages(props.projectId))
@@ -206,8 +198,8 @@ const currentMode = computed(() => store.mode(props.projectId))
 const currentApproval = computed(() => store.approvalMode(props.projectId))
 
 const modelOptions = computed(() => [
-  ...store.models.map((item) => ({ label: item.name, value: item.id })),
-  { label: '＋ 接入模型…', value: '__add__' },
+  ...store.models.map((item) => ({ label: item.name, value: item.id, icon: Sparkles })),
+  { label: '接入模型…', value: '__add__', icon: Plus },
 ])
 
 const modelValue = computed({
@@ -233,18 +225,6 @@ const modeValue = computed({
     store.setMode(props.projectId, value as 'agent' | 'chat')
   },
 })
-
-const contentLength = computed(() =>
-  messages.value.reduce(
-    (total, message) =>
-      total +
-      message.blocks.reduce(
-        (sum, block) => sum + (block.type === 'text' ? block.text.length : 1),
-        0,
-      ),
-    0,
-  ),
-)
 
 const MAX_IMAGES = 6
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
@@ -516,47 +496,131 @@ async function decide(approvalId: string, approved: boolean) {
   }
 }
 
-function isToolBlock(block: AiChatBlock): block is Extract<AiChatBlock, { type: 'tool' }> {
-  return block.type === 'tool'
+interface BlockEntry {
+  block: AiChatBlock
+  index: number
 }
 
-function toolIcon(tool: string) {
-  if (tool === 'command') return Terminal
-  if (tool === 'search') return Search
-  if (tool === 'write') return SquarePen
-  if (tool === 'delete') return Trash2
-  return FileText
+interface MessageView {
+  message: AiChatMessage
+  /** 中间执行过程：思考、工具调用与过程说明，统一收进外层折叠 */
+  process: BlockEntry[]
+  /** 最终汇报：最后一次不再调用工具后的文本，直接展示在对话中 */
+  answer: BlockEntry[]
 }
 
-function approvalLabel(block: Extract<AiChatBlock, { type: 'tool' }>) {
-  if (!block.approval) return ''
-  if (block.approval.state === 'pending') return '等待审批'
-  if (block.approval.state === 'approved') return '已允许'
-  if (block.approval.state === 'canceled') return '已取消'
-  return '已拒绝'
+/**
+ * 拆分消息块：有工具调用时，把最后一个工具之后的连续文本视为最终汇报，
+ * 其余块（思考、中间说明、工具卡片）都归入执行过程。
+ */
+function splitMessage(message: AiChatMessage): { process: BlockEntry[]; answer: BlockEntry[] } {
+  const blocks = message.blocks
+  if (!blocks.some((block) => block.type === 'tool')) {
+    return { process: [], answer: blocks.map((block, index) => ({ block, index })) }
+  }
+  let cut = blocks.length
+  while (cut > 0 && blocks[cut - 1].type === 'text') cut -= 1
+  return {
+    process: blocks.slice(0, cut).map((block, index) => ({ block, index })),
+    answer: blocks.slice(cut).map((block, index) => ({ block, index: cut + index })),
+  }
 }
 
-/** 是否包含可折叠的下发输出（命令、输出日志或改动差异） */
-function hasToolDetail(block: Extract<AiChatBlock, { type: 'tool' }>) {
-  const detail = block.detail
-  return Boolean(detail?.command || detail?.output?.length || detail?.diff?.length)
+const messageViews = computed<MessageView[]>(() =>
+  messages.value.map((message) => ({ message, ...splitMessage(message) })),
+)
+
+/** 外层执行过程默认折叠，按消息记录手动展开状态 */
+const expandedProcesses = ref<Set<string>>(new Set())
+
+function toggleProcess(messageId: string) {
+  const next = new Set(expandedProcesses.value)
+  if (next.has(messageId)) next.delete(messageId)
+  else next.add(messageId)
+  expandedProcesses.value = next
 }
 
-/** 记录用户手动展开的工具块，默认全部折叠 */
-const expandedTools = ref<Set<string>>(new Set())
-
-function toggleTool(id: string) {
-  const next = new Set(expandedTools.value)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
-  expandedTools.value = next
+function processSummary(process: BlockEntry[]): string {
+  const tools = process.filter((entry) => entry.block.type === 'tool').length
+  return tools > 0 ? `${tools} 项操作` : '思考过程'
 }
+
+// 流式过程中每秒刷新一次，用于实时显示执行过程耗时
+const now = ref(Date.now())
+let elapsedTimer: number | undefined
 
 watch(
-  () => [messages.value.length, contentLength.value, busy.value] as const,
+  () => messages.value.some((message) => message.streaming),
+  (streaming) => {
+    if (elapsedTimer !== undefined) {
+      window.clearInterval(elapsedTimer)
+      elapsedTimer = undefined
+    }
+    if (!streaming) return
+    now.value = Date.now()
+    elapsedTimer = window.setInterval(() => {
+      now.value = Date.now()
+    }, 1000)
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  if (elapsedTimer !== undefined) window.clearInterval(elapsedTimer)
+})
+
+/** 本轮执行耗时：结束后取记录值，流式过程中按当前时间实时计算 */
+function messageElapsed(message: AiChatMessage): number {
+  if (message.durationMs !== undefined) return message.durationMs
+  if (message.streaming && message.startedAt) return Math.max(0, now.value - message.startedAt)
+  return 0
+}
+
+function formatDuration(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return rest ? `${minutes}m ${rest}s` : `${minutes}m`
+}
+
+function messageModel(message: AiChatMessage): AiModelConfig | null {
+  const id = message.modelId || store.selectedModelId
+  return store.models.find((item) => item.id === id) ?? null
+}
+
+async function handleRetry(messageId: string) {
+  try {
+    await store.retry(props.projectId, messageId)
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  }
+}
+
+async function handleFork(messageId: string) {
+  try {
+    const created = await store.forkSession(props.projectId, messageId)
+    if (created) toast.success('已 Fork 新对话')
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  }
+}
+
+/** 输出未结束时自动展开执行过程；结束后自动折叠，待审批操作始终强制展开 */
+function processExpanded(view: MessageView): boolean {
+  if (view.message.streaming || expandedProcesses.value.has(view.message.id)) return true
+  return view.message.blocks.some(
+    (block) => block.type === 'tool' && block.approval?.state === 'pending',
+  )
+}
+
+// 消息内容、工具状态或流式标记变化时都滚动到底部
+watch(
+  [() => messages.value, busy],
   () => {
     void scrollToBottom()
   },
+  { deep: true },
 )
 
 watch(
@@ -631,99 +695,90 @@ onMounted(async () => {
           }}
         </p>
 
-        <template v-for="message in messages" :key="message.id">
-          <div v-if="message.role === 'user'" class="ai-chat__user">
-            <div v-if="message.images?.length" class="ai-chat__user-images">
+        <template v-for="view in messageViews" :key="view.message.id">
+          <div v-if="view.message.role === 'user'" class="ai-chat__user">
+            <div v-if="view.message.images?.length" class="ai-chat__user-images">
               <img
-                v-for="(src, imageIndex) in message.images"
+                v-for="(src, imageIndex) in view.message.images"
                 :key="imageIndex"
                 class="ai-chat__user-image"
                 :src="src"
                 alt="上传的图片"
               />
             </div>
-            <span v-if="message.text" class="ai-chat__user-text">{{ message.text }}</span>
+            <span v-if="view.message.text" class="ai-chat__user-text">{{
+              view.message.text
+            }}</span>
           </div>
 
           <div v-else class="ai-chat__answer">
-            <template v-for="(block, index) in message.blocks" :key="`${message.id}-${index}`">
-              <div
-                v-if="block.type === 'text'"
-                class="ai-chat__text"
-                v-html="renderText(block.text)"
-              />
-
-              <div v-else-if="isToolBlock(block)" class="ai-chat__tool" :class="{ 'is-error': block.state === 'error' }">
-                <button
-                  type="button"
-                  class="ai-chat__tool-head"
-                  :class="{ 'is-toggle': hasToolDetail(block) }"
-                  :aria-expanded="hasToolDetail(block) ? expandedTools.has(block.id) : undefined"
-                  @click="toggleTool(block.id)"
+            <div v-if="view.process.length" class="ai-chat__process">
+              <button
+                type="button"
+                class="ai-chat__process-head"
+                :aria-expanded="processExpanded(view)"
+                @click="toggleProcess(view.message.id)"
+              >
+                <ListTree :size="12" class="ai-chat__process-icon" />
+                <span class="ai-chat__process-title">执行过程</span>
+                <span class="ai-chat__process-meta">
+                  {{ processSummary(view.process) }}
+                  <template v-if="messageElapsed(view.message) > 0">
+                    · 耗时 {{ formatDuration(messageElapsed(view.message)) }}
+                  </template>
+                </span>
+                <LoaderCircle
+                  v-if="view.message.streaming"
+                  :size="12"
+                  class="ai-chat__spin"
+                />
+                <ChevronDown
+                  :size="12"
+                  class="ai-chat__process-chevron"
+                  :class="{ 'is-collapsed': !processExpanded(view) }"
+                />
+              </button>
+              <div v-if="processExpanded(view)" class="ai-chat__process-body">
+                <template
+                  v-for="entry in view.process"
+                  :key="entry.block.type === 'tool' ? entry.block.id : entry.index"
                 >
-                  <component :is="toolIcon(block.tool)" :size="12" class="ai-chat__tool-icon" />
-                  <span class="ai-chat__tool-title">{{ block.title }}</span>
-                  <span class="ai-chat__tool-summary">{{ block.summary }}</span>
-                  <LoaderCircle
-                    v-if="block.state === 'running'"
-                    :size="12"
-                    class="ai-chat__spin"
+                  <AiChatBlockItem
+                    :block="entry.block"
+                    :streaming="
+                      view.message.streaming && entry.index === view.message.blocks.length - 1
+                    "
+                    @approve="decide"
+                    @open-file="emit('open-file', $event)"
+                    @open-diff="emit('open-diff', $event)"
                   />
-                  <Check v-else-if="block.state === 'done'" :size="12" class="ai-chat__ok" />
-                  <Square
-                    v-else-if="block.state === 'stopped'"
-                    :size="10"
-                    class="ai-chat__stopped"
-                  />
-                  <ChevronDown
-                    v-if="hasToolDetail(block)"
-                    :size="12"
-                    class="ai-chat__tool-chevron"
-                    :class="{ 'is-collapsed': !expandedTools.has(block.id) }"
-                  />
-                </button>
-
-                <div v-if="block.approval" class="ai-chat__approval">
-                  <span class="ai-chat__approval-label">{{ approvalLabel(block) }}</span>
-                  <div v-if="block.approval.state === 'pending'" class="ai-chat__approval-actions">
-                    <button
-                      type="button"
-                      class="ai-chat__approve"
-                      @click="decide(block.approval.id, true)"
-                    >
-                      允许
-                    </button>
-                    <button
-                      type="button"
-                      class="ai-chat__reject"
-                      @click="decide(block.approval.id, false)"
-                    >
-                      拒绝
-                    </button>
-                  </div>
-                </div>
-
-                <template v-if="expandedTools.has(block.id)">
-                  <pre v-if="block.detail?.command" class="ai-chat__cmd">{{ block.detail.command }}</pre>
-                  <pre v-if="block.detail?.output?.length" class="ai-chat__out">{{
-                    block.detail.output.join('\n')
-                  }}</pre>
-                  <div v-if="block.detail?.diff?.length" class="ai-chat__diff">
-                    <div
-                      v-for="(line, lineIndex) in block.detail.diff"
-                      :key="lineIndex"
-                      class="ai-chat__diff-line"
-                      :class="`is-${line.type}`"
-                    >
-                      {{ line.text }}
-                    </div>
-                  </div>
                 </template>
               </div>
+            </div>
+
+            <template v-for="entry in view.answer" :key="entry.index">
+              <AiChatBlockItem
+                :block="entry.block"
+                :streaming="
+                  view.message.streaming && entry.index === view.message.blocks.length - 1
+                "
+                @approve="decide"
+                @open-file="emit('open-file', $event)"
+                @open-diff="emit('open-diff', $event)"
+              />
             </template>
 
-            <span v-if="message.streaming" class="ai-chat__caret" aria-hidden="true" />
-            <p v-if="message.error" class="ai-chat__error">{{ message.error }}</p>
+            <span v-if="view.message.streaming" class="ai-chat__caret" aria-hidden="true" />
+            <p v-if="view.message.error" class="ai-chat__error">{{ view.message.error }}</p>
+
+            <AiMessageBar
+              v-if="view.message.role === 'assistant' && !view.message.streaming"
+              :message="view.message"
+              :model="messageModel(view.message)"
+              :busy="busy"
+              @retry="handleRetry(view.message.id)"
+              @fork="handleFork(view.message.id)"
+            />
           </div>
         </template>
 
@@ -796,18 +851,21 @@ onMounted(async () => {
                 v-if="currentMode === 'agent'"
                 v-model="approvalValue"
                 class="ai-chat__tool-select"
+                menu-class="ai-chat__tool-menu"
                 :options="[...APPROVAL_OPTIONS]"
                 :disabled="busy"
               />
               <UiSelect
                 v-model="modeValue"
                 class="ai-chat__tool-select"
+                menu-class="ai-chat__tool-menu"
                 :options="[...MODE_OPTIONS]"
                 :disabled="busy"
               />
               <UiSelect
                 v-model="modelValue"
                 class="ai-chat__tool-select is-model"
+                menu-class="ai-chat__tool-menu"
                 :options="modelOptions"
                 placeholder="默认模型"
               />
@@ -1299,7 +1357,7 @@ onMounted(async () => {
   flex-direction: column;
   gap: 10px;
   min-height: 0;
-  padding: 12px;
+  padding: 12px 16px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -1352,75 +1410,14 @@ onMounted(async () => {
   gap: 8px;
 }
 
-.ai-chat__text {
-  margin: 0;
-  color: var(--text);
-  font-size: 12.5px;
-  line-height: 1.7;
-  word-break: break-word;
-}
-
-.ai-chat__text :deep(p) {
-  margin: 0 0 6px;
-}
-
-.ai-chat__text :deep(p:last-child) {
-  margin-bottom: 0;
-}
-
-.ai-chat__text :deep(ul),
-.ai-chat__text :deep(ol) {
-  margin: 4px 0;
-  padding-left: 18px;
-}
-
-.ai-chat__text :deep(li) {
-  margin: 2px 0;
-}
-
-.ai-chat__text :deep(code) {
-  padding: 1px 4px;
-  border-radius: 3px;
-  background: var(--surface-hover);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  word-break: break-word;
-}
-
-.ai-chat__text :deep(pre) {
-  margin: 6px 0;
-  padding: 8px 9px;
-  overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--code-bg);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.6;
-}
-
-.ai-chat__text :deep(pre code) {
-  padding: 0;
-  background: transparent;
-  font-size: inherit;
-}
-
-.ai-chat__text :deep(a) {
-  color: var(--accent);
-}
-
-.ai-chat__tool {
+.ai-chat__process {
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--bg);
 }
 
-.ai-chat__tool.is-error {
-  border-color: var(--danger);
-}
-
-.ai-chat__tool-head {
+.ai-chat__process-head {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1431,160 +1428,64 @@ onMounted(async () => {
   color: var(--text-muted);
   font-family: inherit;
   text-align: left;
-}
-
-.ai-chat__tool-head.is-toggle {
   cursor: pointer;
   transition: background-color 150ms ease;
 }
 
-.ai-chat__tool-head.is-toggle:hover {
+.ai-chat__process-head:hover {
   background: var(--surface-hover);
 }
 
-.ai-chat__tool-head:focus-visible {
+.ai-chat__process-head:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
-.ai-chat__tool-icon {
+.ai-chat__process-icon {
   flex-shrink: 0;
 }
 
-.ai-chat__tool-title {
+.ai-chat__process-title {
   flex-shrink: 0;
   color: var(--text);
   font-size: 12px;
   font-weight: 500;
 }
 
-.ai-chat__tool-summary {
+.ai-chat__process-meta {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-family: var(--font-mono);
+  color: var(--text-subtle);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.ai-chat__ok {
-  flex-shrink: 0;
-  color: var(--success, #2f9e44);
-}
-
-.ai-chat__stopped {
-  flex-shrink: 0;
-  color: var(--text-subtle);
-}
-
-.ai-chat__tool-chevron {
+.ai-chat__process-chevron {
   flex-shrink: 0;
   color: var(--text-subtle);
   transition: transform 150ms ease;
 }
 
-.ai-chat__tool-chevron.is-collapsed {
+.ai-chat__process-chevron.is-collapsed {
   transform: rotate(-90deg);
 }
 
-.ai-chat__approval {
+.ai-chat__process-body {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 8px;
-  padding: 6px 8px;
-  border-top: 1px solid var(--border);
-}
-
-.ai-chat__approval-label {
-  color: var(--text-muted);
-  font-size: 11.5px;
-}
-
-.ai-chat__approval-actions {
-  display: flex;
-  gap: 6px;
-}
-
-.ai-chat__approve,
-.ai-chat__reject {
-  height: 22px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-  font-family: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-  transition: background-color 150ms ease;
-}
-
-.ai-chat__approve {
-  color: var(--text);
-}
-
-.ai-chat__approve:hover {
-  background: var(--surface-hover);
-}
-
-.ai-chat__reject {
-  color: var(--danger);
-}
-
-.ai-chat__reject:hover {
-  background: var(--danger-soft);
-}
-
-.ai-chat__cmd,
-.ai-chat__out {
-  margin: 0;
-  max-height: 160px;
-  padding: 7px 9px;
+  max-height: 480px;
+  padding: 8px;
   overflow: auto;
   border-top: 1px solid var(--border);
-  background: var(--code-bg);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
+  background: var(--surface-muted);
 }
 
-.ai-chat__cmd {
-  color: var(--text);
-}
-
-.ai-chat__diff {
-  max-height: 220px;
-  padding: 6px 0;
-  overflow: auto;
-  border-top: 1px solid var(--border);
-  background: var(--code-bg);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  line-height: 1.6;
-}
-
-.ai-chat__diff-line {
-  padding: 0 9px;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.ai-chat__diff-line.is-add {
-  background: rgba(47, 158, 68, 0.12);
-  color: var(--success, #2f9e44);
-}
-
-.ai-chat__diff-line.is-remove {
-  background: rgba(224, 49, 49, 0.12);
-  color: var(--danger);
-}
-
-.ai-chat__diff-line.is-context {
-  color: var(--text-muted);
+/* 列表项禁止被 flex 压缩，避免工具卡片在受限高度下被挤成细条 */
+.ai-chat__process-body > * {
+  flex-shrink: 0;
 }
 
 .ai-chat__caret {
@@ -1786,17 +1687,23 @@ onMounted(async () => {
 .ai-chat__composer :deep(.ai-chat__tool-select .ui-select__trigger) {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   width: auto;
-  height: 26px;
-  padding: 0 4px;
+  height: 24px;
+  padding: 0 6px;
   border-color: transparent;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   /* 不能用 line-height: 1，否则 g / p 等带下伸部的字符会被裁掉 */
   line-height: normal;
+}
+
+.ai-chat__composer :deep(.ai-chat__tool-select .ui-select__icon) {
+  width: 12px;
+  height: 12px;
+  color: inherit;
 }
 
 .ai-chat__composer :deep(.ai-chat__tool-select .ui-select__label) {
@@ -1819,12 +1726,35 @@ onMounted(async () => {
 .ai-chat__composer :deep(.ai-chat__tool-select .ui-select__chevron) {
   display: block;
   flex-shrink: 0;
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
+  /* 首行中文字形视觉重心偏低，箭头下移 2px 与文字居中对齐 */
+  margin-top: 2px;
 }
 
 .ai-chat__composer :deep(.ai-chat__tool-select.is-model .ui-select__label) {
   max-width: 110px;
+}
+
+/* 工具栏下拉菜单同样收紧尺寸，与触发器保持一致的紧凑风格 */
+:global(.ai-chat__tool-menu) {
+  padding: 3px;
+}
+
+:global(.ai-chat__tool-menu .ui-select__option) {
+  gap: 6px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+:global(.ai-chat__tool-menu .ui-select__option-main) {
+  gap: 6px;
+}
+
+:global(.ai-chat__tool-menu .ui-select__icon) {
+  width: 12px;
+  height: 12px;
+  color: inherit;
 }
 
 .ai-chat__send {
@@ -1863,11 +1793,11 @@ onMounted(async () => {
   }
 
   .ai-chat__sessions-splitter::after,
-  .ai-chat__tool-chevron {
+  .ai-chat__process-chevron {
     transition: none;
   }
 
-  .ai-chat__tool-head.is-toggle {
+  .ai-chat__process-head {
     transition: none;
   }
 

@@ -4,11 +4,13 @@ import {
   createAiModel,
   deleteAiChatSession,
   deleteAiModel,
+  forkAiChatSession,
   getAiChatSession,
   listAiChatSessions,
   listAiModels,
   renameAiChatSession,
   resolveAiApproval,
+  retryAiChat,
   streamAiChat,
   updateAiModel,
   type AiApprovalMode,
@@ -30,6 +32,7 @@ export interface AiToolApproval {
 
 export type AiChatBlock =
   | { type: 'text'; text: string }
+  | { type: 'think'; text: string }
   | {
       type: 'tool'
       id: string
@@ -49,6 +52,20 @@ export interface AiChatMessage {
   blocks: AiChatBlock[]
   error: string
   streaming: boolean
+  /** 本轮使用的模型 ID */
+  modelId?: string
+  /** 本轮消耗的输入/输出 token 数（多步累加） */
+  inputTokens?: number
+  outputTokens?: number
+  /** 输入 token 中缓存命中/未命中的数量 */
+  cacheHitTokens?: number
+  cacheMissTokens?: number
+  /** 最后一次模型调用时的上下文 token 数 */
+  contextTokens?: number
+  /** 本轮开始时间戳，用于流式过程中计算已耗时 */
+  startedAt?: number
+  /** 本轮执行总耗时（毫秒），结束后写入 */
+  durationMs?: number
 }
 
 const MODEL_KEY = 'monthdev.ai.model'
@@ -137,6 +154,10 @@ function normalizeBlocks(raw: unknown): AiChatBlock[] {
       result.push({ type: 'text', text: value.text })
       continue
     }
+    if (value.type === 'think' && typeof value.text === 'string') {
+      result.push({ type: 'think', text: value.text })
+      continue
+    }
     if (value.type !== 'tool') continue
     const state = value.state
     result.push({
@@ -161,6 +182,12 @@ function messageFromDto(item: AiChatMessageDto): AiChatMessage {
     if (block.state === 'running') block.state = 'stopped'
     if (block.approval?.state === 'pending') block.approval.state = 'canceled'
   }
+  const started = Date.parse(item.created_at)
+  const updated = Date.parse(item.updated_at)
+  const durationMs =
+    Number.isFinite(started) && Number.isFinite(updated) && updated >= started
+      ? updated - started
+      : 0
   return {
     id: item.id,
     role: item.role,
@@ -171,6 +198,18 @@ function messageFromDto(item: AiChatMessageDto): AiChatMessage {
     blocks,
     error: item.error || '',
     streaming: false,
+    ...(item.model_id ? { modelId: item.model_id } : {}),
+    ...(item.role === 'assistant'
+      ? {
+          inputTokens: item.tokens_in || 0,
+          outputTokens: item.tokens_out || 0,
+          cacheHitTokens: item.cache_hit_tokens || 0,
+          cacheMissTokens: item.cache_miss_tokens || 0,
+          contextTokens: item.context_tokens || item.tokens_in || 0,
+        }
+      : {}),
+    ...(Number.isFinite(started) ? { startedAt: started } : {}),
+    ...(durationMs > 0 ? { durationMs } : {}),
   }
 }
 
@@ -358,14 +397,29 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
 
   function appendText(message: AiChatMessage, text: string) {
+    appendBlockText(message, 'text', text)
+  }
+
+  /** 思考内容单独成块，连续增量合并到最近的思考块中。 */
+  function appendThink(message: AiChatMessage, text: string) {
+    appendBlockText(message, 'think', text)
+  }
+
+  function appendBlockText(message: AiChatMessage, type: 'text' | 'think', text: string) {
     if (!text) return
     const last = message.blocks[message.blocks.length - 1]
-    if (last && last.type === 'text') last.text += text
-    else message.blocks.push({ type: 'text', text })
+    if (last && last.type === type) {
+      if (last.type === 'text' || last.type === 'think') last.text += text
+      return
+    }
+    message.blocks.push(type === 'think' ? { type: 'think', text } : { type: 'text', text })
   }
 
   /** 把消息里仍在转圈的工具调用与待审批项收尾，避免停止后继续显示运行态。 */
   function settleMessage(message: AiChatMessage, errorText = '') {
+    if (message.streaming && message.durationMs === undefined && message.startedAt) {
+      message.durationMs = Math.max(0, Date.now() - message.startedAt)
+    }
     message.streaming = false
     for (const block of message.blocks) {
       if (block.type !== 'tool') continue
@@ -409,6 +463,10 @@ export const useAiChatStore = defineStore('aiChat', () => {
     patchMessage(projectId, messageId, (message) => {
       if (event.type === 'delta') {
         appendText(message, event.text)
+        return
+      }
+      if (event.type === 'think_delta') {
+        appendThink(message, event.text)
         return
       }
       if (event.type === 'tool_start') {
@@ -462,6 +520,12 @@ export const useAiChatStore = defineStore('aiChat', () => {
         if (!hasText && event.text) appendText(message, event.text)
         settleMessage(message)
         message.error = event.error || (event.status === 'stopped' ? '已停止' : '')
+        message.inputTokens = event.tokens_in ?? 0
+        message.outputTokens = event.tokens_out ?? 0
+        message.cacheHitTokens = event.cache_hit_tokens ?? 0
+        message.cacheMissTokens = event.cache_miss_tokens ?? 0
+        message.contextTokens = event.context_tokens ?? message.inputTokens
+        if (event.model_id) message.modelId = event.model_id
         return
       }
       if (event.type === 'error') {
@@ -469,6 +533,41 @@ export const useAiChatStore = defineStore('aiChat', () => {
         message.error = event.message
       }
     })
+  }
+
+  /** 统一的流式请求执行：管理 busy、abort 与异常收尾。 */
+  async function runStream(
+    projectId: string,
+    assistantId: string,
+    invoke: (onEvent: (event: AiChatEvent) => void, signal: AbortSignal) => Promise<void>,
+  ) {
+    busy.value = { ...busy.value, [projectId]: true }
+
+    const controller = new AbortController()
+    controllers[projectId] = controller
+    try {
+      await invoke((event) => applyEvent(projectId, assistantId, event), controller.signal)
+    } catch (error) {
+      const aborted = controller.signal.aborted
+      patchMessage(projectId, assistantId, (message) => {
+        if (aborted) {
+          settleMessage(message, '已停止')
+          return
+        }
+        settleMessage(message)
+        message.error = error instanceof Error ? error.message : '请求失败，请稍后重试'
+      })
+    } finally {
+      if (controllers[projectId] === controller) {
+        delete controllers[projectId]
+        busy.value = { ...busy.value, [projectId]: false }
+      }
+      patchMessage(projectId, assistantId, (message) => {
+        if (controller.signal.aborted) settleMessage(message, '已停止')
+        message.streaming = false
+      })
+      void refreshSessions(projectId).catch(() => undefined)
+    }
   }
 
   async function send(projectId: string, text: string, images: string[] = []) {
@@ -479,6 +578,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const key = currentKey(projectId)
     const sessionId = activeSessionId(projectId)
     const assistantId = uid('msg')
+    const modelId = selectedModelId.value
 
     chats.value = {
       ...chats.value,
@@ -501,48 +601,98 @@ export const useAiChatStore = defineStore('aiChat', () => {
           blocks: [],
           error: '',
           streaming: true,
+          modelId,
+          startedAt: Date.now(),
         },
       ],
     }
-    busy.value = { ...busy.value, [projectId]: true }
 
-    const controller = new AbortController()
-    controllers[projectId] = controller
-    try {
-      await streamAiChat(
+    await runStream(projectId, assistantId, (onEvent, signal) =>
+      streamAiChat(
         projectId,
         {
           message: content,
           images: attachments,
           mode: mode(projectId),
           approval_mode: approvalMode(projectId),
-          model_id: selectedModelId.value,
+          model_id: modelId,
           session_id: sessionId,
         },
-        (event) => applyEvent(projectId, assistantId, event),
-        controller.signal,
-      )
-    } catch (error) {
-      const aborted = controller.signal.aborted
-      patchMessage(projectId, assistantId, (message) => {
-        if (aborted) {
-          settleMessage(message, '已停止')
-          return
-        }
-        settleMessage(message)
-        message.error = error instanceof Error ? error.message : '请求失败，请稍后重试'
-      })
-    } finally {
-      if (controllers[projectId] === controller) {
-        delete controllers[projectId]
-        busy.value = { ...busy.value, [projectId]: false }
-      }
-      patchMessage(projectId, assistantId, (message) => {
-        if (controller.signal.aborted) settleMessage(message, '已停止')
-        message.streaming = false
-      })
-      void refreshSessions(projectId).catch(() => undefined)
+        onEvent,
+        signal,
+      ),
+    )
+  }
+
+  /** 重试某轮回答：截断该轮及其后的本地消息，并沿用原提问重新流式请求 */
+  async function retry(projectId: string, assistantMessageId: string) {
+    if (busy.value[projectId]) return
+    const sessionId = activeSessionId(projectId)
+    if (!sessionId) return
+    const key = currentKey(projectId)
+    const list = chats.value[key] ?? []
+    const assistantIndex = list.findIndex((item) => item.id === assistantMessageId)
+    if (assistantIndex < 0) return
+    let userIndex = assistantIndex - 1
+    while (userIndex >= 0 && list[userIndex]?.role !== 'user') userIndex -= 1
+    if (userIndex < 0) return
+    const userMessage = list[userIndex]
+    if (!userMessage) return
+
+    const assistantId = uid('msg')
+    const modelId = selectedModelId.value
+    chats.value = {
+      ...chats.value,
+      [key]: [
+        ...list.slice(0, userIndex),
+        {
+          ...userMessage,
+          id: uid('msg'),
+          error: '',
+          streaming: false,
+          startedAt: undefined,
+          durationMs: undefined,
+        },
+        {
+          id: assistantId,
+          role: 'assistant',
+          text: '',
+          images: [],
+          blocks: [],
+          error: '',
+          streaming: true,
+          modelId,
+          startedAt: Date.now(),
+        },
+      ],
     }
+
+    await runStream(projectId, assistantId, (onEvent, signal) =>
+      retryAiChat(
+        projectId,
+        {
+          session_id: sessionId,
+          message_id: assistantMessageId,
+          model_id: modelId,
+          mode: mode(projectId),
+          approval_mode: approvalMode(projectId),
+        },
+        onEvent,
+        signal,
+      ),
+    )
+  }
+
+  /** 从指定消息处分叉出新会话并切换过去 */
+  async function forkSession(projectId: string, messageId?: string) {
+    if (busy.value[projectId]) return null
+    const sessionId = activeSessionId(projectId)
+    if (!sessionId) return null
+    const created = await forkAiChatSession(sessionId, messageId)
+    await refreshSessions(projectId)
+    setActiveSession(projectId, created.id)
+    await loadSession(created.id)
+    return created
   }
 
   function stop(projectId: string) {
@@ -591,9 +741,11 @@ export const useAiChatStore = defineStore('aiChat', () => {
     newChat,
     renameSession,
     deleteSession,
+    forkSession,
     messages,
     isBusy,
     send,
+    retry,
     stop,
     approve,
   }
