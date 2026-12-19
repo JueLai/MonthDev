@@ -108,6 +108,7 @@ export const settings = {
   dbPath: path.join(dataDir, 'monthdev.db'),
   workspaceRoot: path.resolve(parsed.WORKSPACE_ROOT?.trim() || path.join(REPO_ROOT, 'WorkSpace')),
   logoDir: path.join(dataDir, 'logos'),
+  chatAttachmentDir: path.join(dataDir, 'chat-attachments'),
   corsOrigins: parseOrigins(parsed.CORS_ORIGINS),
   credentialKey: parsed.CREDENTIAL_KEY?.trim() ?? '',
   repoRoot: REPO_ROOT,

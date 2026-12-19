@@ -5,7 +5,7 @@
  * 不要对这份 schema 执行 drizzle-kit push，否则会改动线上表。
  */
 
-import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 export const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
@@ -205,5 +205,53 @@ export const agentRunSummaries = sqliteTable(
   (table) => [
     index('ix_agent_run_summaries_project_id').on(table.projectId),
     index('ix_agent_run_summaries_task_id').on(table.taskId),
+  ]
+)
+
+/** 代码页 AI 对话的会话元数据。 */
+export const aiChatSessions = sqliteTable(
+  'ai_chat_sessions',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    title: text('title').notNull().default(''),
+    modelId: text('model_id').notNull().default(''),
+    mode: text('mode').notNull().default('agent'),
+    approvalMode: text('approval_mode').notNull().default('ask'),
+    tokensIn: integer('tokens_in').notNull().default(0),
+    tokensOut: integer('tokens_out').notNull().default(0),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('ix_ai_chat_sessions_project_id').on(table.projectId, table.updatedAt),
+  ]
+)
+
+/** 代码页 AI 对话的消息：blocks 存渲染块 JSON（文本、工具卡片与审批状态）。 */
+export const aiChatMessages = sqliteTable(
+  'ai_chat_messages',
+  {
+    id: text('id').primaryKey(),
+    sessionId: text('session_id')
+      .notNull()
+      .references(() => aiChatSessions.id, { onDelete: 'cascade' }),
+    seq: integer('seq').notNull(),
+    role: text('role').notNull(),
+    content: text('content').notNull().default(''),
+    images: text('images', { mode: 'json' }).$type<Record<string, unknown>[]>().notNull(),
+    blocks: text('blocks', { mode: 'json' }).$type<Record<string, unknown>[]>().notNull(),
+    status: text('status').notNull().default('done'),
+    error: text('error').notNull().default(''),
+    modelId: text('model_id').notNull().default(''),
+    tokensIn: integer('tokens_in').notNull().default(0),
+    tokensOut: integer('tokens_out').notNull().default(0),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('ux_ai_chat_messages_session_seq').on(table.sessionId, table.seq),
   ]
 )

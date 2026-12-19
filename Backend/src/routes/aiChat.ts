@@ -1,12 +1,16 @@
-/** 代码页 AI 助手接口：模型接入、流式对话、工具审批。 */
+/** 代码页 AI 助手接口：模型接入、会话持久化、流式对话、工具审批。 */
+
+import { readFile } from 'node:fs/promises'
 
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 
+import { HttpError } from '../lib/errors.js'
 import { beginSse } from '../lib/sse.js'
 import { parseBody } from '../lib/validate.js'
 import * as aiModels from '../services/aiModels.js'
 import * as chatService from '../services/agents/chat.js'
+import * as chatSessions from '../services/agents/chatSessions.js'
 import type { Dict } from '../services/agents/types.js'
 
 const AdvancedSchema = z.object({
@@ -49,16 +53,18 @@ const ChatSchema = z.object({
   mode: z.enum(['agent', 'chat']).default('agent'),
   approval_mode: z.enum(['auto', 'ask']).default('ask'),
   model_id: z.string().default(''),
-  chat_id: z.string().default(''),
-  history: z
-    .array(
-      z.object({
-        role: z.string(),
-        content: z.string().default(''),
-        images: z.array(ImageSchema).max(6).default([]),
-      })
-    )
-    .default([]),
+  session_id: z.string().max(64).default(''),
+})
+
+const SessionCreateSchema = z.object({
+  title: z.string().max(120).optional(),
+  model_id: z.string().max(120).optional(),
+  mode: z.enum(['agent', 'chat']).optional(),
+  approval_mode: z.enum(['auto', 'ask']).optional(),
+})
+
+const SessionPatchSchema = z.object({
+  title: z.string().min(1).max(120),
 })
 
 export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
@@ -97,6 +103,50 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     const { modelId } = request.params as { modelId: string }
     aiModels.deleteModel(modelId)
     return reply.code(204).send()
+  })
+
+  app.get('/projects/:projectId/chat/sessions', async (request) => {
+    const { projectId } = request.params as { projectId: string }
+    return chatSessions.listSessions(projectId)
+  })
+
+  app.post('/projects/:projectId/chat/sessions', async (request, reply) => {
+    const { projectId } = request.params as { projectId: string }
+    const body = parseBody(SessionCreateSchema, request.body ?? {})
+    return reply.code(201).send(chatSessions.createSession(projectId, body))
+  })
+
+  app.get('/chat/sessions/:sessionId', async (request) => {
+    const { sessionId } = request.params as { sessionId: string }
+    return chatSessions.getSessionDetail(sessionId)
+  })
+
+  app.patch('/chat/sessions/:sessionId', async (request) => {
+    const { sessionId } = request.params as { sessionId: string }
+    const body = parseBody(SessionPatchSchema, request.body ?? {})
+    return chatSessions.renameSession(sessionId, body.title)
+  })
+
+  app.delete('/chat/sessions/:sessionId', async (request, reply) => {
+    const { sessionId } = request.params as { sessionId: string }
+    await chatSessions.deleteSession(sessionId)
+    return reply.code(204).send()
+  })
+
+  app.get('/chat/attachments/:sessionId/:file', async (request, reply) => {
+    const { sessionId, file } = request.params as { sessionId: string; file: string }
+    const target = chatSessions.attachmentPath(sessionId, file)
+    if (!target) throw new HttpError(404, '附件不存在')
+    let data: Buffer
+    try {
+      data = await readFile(target)
+    } catch {
+      throw new HttpError(404, '附件不存在')
+    }
+    return reply
+      .type(chatSessions.attachmentMime(file))
+      .header('Cache-Control', 'private, max-age=86400')
+      .send(data)
   })
 
   app.post('/chat/approvals/:approvalId', async (request, reply) => {

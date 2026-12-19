@@ -6,6 +6,7 @@ import { ensureSchema } from './db/bootstrap.js'
 import { closeDatabase, describeDatabase } from './db/client.js'
 import { shutdown as shutdownApiTests } from './services/apiTests/index.js'
 import { ensureSeeded } from './services/agents/registry.js'
+import { interruptStreamingMessages } from './services/agents/chatSessions.js'
 import { failOrphans, listActiveRuns } from './services/agents/store.js'
 import { cleanupWorktree } from './services/agents/worktree.js'
 import { ensureStorage, projectPath } from './services/projects.js'
@@ -29,6 +30,8 @@ startReaper()
 // 服务重启前未结束的运行会被标记为失败，同时清理它们残留的隔离工作区
 const orphanRuns = listActiveRuns()
 failOrphans()
+// 重启前还在流式输出的 AI 对话消息收尾为已中断
+interruptStreamingMessages()
 for (const stale of orphanRuns) {
   try {
     cleanupWorktree(projectPath(stale.projectId), stale.projectId, stale.id)

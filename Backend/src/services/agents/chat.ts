@@ -8,13 +8,17 @@ import { HttpError } from '../../lib/errors.js'
 import * as aiModels from '../aiModels.js'
 import { createExecution, type ProcessRunner } from '../execution/index.js'
 import { getProject, projectPath } from '../projects.js'
+import * as chatSessions from './chatSessions.js'
 import { buildChatPrompt } from './prompts.js'
 import { OpenAICompatibleProvider } from './providers.js'
 import { TOOL_DEFS, TOOL_META, createToolContext, executeTool } from './tools.js'
 import { type Dict, type ToolCall, type ToolOutcome } from './types.js'
 
-const MAX_HISTORY = 40
 const APPROVAL_TIMEOUT = 600
+const PERSIST_INTERVAL = 1000
+const TITLE_TIMEOUT_MS = 10_000
+const TITLE_WAIT_MS = 2500
+const TITLE_MAX_LENGTH = 20
 
 const CHAT_TOOLS = new Set(['list_files', 'read_file', 'search_code', 'git_status', 'git_diff'])
 const AGENT_TOOLS = new Set([...CHAT_TOOLS, 'write_file', 'apply_patch', 'delete_file', 'run_command'])
@@ -30,6 +34,8 @@ interface PendingApproval {
 }
 
 const _pending = new Map<string, PendingApproval>()
+/** 正在回复中的会话，避免同一会话并发写入消息。 */
+const _busySessions = new Set<string>()
 const _runner: ProcessRunner = createExecution().runner
 
 export function resolveApproval(approvalId: string, approved: boolean): void {
@@ -99,23 +105,156 @@ function userContent(text: string, images: string[]): unknown {
   return parts
 }
 
-function historyOf(payload: Dict): Dict[] {
-  const raw = payload.history
-  if (!Array.isArray(raw)) return []
+/** 把落库历史转成模型消息，沿用原有 8000 字符截断与图片处理规则。 */
+function contextMessages(history: chatSessions.HistoryItem[]): Dict[] {
   const items: Dict[] = []
-  for (const item of raw.slice(-MAX_HISTORY)) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
-    const entry = item as Dict
-    const role = String(entry.role ?? '')
-    const content = String(entry.content ?? '').trim()
-    const images = role === 'user' ? imageList(entry.images) : []
-    if (role === 'user' && (content || images.length)) {
-      items.push({ role, content: userContent(content.slice(0, 8000), images) })
-    } else if (role === 'assistant' && content) {
-      items.push({ role, content: content.slice(0, 8000) })
+  for (const item of history) {
+    const content = item.content.slice(0, 8000)
+    if (item.role === 'user') {
+      const images = imageList(item.images)
+      if (content || images.length) {
+        items.push({ role: 'user', content: userContent(content, images) })
+      }
+    } else if (content) {
+      items.push({ role: 'assistant', content })
     }
   }
   return items
+}
+
+function appendTextBlock(blocks: Dict[], text: string): void {
+  if (!text) return
+  const last = blocks[blocks.length - 1]
+  if (last && last.type === 'text') last.text = String(last.text ?? '') + text
+  else blocks.push({ type: 'text', text })
+}
+
+function findToolBlock(blocks: Dict[], id: unknown): Dict | undefined {
+  return blocks.find((block) => block.type === 'tool' && block.id === id)
+}
+
+/** 按前端约定同步工具卡片与审批状态，保证落库 blocks 可直接还原界面。 */
+function applyAssistantEvent(blocks: Dict[], event: Dict): void {
+  if (event.type === 'delta') {
+    appendTextBlock(blocks, String(event.text ?? ''))
+    return
+  }
+  if (event.type === 'tool_start') {
+    blocks.push({
+      type: 'tool',
+      id: event.id,
+      tool: event.tool,
+      title: event.title,
+      summary: event.summary,
+      state: 'running',
+      detail: null,
+      approval: null,
+    })
+    return
+  }
+  if (event.type === 'tool_end') {
+    const block = findToolBlock(blocks, event.id)
+    if (block) {
+      block.state = event.state
+      block.summary = event.summary
+      block.detail = event.detail ?? null
+    }
+    return
+  }
+  if (event.type === 'approval_required') {
+    const block = findToolBlock(blocks, event.id)
+    if (block) {
+      block.approval = { id: event.approval_id, state: 'pending' }
+      if (event.detail) block.detail = event.detail
+    }
+    return
+  }
+  if (event.type === 'approval_result') {
+    for (const block of blocks) {
+      if (block.type !== 'tool') continue
+      const approval = block.approval as Dict | null
+      if (approval && approval.id === event.approval_id) {
+        approval.state = event.approved ? 'approved' : 'rejected'
+      }
+    }
+  }
+}
+
+function settleBlocks(blocks: Dict[]): void {
+  for (const block of blocks) {
+    if (block.type !== 'tool') continue
+    if (block.state === 'running') block.state = 'stopped'
+    const approval = block.approval as Dict | null
+    if (approval && approval.state === 'pending') approval.state = 'canceled'
+  }
+}
+
+function blocksText(blocks: Dict[]): string {
+  return blocks
+    .filter((block) => block.type === 'text')
+    .map((block) => String(block.text ?? ''))
+    .join('\n')
+    .trim()
+}
+
+/** 清理模型返回的标题文本，异常时回退到用户消息前缀。 */
+function cleanTitle(raw: string, message: string, hasImages: boolean): string {
+  const line =
+    raw
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .find(Boolean) ?? ''
+  let title = line.replace(/^["'“”‘’`《【\[]+|["'“”‘’`》】\]]+$/g, '')
+  title = title.replace(/^(会话)?标题[:：]\s*/u, '').trim()
+  title = title.replace(/[。.!！?？,，;；:：]+$/g, '').trim()
+  if (!title) return chatSessions.autoTitle(message, hasImages)
+  return title.slice(0, TITLE_MAX_LENGTH)
+}
+
+/** 用当前会话模型生成简短标题，失败时回退到首条消息前缀。 */
+async function generateTitle(model: Dict, message: string, hasImages: boolean): Promise<string> {
+  const fallback = chatSessions.autoTitle(message, hasImages)
+  if (!message.trim()) return fallback
+  try {
+    const provider = new OpenAICompatibleProvider([], { ...model, temperature: 0.3 })
+    const result = await provider.complete(
+      [
+        {
+          role: 'system',
+          content:
+            '你是会话标题生成器。根据用户的第一条消息，用中文生成一个简短标题：不超过 16 个字，概括主题，不要引号、标点、序号或“标题：”前缀，只输出标题本身。',
+        },
+        { role: 'user', content: `用户消息：\n${message.slice(0, 2000)}` },
+      ],
+      AbortSignal.timeout(TITLE_TIMEOUT_MS)
+    )
+    return cleanTitle(result.content, message, hasImages)
+  } catch {
+    return fallback
+  }
+}
+
+/** 等待标题生成（与对话并行）；超时后让其在后台继续写库，不阻塞对话收尾。 */
+async function settleTitle(
+  sessionId: string,
+  fallbackTitle: string,
+  task: Promise<string>
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve(''), TITLE_WAIT_MS)
+  })
+  const title = await Promise.race([task, timeout])
+  if (timer) clearTimeout(timer)
+  if (title) {
+    chatSessions.applyGeneratedTitle(sessionId, fallbackTitle, title)
+    return
+  }
+  void task
+    .then((late) => {
+      if (late) chatSessions.applyGeneratedTitle(sessionId, fallbackTitle, late)
+    })
+    .catch(() => undefined)
 }
 
 function errorOutcome(message: string): ToolOutcome {
@@ -173,31 +312,78 @@ async function askApproval(
   return approved
 }
 
-async function runChat(
-  projectId: string,
-  payload: Dict,
-  emit: (event: Dict) => void,
+interface TurnOptions {
+  projectId: string
+  sessionId: string
+  message: string
+  images: string[]
+  payload: Dict
+  emit: (event: Dict) => void
   signal: AbortSignal
-): Promise<Dict> {
+}
+
+async function runChat(options: TurnOptions): Promise<Dict> {
+  const { projectId, sessionId, message, images, payload, emit, signal } = options
   const root = projectPath(projectId)
   getProject(projectId)
 
   const mode = String(payload.mode ?? 'agent')
   const approvalMode = String(payload.approval_mode ?? 'ask')
-  const message = String(payload.message ?? '').trim()
-  const images = imageList(payload.images)
-  const model = resolveModel(String(payload.model_id ?? ''))
+  const modelId = String(payload.model_id ?? '')
+  const model = resolveModel(modelId)
 
   const provider = new OpenAICompatibleProvider(toolDefs(mode), model)
   const environment = _runner.describe()
+
+  // 历史在写入本轮消息之前读取，避免把当前提问重复带入上下文
+  const history = contextMessages(chatSessions.loadHistory(sessionId))
+  const turn = await chatSessions.prepareTurn({
+    sessionId,
+    projectId,
+    message,
+    images,
+    modelId,
+    mode,
+    approvalMode,
+  })
+  const created = !String(payload.session_id ?? '').trim()
+  if (created) emit({ type: 'session', session_id: sessionId })
+
+  const hasImages = images.length > 0
+  const fallbackTitle = chatSessions.autoTitle(message, hasImages)
+  // 新会话的默认标题由 AI 生成，与对话流并行执行
+  const titleTask = turn.needsTitle ? generateTitle(model, message, hasImages) : null
+
   const messages: Dict[] = [
     {
       role: 'system',
       content: buildChatPrompt(mode, environment, root, await gitSummary(root)),
     },
-    ...historyOf(payload),
+    ...history,
     { role: 'user', content: userContent(message, images) },
   ]
+
+  const blocks: Dict[] = []
+  let lastFlush = 0
+
+  const flush = (status?: string, error?: string): void => {
+    chatSessions.updateAssistant(turn.assistantMessageId, {
+      blocks,
+      ...(status !== undefined ? { status } : {}),
+      ...(error !== undefined ? { error } : {}),
+    })
+    lastFlush = Date.now()
+  }
+
+  const emitEvent = (event: Dict): void => {
+    applyAssistantEvent(blocks, event)
+    emit(event)
+    if (event.type === 'delta') {
+      if (Date.now() - lastFlush >= PERSIST_INTERVAL) flush()
+    } else {
+      flush()
+    }
+  }
 
   let tokensIn = 0
   let tokensOut = 0
@@ -208,7 +394,7 @@ async function runChat(
 
   const emitDelta = (text: string): void => {
     if (signal.aborted) throw new Error('对话已停止')
-    emit({ type: 'delta', text })
+    emitEvent({ type: 'delta', text })
   }
 
   try {
@@ -246,7 +432,7 @@ async function runChat(
         }
 
         const [tool, title] = TOOL_META[call.name] ?? ['read', call.name]
-        emit({
+        emitEvent({
           type: 'tool_start',
           id: call.id,
           tool,
@@ -260,7 +446,7 @@ async function runChat(
         } else {
           let approved = true
           if (mode === 'agent' && approvalMode === 'ask' && APPROVAL_TOOLS.has(call.name)) {
-            approved = await askApproval(call, tool, title, emit, signal)
+            approved = await askApproval(call, tool, title, emitEvent, signal)
             if (!approved && signal.aborted) {
               canceled = true
               break
@@ -277,7 +463,7 @@ async function runChat(
             }
           } else {
             const context = createToolContext({
-              run_id: String(payload.chat_id ?? '') || randomUUID().replace(/-/g, ''),
+              run_id: sessionId,
               project_id: projectId,
               root,
               task: {},
@@ -290,7 +476,7 @@ async function runChat(
 
         if (canceled) break
 
-        emit({
+        emitEvent({
           type: 'tool_end',
           id: call.id,
           tool: outcome.tool,
@@ -336,7 +522,31 @@ async function runChat(
 
   if (status === 'done' && !reply) reply = '已完成。'
 
-  return { status, text: reply, error, tokens_in: tokensIn, tokens_out: tokensOut }
+  settleBlocks(blocks)
+  if (status === 'done' && !blocksText(blocks)) appendTextBlock(blocks, reply)
+  const finalError = status === 'stopped' ? error || '已停止' : error
+
+  chatSessions.finishTurn({
+    sessionId,
+    messageId: turn.assistantMessageId,
+    blocks,
+    content: blocksText(blocks),
+    status,
+    error: finalError,
+    tokensIn,
+    tokensOut,
+    modelId,
+  })
+
+  if (titleTask) await settleTitle(sessionId, fallbackTitle, titleTask)
+
+  return {
+    status,
+    text: reply,
+    error: status === 'stopped' ? '' : error,
+    tokens_in: tokensIn,
+    tokens_out: tokensOut,
+  }
 }
 
 /** 校验参数后返回 SSE 事件流；校验失败直接抛 HttpError。 */
@@ -346,7 +556,8 @@ export function startStream(
   signal?: AbortSignal
 ): AsyncGenerator<string> {
   const message = String(payload.message ?? '').trim()
-  if (!message && imageList(payload.images).length === 0) {
+  const images = imageList(payload.images)
+  if (!message && images.length === 0) {
     throw new HttpError(400, '请输入内容或上传图片')
   }
 
@@ -361,17 +572,29 @@ export function startStream(
   projectPath(projectId)
   resolveModel(String(payload.model_id ?? ''))
 
-  return stream(projectId, payload, signal)
+  const requested = String(payload.session_id ?? '').trim()
+  if (requested) {
+    chatSessions.assertSessionProject(requested, projectId)
+    if (_busySessions.has(requested)) throw new HttpError(409, '该会话正在回复中')
+  }
+  const sessionId = requested || chatSessions.newSessionId()
+  _busySessions.add(sessionId)
+
+  return stream(projectId, sessionId, message, images, payload, signal)
 }
 
 async function* stream(
   projectId: string,
+  sessionId: string,
+  message: string,
+  images: string[],
   payload: Dict,
   external?: AbortSignal
 ): AsyncGenerator<string> {
   const controller = new AbortController()
   const onAbort = (): void => controller.abort()
   external?.addEventListener('abort', onAbort, { once: true })
+  if (external?.aborted) controller.abort()
 
   const queue = new AsyncQueue<Dict | null>()
   const emit = (event: Dict | null): void => {
@@ -380,12 +603,21 @@ async function* stream(
 
   void (async () => {
     try {
-      const result = await runChat(projectId, payload, emit, controller.signal)
+      const result = await runChat({
+        projectId,
+        sessionId,
+        message,
+        images,
+        payload,
+        emit,
+        signal: controller.signal,
+      })
       emit({ type: 'done', ...result })
     } catch (error) {
       if (error instanceof HttpError) emit({ type: 'error', message: error.message })
       else emit({ type: 'error', message: `AI 调用失败：${(error as Error).message}` })
     } finally {
+      _busySessions.delete(sessionId)
       emit(null)
     }
   })()
