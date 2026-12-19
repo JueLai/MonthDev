@@ -152,6 +152,11 @@ const STATEMENTS = [
     approval_mode text not null default 'ask',
     tokens_in integer not null default 0,
     tokens_out integer not null default 0,
+    pinned integer not null default 0,
+    context_summary text not null default '',
+    context_summary_seq integer not null default 0,
+    context_summary_tokens integer not null default 0,
+    context_compressed_at text not null default '',
     created_at text not null,
     updated_at text not null
   )`,
@@ -213,6 +218,8 @@ function ensureAiModelColumns(): void {
   if (!has('top_p')) sqlite.exec('alter table ai_models add column top_p real')
   if (!has('max_tokens')) sqlite.exec('alter table ai_models add column max_tokens integer')
   if (!has('context_window')) sqlite.exec('alter table ai_models add column context_window integer')
+  if (!has('compact_ratio')) sqlite.exec('alter table ai_models add column compact_ratio real')
+  if (!has('compact_tokens')) sqlite.exec('alter table ai_models add column compact_tokens integer')
   if (!has('thinking')) {
     sqlite.exec("alter table ai_models add column thinking text not null default ''")
   }
@@ -241,9 +248,40 @@ function ensureAiChatMessageColumns(): void {
   }
 }
 
+/** ai_chat_sessions 的置顶列是后加的，历史库在这里补齐。 */
+function ensureAiChatSessionColumns(): void {
+  const table = sqlite
+    .prepare("select name from sqlite_master where type = 'table' and name = 'ai_chat_sessions'")
+    .get()
+  if (!table) return
+
+  const columns = sqlite.prepare('pragma table_info(ai_chat_sessions)').all() as Array<{ name: string }>
+  const has = (name: string) => columns.some((column) => column.name === name)
+  if (!has('pinned')) {
+    sqlite.exec('alter table ai_chat_sessions add column pinned integer not null default 0')
+  }
+  if (!has('context_summary')) {
+    sqlite.exec("alter table ai_chat_sessions add column context_summary text not null default ''")
+  }
+  if (!has('context_summary_seq')) {
+    sqlite.exec('alter table ai_chat_sessions add column context_summary_seq integer not null default 0')
+  }
+  if (!has('context_summary_tokens')) {
+    sqlite.exec(
+      'alter table ai_chat_sessions add column context_summary_tokens integer not null default 0'
+    )
+  }
+  if (!has('context_compressed_at')) {
+    sqlite.exec(
+      "alter table ai_chat_sessions add column context_compressed_at text not null default ''"
+    )
+  }
+}
+
 export function ensureSchema(): void {
   for (const statement of STATEMENTS) sqlite.exec(statement)
   ensureProjectColumns()
   ensureAiModelColumns()
   ensureAiChatMessageColumns()
+  ensureAiChatSessionColumns()
 }

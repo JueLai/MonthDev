@@ -54,7 +54,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   app.get('/', async () => ({
     service: settings.appName,
     version: settings.appVersion,
-    docs: '/api/health',
+    health: '/api/health',
   }))
 
   app.get('/api/health', async () => ({

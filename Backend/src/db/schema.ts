@@ -1,11 +1,18 @@
 /**
- * 现有 SQLite 表结构的 Drizzle 镜像。
+ * 现有 SQLite 表结构的 Drizzle 只读镜像。
  *
- * 重要：这里只是"读取镜像"，权威结构仍由 Python 侧的 create_all + schema_migrations 决定。
- * 不要对这份 schema 执行 drizzle-kit push，否则会改动线上表。
+ * 重要：这里只是"读取镜像"，权威结构由 src/db/bootstrap.ts 的建表与列补齐逻辑维护。
+ * 不要对这份 schema 执行 drizzle-kit push，否则会绕过启动迁移并改动线上表。
  */
 
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+
+// 运行时保护：drizzle-kit 加载 schema 时直接中止，防止误执行 push 修改表结构
+if (process.argv.some((arg) => /drizzle-kit/i.test(arg))) {
+  throw new Error(
+    'schema.ts 只是 SQLite 表结构的只读镜像，禁止通过 drizzle-kit 修改数据库；请修改 src/db/bootstrap.ts 并走启动时建表/补列流程。'
+  )
+}
 
 export const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
@@ -100,6 +107,8 @@ export const aiModels = sqliteTable('ai_models', {
   topP: real('top_p'),
   maxTokens: integer('max_tokens'),
   contextWindow: integer('context_window'),
+  compactRatio: real('compact_ratio'),
+  compactTokens: integer('compact_tokens'),
   thinking: text('thinking').notNull().default(''),
   reasoningEffort: text('reasoning_effort').notNull().default(''),
   createdAt: text('created_at').notNull(),
@@ -222,6 +231,11 @@ export const aiChatSessions = sqliteTable(
     approvalMode: text('approval_mode').notNull().default('ask'),
     tokensIn: integer('tokens_in').notNull().default(0),
     tokensOut: integer('tokens_out').notNull().default(0),
+    pinned: integer('pinned', { mode: 'boolean' }).notNull().default(false),
+    contextSummary: text('context_summary').notNull().default(''),
+    contextSummarySeq: integer('context_summary_seq').notNull().default(0),
+    contextSummaryTokens: integer('context_summary_tokens').notNull().default(0),
+    contextCompressedAt: text('context_compressed_at').notNull().default(''),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },

@@ -83,6 +83,17 @@ const EnvSchema = z.object({
   AGENT_MAX_OUTPUT: z.coerce.number().int().positive().default(200_000),
   AGENT_MAX_FILE_BYTES: z.coerce.number().int().positive().default(400_000),
   AGENT_MAX_RUNS: z.coerce.number().int().positive().default(2),
+
+  // 代码页 AI 对话上下文压缩：默认窗口、触发比例、输出预留与工具结果限制
+  CHAT_CONTEXT_WINDOW: z.coerce.number().int().min(1000).max(2_000_000).default(1_000_000),
+  CHAT_CONTEXT_COMPACT_RATIO: z.coerce.number().min(0.3).max(0.95).default(0.75),
+  CHAT_CONTEXT_OUTPUT_RESERVE: z.coerce.number().int().positive().default(8192),
+  CHAT_CONTEXT_SAFETY_BUFFER: z.coerce.number().int().positive().default(4096),
+  CHAT_CONTEXT_TOOL_RESULT_TOKENS: z.coerce.number().int().positive().default(8000),
+  CHAT_CONTEXT_KEEP_TOOL_RESULTS: z.coerce.number().int().min(0).default(3),
+  CHAT_CONTEXT_KEEP_IMAGE_TURNS: z.coerce.number().int().min(0).default(2),
+  CHAT_CONTEXT_KEEP_RECENT_RATIO: z.coerce.number().min(0.1).max(0.6).default(0.35),
+  CHAT_CONTEXT_SUMMARY_TOKENS: z.coerce.number().int().positive().default(2048),
 })
 
 const parsed = EnvSchema.parse(process.env)
@@ -167,6 +178,17 @@ export const settings = {
   agentMaxOutput: parsed.AGENT_MAX_OUTPUT,
   agentMaxFileBytes: parsed.AGENT_MAX_FILE_BYTES,
   agentMaxRuns: parsed.AGENT_MAX_RUNS,
+
+  // 上下文压缩
+  chatContextWindow: parsed.CHAT_CONTEXT_WINDOW,
+  chatContextCompactRatio: parsed.CHAT_CONTEXT_COMPACT_RATIO,
+  chatContextOutputReserve: parsed.CHAT_CONTEXT_OUTPUT_RESERVE,
+  chatContextSafetyBuffer: parsed.CHAT_CONTEXT_SAFETY_BUFFER,
+  chatContextToolResultTokens: parsed.CHAT_CONTEXT_TOOL_RESULT_TOKENS,
+  chatContextKeepToolResults: parsed.CHAT_CONTEXT_KEEP_TOOL_RESULTS,
+  chatContextKeepImageTurns: parsed.CHAT_CONTEXT_KEEP_IMAGE_TURNS,
+  chatContextKeepRecentRatio: parsed.CHAT_CONTEXT_KEEP_RECENT_RATIO,
+  chatContextSummaryTokens: parsed.CHAT_CONTEXT_SUMMARY_TOKENS,
 }
 
 export type Settings = typeof settings
