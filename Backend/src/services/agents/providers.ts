@@ -26,6 +26,27 @@ function contentText(value: unknown): string {
   return String(value)
 }
 
+interface UsageSummary {
+  input: number
+  output: number
+  cacheHit: number
+  cacheMiss: number
+}
+
+/** 解析 OpenAI 兼容 usage，兼容 DeepSeek 的缓存命中/未命中字段。 */
+function parseUsage(raw: unknown): UsageSummary {
+  const usage = (raw && typeof raw === 'object' ? raw : {}) as Dict
+  const input = Number(usage.prompt_tokens ?? 0) || 0
+  const output = Number(usage.completion_tokens ?? 0) || 0
+  const details = (usage.prompt_tokens_details ?? {}) as Dict
+  const hit = Number(usage.prompt_cache_hit_tokens ?? details.cached_tokens ?? 0) || 0
+  const miss =
+    usage.prompt_cache_miss_tokens !== undefined
+      ? Number(usage.prompt_cache_miss_tokens) || 0
+      : Math.max(0, input - hit)
+  return { input, output, cacheHit: hit, cacheMiss: miss }
+}
+
 interface ParsedCall {
   index: number
   id: string
@@ -94,7 +115,11 @@ export class OpenAICompatibleProvider {
       messages,
       temperature: this.config.temperature ?? settings.agentTemperature,
     }
-    if (stream) payload.stream = true
+    if (stream) {
+      payload.stream = true
+      // 流式响应需显式要求返回 usage，用于统计 token、缓存命中与费用
+      payload.stream_options = { include_usage: true }
+    }
     if (this.tools.length > 0) {
       payload.tools = this.tools
       payload.tool_choice = 'auto'
@@ -188,7 +213,7 @@ export class OpenAICompatibleProvider {
       })
     })
 
-    const usage = (data.usage ?? {}) as Dict
+    const usage = parseUsage(data.usage)
     const rawMessage: Dict = { role: 'assistant', content: content || null }
     if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
       rawMessage.tool_calls = message.tool_calls
@@ -204,8 +229,10 @@ export class OpenAICompatibleProvider {
         error: entry.error,
       })),
       raw_message: rawMessage,
-      input_tokens: Number(usage.prompt_tokens ?? 0) || 0,
-      output_tokens: Number(usage.completion_tokens ?? 0) || 0,
+      input_tokens: usage.input,
+      output_tokens: usage.output,
+      cache_hit_tokens: usage.cacheHit,
+      cache_miss_tokens: usage.cacheMiss,
     }
   }
 
@@ -213,7 +240,8 @@ export class OpenAICompatibleProvider {
   async streamComplete(
     messages: Dict[],
     onDelta?: ((text: string) => void) | null,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onReasoningDelta?: ((text: string) => void) | null
   ): Promise<ProviderResult> {
     const response = await this.post(messages, true, signal)
 
@@ -225,6 +253,7 @@ export class OpenAICompatibleProvider {
 
     const contentParts: string[] = []
     const reasoningParts: string[] = []
+    let usageRaw: unknown = null
     const calls = new Map<number, { id: string; name: string; arguments: string }>()
 
     const reader = response.body.getReader()
@@ -253,6 +282,9 @@ export class OpenAICompatibleProvider {
         throw new Error(String(message))
       }
 
+      // usage 通常在最后一个 choices 为空的 chunk 中返回
+      if (chunk.usage && typeof chunk.usage === 'object') usageRaw = chunk.usage
+
       const choices = Array.isArray(chunk.choices) ? (chunk.choices as Dict[]) : []
       if (choices.length === 0) return
       const delta = (choices[0]?.delta ?? {}) as Dict
@@ -263,7 +295,10 @@ export class OpenAICompatibleProvider {
         onDelta?.(text)
       }
       const reasoning = contentText(delta.reasoning_content ?? delta.reasoning)
-      if (reasoning) reasoningParts.push(reasoning)
+      if (reasoning) {
+        reasoningParts.push(reasoning)
+        onReasoningDelta?.(reasoning)
+      }
 
       const deltaCalls = Array.isArray(delta.tool_calls) ? (delta.tool_calls as Dict[]) : []
       deltaCalls.forEach((rawCall, position) => {
@@ -314,14 +349,17 @@ export class OpenAICompatibleProvider {
     const content = contentParts.join('')
     const rawMessage: Dict = { role: 'assistant', content: content || null }
     if (raw.length > 0) rawMessage.tool_calls = raw
+    const usage = parseUsage(usageRaw)
 
     return {
       content,
       reasoning: reasoningParts.join(''),
       tool_calls: toolCalls,
       raw_message: rawMessage,
-      input_tokens: 0,
-      output_tokens: 0,
+      input_tokens: usage.input,
+      output_tokens: usage.output,
+      cache_hit_tokens: usage.cacheHit,
+      cache_miss_tokens: usage.cacheMiss,
     }
   }
 }

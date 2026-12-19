@@ -24,6 +24,10 @@ export interface ProviderResult {
   raw_message: Dict
   input_tokens: number
   output_tokens: number
+  /** 输入 token 中命中上下文缓存的部分 */
+  cache_hit_tokens: number
+  /** 输入 token 中未命中缓存的部分 */
+  cache_miss_tokens: number
 }
 
 export interface ToolOutcome {

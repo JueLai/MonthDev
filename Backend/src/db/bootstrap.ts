@@ -168,6 +168,9 @@ const STATEMENTS = [
     model_id text not null default '',
     tokens_in integer not null default 0,
     tokens_out integer not null default 0,
+    cache_hit_tokens integer not null default 0,
+    cache_miss_tokens integer not null default 0,
+    context_tokens integer not null default 0,
     created_at text not null,
     updated_at text not null
   )`,
@@ -218,8 +221,29 @@ function ensureAiModelColumns(): void {
   }
 }
 
+/** ai_chat_messages 的用量明细列是后加的，历史库在这里补齐。 */
+function ensureAiChatMessageColumns(): void {
+  const table = sqlite
+    .prepare("select name from sqlite_master where type = 'table' and name = 'ai_chat_messages'")
+    .get()
+  if (!table) return
+
+  const columns = sqlite.prepare('pragma table_info(ai_chat_messages)').all() as Array<{ name: string }>
+  const has = (name: string) => columns.some((column) => column.name === name)
+  if (!has('cache_hit_tokens')) {
+    sqlite.exec('alter table ai_chat_messages add column cache_hit_tokens integer not null default 0')
+  }
+  if (!has('cache_miss_tokens')) {
+    sqlite.exec('alter table ai_chat_messages add column cache_miss_tokens integer not null default 0')
+  }
+  if (!has('context_tokens')) {
+    sqlite.exec('alter table ai_chat_messages add column context_tokens integer not null default 0')
+  }
+}
+
 export function ensureSchema(): void {
   for (const statement of STATEMENTS) sqlite.exec(statement)
   ensureProjectColumns()
   ensureAiModelColumns()
+  ensureAiChatMessageColumns()
 }

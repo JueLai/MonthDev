@@ -67,6 +67,34 @@ const SessionPatchSchema = z.object({
   title: z.string().min(1).max(120),
 })
 
+const SessionForkSchema = z.object({
+  message_id: z.string().max(64).optional(),
+})
+
+const RetrySchema = z.object({
+  session_id: z.string().min(1).max(64),
+  message_id: z.string().min(1).max(64),
+  model_id: z.string().default(''),
+  mode: z.enum(['agent', 'chat']).default('agent'),
+  approval_mode: z.enum(['auto', 'ask']).default('ask'),
+})
+
+/** 把流式事件帧写入 SSE 响应。 */
+async function pipeSse(
+  reply: { raw: import('node:http').ServerResponse },
+  frames: AsyncGenerator<string>
+): Promise<void> {
+  const raw = reply.raw
+  try {
+    for await (const frame of frames) {
+      if (raw.writableEnded) break
+      raw.write(frame)
+    }
+  } finally {
+    if (!raw.writableEnded) raw.end()
+  }
+}
+
 export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
   app.get('/ai/models', async () => aiModels.listModels())
 
@@ -133,6 +161,12 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(204).send()
   })
 
+  app.post('/chat/sessions/:sessionId/fork', async (request, reply) => {
+    const { sessionId } = request.params as { sessionId: string }
+    const body = parseBody(SessionForkSchema, request.body ?? {})
+    return reply.code(201).send(chatSessions.forkSession(sessionId, body.message_id ?? ''))
+  })
+
   app.get('/chat/attachments/:sessionId/:file', async (request, reply) => {
     const { sessionId, file } = request.params as { sessionId: string; file: string }
     const target = chatSessions.attachmentPath(sessionId, file)
@@ -165,16 +199,36 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     const frames = chatService.startStream(projectId, payload, controller.signal)
 
     beginSse(reply, controller)
-    const raw = reply.raw
     try {
-      for await (const frame of frames) {
-        if (raw.writableEnded) break
-        raw.write(frame)
-      }
+      await pipeSse(reply, frames)
     } catch (error) {
       request.log.error(error)
-    } finally {
-      if (!raw.writableEnded) raw.end()
+    }
+  })
+
+  app.post('/projects/:projectId/chat/retry', async (request, reply) => {
+    const { projectId } = request.params as { projectId: string }
+    const body = parseBody(RetrySchema, request.body ?? {})
+    chatSessions.assertSessionProject(body.session_id, projectId)
+    chatService.assertModelReady(body.model_id)
+    chatService.assertSessionIdle(body.session_id)
+    const target = chatSessions.prepareRetry(body.session_id, body.message_id)
+    const payload: Dict = {
+      message: target.message,
+      images: target.images,
+      mode: body.mode,
+      approval_mode: body.approval_mode,
+      model_id: body.model_id,
+      session_id: body.session_id,
+    }
+
+    const controller = new AbortController()
+    const frames = chatService.startStream(projectId, payload, controller.signal)
+    beginSse(reply, controller)
+    try {
+      await pipeSse(reply, frames)
+    } catch (error) {
+      request.log.error(error)
     }
   })
 }

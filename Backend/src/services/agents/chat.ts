@@ -129,6 +129,14 @@ function appendTextBlock(blocks: Dict[], text: string): void {
   else blocks.push({ type: 'text', text })
 }
 
+/** 思考内容单独成块，连续增量合并到同一个思考块中。 */
+function appendThinkBlock(blocks: Dict[], text: string): void {
+  if (!text) return
+  const last = blocks[blocks.length - 1]
+  if (last && last.type === 'think') last.text = String(last.text ?? '') + text
+  else blocks.push({ type: 'think', text })
+}
+
 function findToolBlock(blocks: Dict[], id: unknown): Dict | undefined {
   return blocks.find((block) => block.type === 'tool' && block.id === id)
 }
@@ -137,6 +145,10 @@ function findToolBlock(blocks: Dict[], id: unknown): Dict | undefined {
 function applyAssistantEvent(blocks: Dict[], event: Dict): void {
   if (event.type === 'delta') {
     appendTextBlock(blocks, String(event.text ?? ''))
+    return
+  }
+  if (event.type === 'think_delta') {
+    appendThinkBlock(blocks, String(event.text ?? ''))
     return
   }
   if (event.type === 'tool_start') {
@@ -378,7 +390,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   const emitEvent = (event: Dict): void => {
     applyAssistantEvent(blocks, event)
     emit(event)
-    if (event.type === 'delta') {
+    if (event.type === 'delta' || event.type === 'think_delta') {
       if (Date.now() - lastFlush >= PERSIST_INTERVAL) flush()
     } else {
       flush()
@@ -387,6 +399,9 @@ async function runChat(options: TurnOptions): Promise<Dict> {
 
   let tokensIn = 0
   let tokensOut = 0
+  let cacheHitTokens = 0
+  let cacheMissTokens = 0
+  let contextTokens = 0
   let reply = ''
   let status = 'done'
   let error = ''
@@ -395,6 +410,11 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   const emitDelta = (text: string): void => {
     if (signal.aborted) throw new Error('对话已停止')
     emitEvent({ type: 'delta', text })
+  }
+
+  const emitThinkDelta = (text: string): void => {
+    if (signal.aborted) throw new Error('对话已停止')
+    emitEvent({ type: 'think_delta', text })
   }
 
   try {
@@ -413,9 +433,13 @@ async function runChat(options: TurnOptions): Promise<Dict> {
         break
       }
 
-      const result = await provider.streamComplete(messages, emitDelta, signal)
+      const result = await provider.streamComplete(messages, emitDelta, signal, emitThinkDelta)
       tokensIn += result.input_tokens
       tokensOut += result.output_tokens
+      cacheHitTokens += result.cache_hit_tokens
+      cacheMissTokens += result.cache_miss_tokens
+      // 上下文占用取最后一次模型调用的输入 token 数
+      if (result.input_tokens > 0) contextTokens = result.input_tokens
       if (result.content) reply = result.content
       messages.push(result.raw_message)
 
@@ -535,6 +559,9 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     error: finalError,
     tokensIn,
     tokensOut,
+    cacheHitTokens,
+    cacheMissTokens,
+    contextTokens,
     modelId,
   })
 
@@ -546,7 +573,21 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     error: status === 'stopped' ? '' : error,
     tokens_in: tokensIn,
     tokens_out: tokensOut,
+    cache_hit_tokens: cacheHitTokens,
+    cache_miss_tokens: cacheMissTokens,
+    context_tokens: contextTokens,
+    model_id: modelId,
   }
+}
+
+/** 校验会话当前没有正在进行的回复，避免重试等操作与流式写入冲突。 */
+export function assertSessionIdle(sessionId: string): void {
+  if (_busySessions.has(sessionId)) throw new HttpError(409, '该会话正在回复中')
+}
+
+/** 校验模型配置可用，供需要先做数据变更的接口提前检查。 */
+export function assertModelReady(modelId: string): void {
+  resolveModel(modelId)
 }
 
 /** 校验参数后返回 SSE 事件流；校验失败直接抛 HttpError。 */
