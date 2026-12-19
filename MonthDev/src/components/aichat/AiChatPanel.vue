@@ -2,22 +2,33 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowUp,
+  AtSign,
   Bot,
   ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  FileText,
   FoldHorizontal,
+  Folder,
+  FolderOpen,
   History,
   ListTree,
   LoaderCircle,
   MessageSquare,
   Minimize2,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Square,
   SquarePen,
+  TextSelect,
   Trash2,
+  Undo2,
   UnfoldHorizontal,
   X,
 } from 'lucide-vue-next'
@@ -28,11 +39,29 @@ import AiChatBlockItem from './AiChatBlock.vue'
 import AiBrandWordmark from './AiBrandWordmark.vue'
 import AiMessageBar from './AiMessageBar.vue'
 import AiModelDialog from './AiModelDialog.vue'
+import FileTypeIcon from '../editor/FileTypeIcon.vue'
 import { getErrorMessage } from '../../api/client'
-import type { AiChatSession, AiModelConfig } from '../../api/aiChat'
+import { getAiChatSession, previewAiChatRewind } from '../../api/aiChat'
+import type {
+  AiChatReference,
+  AiChatRewindPreview,
+  AiChatSession,
+  AiChatSkill,
+  AiModelConfig,
+} from '../../api/aiChat'
 import type { AiChatBlock, AiChatMessage } from '../../stores/aiChat'
 import { useAiChatStore } from '../../stores/aiChat'
+import { useEditorStore } from '../../stores/editor'
 import { useToastStore } from '../../stores/toast'
+import { CONTROL_PANEL_PATH, type FileNode } from '../../types/editor'
+import { buildSessionMarkdown, sessionExportFileName } from '../../utils/aiChatExport'
+
+interface EditorSelection {
+  path: string
+  startLine: number
+  endLine: number
+  content: string
+}
 
 const props = withDefaults(defineProps<{ projectId: string; expanded?: boolean }>(), {
   expanded: false,
@@ -46,6 +75,7 @@ const emit = defineEmits<{
 }>()
 
 const store = useAiChatStore()
+const editorStore = useEditorStore()
 const toast = useToastStore()
 
 const draft = ref('')
@@ -87,11 +117,16 @@ watch(contentWide, (wide) => {
   }
 })
 
+/** 输入框高度拖拽中的清理函数，组件卸载时需要调用以移除全局事件监听 */
+let stopInputResize: (() => void) | null = null
+
 function startInputResize(event: PointerEvent) {
   if (event.button !== 0) return
   const box = composer.value
   const textarea = input.value
   if (!box || !textarea) return
+
+  stopInputResize?.()
 
   const startY = event.clientY
   const startHeight = textarea.offsetHeight
@@ -110,8 +145,10 @@ function startInputResize(event: PointerEvent) {
     window.removeEventListener('pointermove', handleMove)
     window.removeEventListener('pointerup', stopResize)
     document.body.classList.remove('is-resizing-row')
+    stopInputResize = null
   }
 
+  stopInputResize = stopResize
   window.addEventListener('pointermove', handleMove)
   window.addEventListener('pointerup', stopResize)
 }
@@ -166,8 +203,13 @@ function persistWidth() {
   }
 }
 
+/** 面板宽度拖拽中的清理函数，组件卸载时需要调用以移除全局事件监听 */
+let stopPanelResize: (() => void) | null = null
+
 function startResize(event: PointerEvent) {
   if (event.button !== 0 || props.expanded) return
+
+  stopPanelResize?.()
 
   const startX = event.clientX
   const startWidth = width.value
@@ -188,9 +230,11 @@ function startResize(event: PointerEvent) {
     window.removeEventListener('pointermove', handleMove)
     window.removeEventListener('pointerup', stopResize)
     document.body.classList.remove('is-resizing')
+    stopPanelResize = null
     persistWidth()
   }
 
+  stopPanelResize = stopResize
   window.addEventListener('pointermove', handleMove)
   window.addEventListener('pointerup', stopResize)
 }
@@ -244,8 +288,13 @@ function persistSessionsWidth() {
   }
 }
 
+/** 会话列表宽度拖拽中的清理函数，组件卸载时需要调用以移除全局事件监听 */
+let stopSessionsResize: (() => void) | null = null
+
 function startSessionsResize(event: PointerEvent) {
   if (event.button !== 0) return
+
+  stopSessionsResize?.()
 
   const startX = event.clientX
   const startWidth = sessionsWidth.value
@@ -266,9 +315,11 @@ function startSessionsResize(event: PointerEvent) {
     window.removeEventListener('pointermove', handleMove)
     window.removeEventListener('pointerup', stopResize)
     document.body.classList.remove('is-resizing')
+    stopSessionsResize = null
     persistSessionsWidth()
   }
 
+  stopSessionsResize = stopResize
   window.addEventListener('pointermove', handleMove)
   window.addEventListener('pointerup', stopResize)
 }
@@ -299,6 +350,9 @@ const APPROVAL_OPTIONS = [
 const messages = computed(() => store.messages(props.projectId))
 const sessions = computed(() => store.sessionList(props.projectId))
 const activeSessionId = computed(() => store.activeSessionId(props.projectId))
+const activeSession = computed(
+  () => sessions.value.find((session) => session.id === activeSessionId.value) ?? null,
+)
 const busy = computed(() => store.isBusy(props.projectId))
 /** 新对话空状态下输入框垂直居中显示 */
 const composerCentered = computed(() => messages.value.length === 0)
@@ -343,8 +397,308 @@ const dragging = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 
 const canSend = computed(
-  () => (Boolean(draft.value.trim()) || attachments.value.length > 0) && !busy.value,
+  () =>
+    (Boolean(draft.value.trim()) ||
+      attachments.value.length > 0 ||
+      references.value.length > 0 ||
+      Boolean(selectedSkill.value)) &&
+    !busy.value,
 )
+
+// ------------------------------------------------------------ 技能（/ 命令）
+
+const skills = computed(() => store.projectSkills(props.projectId))
+const selectedSkill = ref<AiChatSkill | null>(null)
+const slashOpen = ref(false)
+const slashQuery = ref('')
+const slashIndex = ref(0)
+let slashStart = -1
+
+const slashRows = computed(() => {
+  const query = slashQuery.value.trim().toLowerCase()
+  if (!query) return skills.value
+  return skills.value.filter(
+    (skill) =>
+      skill.slash.toLowerCase().includes(query) ||
+      skill.name.toLowerCase().includes(query) ||
+      skill.description.toLowerCase().includes(query),
+  )
+})
+
+watch(slashRows, (rows) => {
+  if (slashIndex.value >= rows.length) slashIndex.value = Math.max(0, rows.length - 1)
+})
+
+function closeSlash() {
+  slashOpen.value = false
+  slashQuery.value = ''
+  slashIndex.value = 0
+  slashStart = -1
+}
+
+function activateSlashSkill(skill: AiChatSkill) {
+  selectedSkill.value = skill
+  const el = input.value
+  if (el && slashStart >= 0) {
+    const pos = el.selectionStart ?? draft.value.length
+    draft.value = draft.value.slice(0, slashStart) + draft.value.slice(pos)
+    void nextTick(() => {
+      const caret = Math.min(slashStart, draft.value.length)
+      el.focus()
+      el.setSelectionRange(caret, caret)
+    })
+  }
+  closeSlash()
+}
+
+function selectSlashSkill() {
+  const skill = slashRows.value[slashIndex.value]
+  if (skill) activateSlashSkill(skill)
+}
+
+function moveSlash(delta: number) {
+  const total = slashRows.value.length
+  if (!total) return
+  slashIndex.value = (slashIndex.value + delta + total) % total
+}
+
+function handleInputBlur() {
+  closeMention()
+  closeSlash()
+}
+
+// ------------------------------------------------------------ 文件与代码选区引用
+
+const references = ref<AiChatReference[]>([])
+const mentionOpen = ref(false)
+const mentionQuery = ref('')
+const mentionIndex = ref(0)
+const mentionList = ref<HTMLElement | null>(null)
+/** 引用选择器独立的目录展开状态，与左侧文件树隔离，打开时默认全部折叠 */
+const mentionExpandedPaths = ref<Set<string>>(new Set())
+let mentionStart = -1
+
+function baseName(path: string) {
+  const index = path.lastIndexOf('/')
+  return index === -1 ? path : path.slice(index + 1)
+}
+
+interface MentionRow {
+  node: FileNode
+  depth: number
+  expanded: boolean
+}
+
+/** 按关键词过滤目录树，保留命中文件的父级目录结构 */
+function filterFileTree(nodes: FileNode[], query: string): FileNode[] {
+  const result: FileNode[] = []
+  for (const node of nodes) {
+    if (node.type === 'file') {
+      if (node.path.toLowerCase().includes(query)) result.push(node)
+      continue
+    }
+    const children = node.children ? filterFileTree(node.children, query) : []
+    if (children.length) result.push({ ...node, children })
+  }
+  return result
+}
+
+/** 引用文件候选：跟随目录树层级渲染，搜索时自动展开命中目录 */
+const mentionRows = computed<MentionRow[]>(() => {
+  const query = mentionQuery.value.trim().toLowerCase()
+  const nodes = query ? filterFileTree(editorStore.tree, query) : editorStore.tree
+  const rows: MentionRow[] = []
+  function walk(list: FileNode[], depth: number) {
+    for (const node of list) {
+      const expanded =
+        node.type === 'directory' &&
+        (Boolean(query) || mentionExpandedPaths.value.has(node.path))
+      rows.push({ node, depth, expanded })
+      if (expanded && node.children) walk(node.children, depth + 1)
+    }
+  }
+  walk(nodes, 0)
+  return rows
+})
+
+watch(mentionRows, (rows) => {
+  if (mentionIndex.value >= rows.length) {
+    mentionIndex.value = Math.max(0, rows.length - 1)
+  }
+})
+
+function referenceLabel(ref: AiChatReference) {
+  if (ref.type === 'selection') {
+    const from = ref.start_line ?? 0
+    const to = ref.end_line ?? from
+    return `${baseName(ref.path)}:${from}-${to}`
+  }
+  return ref.path
+}
+
+function referenceTitle(ref: AiChatReference) {
+  if (ref.type === 'selection') {
+    return `${ref.path}（第 ${ref.start_line ?? 0}-${ref.end_line ?? ref.start_line ?? 0} 行）`
+  }
+  return `引用文件：${ref.path}`
+}
+
+function addFileReference(path: string): boolean {
+  if (references.value.some((ref) => ref.type === 'file' && ref.path === path)) return false
+  references.value = [...references.value, { type: 'file', path }]
+  return true
+}
+
+/** 从文件树或编辑器右键菜单把文件加入对话引用 */
+function referenceFile(path: string, notify = true) {
+  const value = path.trim()
+  if (!value) return false
+  const added = addFileReference(value)
+  if (notify) {
+    if (added) toast.success('已添加到对话引用')
+    else toast.info('该文件已在引用列表中')
+  }
+  void nextTick(() => input.value?.focus())
+  return added
+}
+
+/** 将编辑器选中的代码加入引用列表，供发送对话时携带 */
+function quoteSelection(selection: EditorSelection | null) {
+  if (!selection || !selection.content) return
+  const exists = references.value.some(
+    (ref) =>
+      ref.type === 'selection' &&
+      ref.path === selection.path &&
+      ref.start_line === selection.startLine &&
+      ref.end_line === selection.endLine &&
+      ref.content === selection.content,
+  )
+  if (!exists) {
+    references.value = [
+      ...references.value,
+      {
+        type: 'selection',
+        path: selection.path,
+        start_line: selection.startLine,
+        end_line: selection.endLine,
+        content: selection.content.slice(0, 20_000),
+      },
+    ]
+  }
+  void nextTick(() => input.value?.focus())
+}
+
+defineExpose({ quoteSelection, referenceFile })
+
+function removeReference(index: number) {
+  references.value = references.value.filter((_, itemIndex) => itemIndex !== index)
+}
+
+function closeMention() {
+  mentionOpen.value = false
+  mentionQuery.value = ''
+  mentionIndex.value = 0
+  mentionExpandedPaths.value = new Set()
+  mentionStart = -1
+}
+
+function updateMention() {
+  const el = input.value
+  if (!el) return
+  const pos = el.selectionStart ?? draft.value.length
+  const before = draft.value.slice(0, pos)
+  const match = /(?:^|[^\w@])@([^\s@]*)$/.exec(before)
+  if (match) {
+    mentionStart = pos - match[1].length - 1
+    mentionQuery.value = match[1]
+    mentionIndex.value = 0
+    mentionOpen.value = true
+    closeSlash()
+    return
+  }
+  if (mentionOpen.value) closeMention()
+
+  const slashMatch = /(?:^|\s)\/([^\s/]*)$/.exec(before)
+  if (slashMatch) {
+    const wasOpen = slashOpen.value
+    slashStart = pos - slashMatch[1].length - 1
+    slashQuery.value = slashMatch[1]
+    slashIndex.value = 0
+    slashOpen.value = true
+    // 打开菜单时刷新技能列表，确保刚创建的技能立即可用
+    if (!wasOpen) void store.loadSkills(props.projectId).catch(() => undefined)
+    return
+  }
+  if (slashOpen.value) closeSlash()
+}
+
+function scrollMentionActive() {
+  void nextTick(() => {
+    mentionList.value
+      ?.querySelector<HTMLElement>('.ai-chat__mention-item.is-active')
+      ?.scrollIntoView({ block: 'nearest' })
+  })
+}
+
+function moveMention(delta: number) {
+  const total = mentionRows.value.length
+  if (!total) return
+  mentionIndex.value = (mentionIndex.value + delta + total) % total
+  scrollMentionActive()
+}
+
+function insertMentionFile(path: string) {
+  addFileReference(path)
+  const el = input.value
+  if (el && mentionStart >= 0) {
+    const pos = el.selectionStart ?? draft.value.length
+    draft.value = draft.value.slice(0, mentionStart) + draft.value.slice(pos)
+    void nextTick(() => {
+      const caret = mentionStart
+      el.focus()
+      el.setSelectionRange(caret, caret)
+    })
+  }
+  closeMention()
+}
+
+function toggleMentionDirectory(path: string) {
+  // 搜索状态下目录强制展开以展示命中路径，不响应折叠
+  if (mentionQuery.value.trim()) return
+  const next = new Set(mentionExpandedPaths.value)
+  if (next.has(path)) next.delete(path)
+  else next.add(path)
+  mentionExpandedPaths.value = next
+}
+
+function activateMentionRow(row: MentionRow) {
+  if (row.node.type === 'directory') {
+    toggleMentionDirectory(row.node.path)
+    return
+  }
+  insertMentionFile(row.node.path)
+}
+
+function selectMention() {
+  const row = mentionRows.value[mentionIndex.value]
+  if (row) activateMentionRow(row)
+}
+
+function openFilePicker() {
+  const el = input.value
+  if (!el) return
+  const pos = el.selectionStart ?? draft.value.length
+  const end = el.selectionEnd ?? pos
+  const prefix = draft.value.slice(0, pos)
+  const insert = prefix && !/\s$/.test(prefix) ? ' @' : '@'
+  draft.value = prefix + insert + draft.value.slice(end)
+  void nextTick(() => {
+    el.focus()
+    const caret = pos + insert.length
+    el.setSelectionRange(caret, caret)
+    updateMention()
+  })
+}
 
 async function scrollToBottom() {
   await nextTick()
@@ -456,17 +810,206 @@ function handleDrop(event: DragEvent) {
   void addFiles(Array.from(event.dataTransfer?.files ?? []))
 }
 
-function submit() {
-  if (!canSend.value) return
-  const text = draft.value
-  const images = [...attachments.value]
+// ------------------------------------------------------------ 用户消息操作（复制 / 修改 / 回退）
+
+const editingMessage = ref<{ id: string; serverId?: string } | null>(null)
+const rewindTarget = ref<AiChatMessage | null>(null)
+const rewindPreview = ref<AiChatRewindPreview | null>(null)
+const rewindPreviewLoading = ref(false)
+const rewindRestoreCode = ref(true)
+const rewinding = ref(false)
+
+async function copyUserMessage(message: AiChatMessage) {
+  const text = message.text.trim()
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    document.execCommand('copy')
+    area.remove()
+  }
+  toast.success('已复制消息内容')
+}
+
+function editUserMessage(message: AiChatMessage) {
+  if (busy.value) return
+  editingMessage.value = {
+    id: message.id,
+    ...(message.serverId ? { serverId: message.serverId } : {}),
+  }
+  draft.value = message.text
+  references.value = message.references.map((ref) => ({ ...ref }))
+  selectedSkill.value = message.skill
+    ? (skills.value.find((item) => item.id === message.skill?.id) ?? null)
+    : null
+  attachments.value = message.images.filter((src) => src.startsWith('data:image/'))
+  closeMention()
+  closeSlash()
+  void nextTick(() => {
+    const el = input.value
+    if (!el) return
+    el.focus()
+    const caret = draft.value.length
+    el.setSelectionRange(caret, caret)
+  })
+}
+
+function cancelEdit() {
+  editingMessage.value = null
   draft.value = ''
   attachments.value = []
-  void store.send(props.projectId, text, images)
+  references.value = []
+  selectedSkill.value = null
+}
+
+async function openRewind(message: AiChatMessage) {
+  if (busy.value) return
+  rewindTarget.value = message
+  rewindPreview.value = null
+  rewindRestoreCode.value = true
+  const sessionId = store.activeSessionId(props.projectId)
+  const serverId = message.serverId ?? ''
+  if (!sessionId || !serverId) return
+  rewindPreviewLoading.value = true
+  try {
+    rewindPreview.value = await previewAiChatRewind(sessionId, serverId)
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+    rewindTarget.value = null
+  } finally {
+    rewindPreviewLoading.value = false
+  }
+}
+
+function handleRewindVisible(visible: boolean) {
+  if (!visible && !rewinding.value) rewindTarget.value = null
+}
+
+async function confirmRewind() {
+  const target = rewindTarget.value
+  if (!target || rewinding.value) return
+  rewinding.value = true
+  try {
+    const result = await store.rewind(props.projectId, target.id, rewindRestoreCode.value)
+    rewindTarget.value = null
+    if (!result) return
+    if (result.failed_files.length) {
+      toast.error(
+        `${result.failed_files.length} 个文件恢复失败：${result.failed_files[0]?.path ?? ''}`,
+      )
+    } else {
+      const parts = [`已删除 ${result.removed_messages} 条消息`]
+      if (result.restored_files.length) parts.push(`恢复 ${result.restored_files.length} 个文件`)
+      toast.success(parts.join('，'))
+    }
+    await editorStore.reloadFiles(result.restored_files)
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  } finally {
+    rewinding.value = false
+  }
+}
+
+function submit() {
+  if (!canSend.value) return
+  let text = draft.value
+  let skill = selectedSkill.value
+  if (!skill && text.trim()) {
+    const match = /^\s*\/([A-Za-z0-9_-]+)(?:\s+|$)/.exec(text)
+    if (match) {
+      const found = skills.value.find(
+        (item) => item.slash.toLowerCase() === (match[1] ?? '').toLowerCase(),
+      )
+      if (found) {
+        skill = found
+        text = text.slice(match[0].length)
+      }
+    }
+  }
+  const activePath = editorStore.activePath || ''
+  const activeFile =
+    skill?.context.includes('active_file') && activePath && activePath !== CONTROL_PANEL_PATH
+      ? activePath
+      : ''
+  const edit = editingMessage.value
+    ? {
+        localId: editingMessage.value.id,
+        ...(editingMessage.value.serverId ? { serverId: editingMessage.value.serverId } : {}),
+      }
+    : undefined
+  const images = [...attachments.value]
+  const refs = [...references.value]
+  draft.value = ''
+  attachments.value = []
+  references.value = []
+  selectedSkill.value = null
+  editingMessage.value = null
+  closeMention()
+  closeSlash()
+  void store.send(props.projectId, text, images, refs, {
+    skill: skill ?? undefined,
+    activeFile,
+    ...(edit ? { edit } : {}),
+  })
   void scrollToBottom()
 }
 
 function handleKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return
+  if (slashOpen.value) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      moveSlash(1)
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      moveSlash(-1)
+      return
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      if (slashRows.value.length) {
+        event.preventDefault()
+        selectSlashSkill()
+        return
+      }
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      closeSlash()
+      return
+    }
+  }
+  if (mentionOpen.value) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      moveMention(1)
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      moveMention(-1)
+      return
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      if (mentionRows.value.length) {
+        event.preventDefault()
+        selectMention()
+        return
+      }
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      closeMention()
+      return
+    }
+  }
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
     submit()
@@ -527,6 +1070,12 @@ function startNewChat() {
   store.newChat(props.projectId)
   editingId.value = ''
   deleteTarget.value = null
+  references.value = []
+  selectedSkill.value = null
+  editingMessage.value = null
+  rewindTarget.value = null
+  closeMention()
+  closeSlash()
 }
 
 async function selectSession(sessionId: string) {
@@ -534,6 +1083,12 @@ async function selectSession(sessionId: string) {
   try {
     await store.openSession(props.projectId, sessionId)
     editingId.value = ''
+    references.value = []
+    selectedSkill.value = null
+    editingMessage.value = null
+    rewindTarget.value = null
+    closeMention()
+    closeSlash()
     void scrollToBottom()
   } catch (error) {
     toast.error(getErrorMessage(error))
@@ -571,6 +1126,41 @@ async function commitRename() {
   }
 }
 
+async function togglePin(session: AiChatSession) {
+  if (busy.value) return
+  try {
+    await store.setSessionPinned(props.projectId, session.id, !session.pinned)
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  }
+}
+
+const exportingId = ref('')
+
+async function exportSession(session: AiChatSession) {
+  if (exportingId.value) return
+  exportingId.value = session.id
+  try {
+    const detail = await getAiChatSession(session.id)
+    const blob = new Blob([buildSessionMarkdown(detail)], {
+      type: 'text/markdown;charset=utf-8',
+    })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = sessionExportFileName(session.title)
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    toast.success('会话已导出')
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  } finally {
+    exportingId.value = ''
+  }
+}
+
 function askDelete(session: AiChatSession) {
   if (busy.value) return
   deleteTarget.value = session
@@ -602,6 +1192,7 @@ async function confirmDelete() {
 }
 
 async function loadProjectChats(projectId: string) {
+  void store.loadSkills(projectId).catch(() => undefined)
   try {
     await store.loadSessions(projectId)
   } catch (error) {
@@ -690,6 +1281,10 @@ watch(
 onBeforeUnmount(() => {
   if (elapsedTimer !== undefined) window.clearInterval(elapsedTimer)
   window.removeEventListener('resize', handleViewportResize)
+  // 正在拖拽时卸载组件，清理全局事件监听和拖拽状态类
+  stopInputResize?.()
+  stopPanelResize?.()
+  stopSessionsResize?.()
 })
 
 /** 本轮执行耗时：结束后取记录值，流式过程中按当前时间实时计算 */
@@ -729,6 +1324,35 @@ async function handleFork(messageId: string) {
   }
 }
 
+const compacting = ref(false)
+
+function formatCompactTokens(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 1000) return `${(value / 1000).toFixed(1)}K`
+  return String(value)
+}
+
+/** 手动压缩当前会话上下文：把较早的历史合并成摘要 */
+async function handleCompactContext() {
+  if (busy.value || compacting.value || !activeSession.value) return
+  compacting.value = true
+  try {
+    const result = await store.compactSession(props.projectId)
+    if (!result) return
+    if (result.compacted) {
+      toast.success(
+        `上下文已压缩：${result.compacted_messages} 条历史，约 ${formatCompactTokens(result.tokens_before)} → ${formatCompactTokens(result.tokens_after)} tokens`,
+      )
+    } else {
+      toast.info('当前没有可压缩的历史消息')
+    }
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  } finally {
+    compacting.value = false
+  }
+}
+
 /** 输出未结束时自动展开执行过程；结束后自动折叠，待审批操作始终强制展开 */
 function processExpanded(view: MessageView): boolean {
   if (view.message.streaming || expandedProcesses.value.has(view.message.id)) return true
@@ -751,6 +1375,12 @@ watch(
   (projectId) => {
     editingId.value = ''
     deleteTarget.value = null
+    references.value = []
+    selectedSkill.value = null
+    editingMessage.value = null
+    rewindTarget.value = null
+    closeMention()
+    closeSlash()
     void loadProjectChats(projectId)
   },
 )
@@ -810,6 +1440,16 @@ onMounted(async () => {
             <History :size="13" />
           </button>
           <button
+            v-if="activeSession"
+            type="button"
+            class="ai-chat__icon"
+            title="导出当前会话为 Markdown"
+            :disabled="exportingId === activeSession.id"
+            @click="exportSession(activeSession)"
+          >
+            <Download :size="13" />
+          </button>
+          <button
             type="button"
             class="ai-chat__icon"
             :class="{ 'is-active': contentWide }"
@@ -836,19 +1476,75 @@ onMounted(async () => {
 
       <div ref="scroller" class="ai-chat__body">
         <template v-for="view in messageViews" :key="view.message.id">
-          <div v-if="view.message.role === 'user'" class="ai-chat__user">
-            <div v-if="view.message.images?.length" class="ai-chat__user-images">
-              <img
-                v-for="(src, imageIndex) in view.message.images"
-                :key="imageIndex"
-                class="ai-chat__user-image"
-                :src="src"
-                alt="上传的图片"
-              />
+          <div v-if="view.message.role === 'user'" class="ai-chat__user-wrap">
+            <div class="ai-chat__user">
+              <div v-if="view.message.images?.length" class="ai-chat__user-images">
+                <img
+                  v-for="(src, imageIndex) in view.message.images"
+                  :key="imageIndex"
+                  class="ai-chat__user-image"
+                  :src="src"
+                  alt="上传的图片"
+                />
+              </div>
+              <div
+                v-if="view.message.skill || view.message.references?.length || view.message.text"
+                class="ai-chat__user-content"
+              >
+                <span
+                  v-if="view.message.skill"
+                  class="ai-chat__user-ref is-skill"
+                  title="使用的技能"
+                >
+                  <Sparkles :size="10" />
+                  {{ view.message.skill.name }}
+                </span>
+                <button
+                  v-for="(ref, refIndex) in view.message.references"
+                  :key="refIndex"
+                  type="button"
+                  class="ai-chat__user-ref"
+                  :title="referenceTitle(ref)"
+                  @click="emit('open-file', ref.path)"
+                >
+                  <TextSelect v-if="ref.type === 'selection'" :size="10" />
+                  <FileText v-else :size="10" />
+                  {{ referenceLabel(ref) }}
+                </button>
+                <span v-if="view.message.text" class="ai-chat__user-text">{{
+                  view.message.text
+                }}</span>
+              </div>
             </div>
-            <span v-if="view.message.text" class="ai-chat__user-text">{{
-              view.message.text
-            }}</span>
+            <div class="ai-chat__user-actions">
+              <button
+                type="button"
+                class="ai-chat__msg-action"
+                title="复制"
+                :disabled="busy"
+                @click="copyUserMessage(view.message)"
+              >
+                <Copy :size="12" />
+              </button>
+              <button
+                type="button"
+                class="ai-chat__msg-action"
+                title="修改并重新发送"
+                :disabled="busy"
+                @click="editUserMessage(view.message)"
+              >
+                <Pencil :size="12" />
+              </button>
+              <button
+                type="button"
+                class="ai-chat__msg-action"
+                title="回退到这条消息之前，撤销相关对话与代码修改"
+                :disabled="busy"
+                @click="openRewind(view.message)"
+              >
+                <Undo2 :size="12" />
+              </button>
+            </div>
           </div>
 
           <div v-else class="ai-chat__answer">
@@ -916,8 +1612,10 @@ onMounted(async () => {
               :message="view.message"
               :model="messageModel(view.message)"
               :busy="busy"
+              :compacting="compacting"
               @retry="handleRetry(view.message.id)"
               @fork="handleFork(view.message.id)"
+              @compact="handleCompactContext"
             />
           </div>
         </template>
@@ -958,6 +1656,118 @@ onMounted(async () => {
             @change="handleFileChange"
           />
 
+          <div v-if="slashOpen" class="ai-chat__mention" role="listbox" aria-label="选择技能">
+            <div class="ai-chat__mention-list">
+              <button
+                v-for="(skill, index) in slashRows"
+                :key="skill.id"
+                type="button"
+                class="ai-chat__mention-item"
+                :class="{ 'is-active': index === slashIndex }"
+                role="option"
+                :aria-selected="index === slashIndex"
+                @mousedown.prevent="activateSlashSkill(skill)"
+                @mouseenter="slashIndex = index"
+              >
+                <Sparkles :size="14" class="ai-chat__mention-icon" />
+                <span class="ai-chat__skill-main">
+                  <span class="ai-chat__skill-name">{{ skill.name }}</span>
+                  <span class="ai-chat__skill-desc">{{ skill.description }}</span>
+                </span>
+                <span class="ai-chat__skill-slash">/{{ skill.slash }}</span>
+              </button>
+              <p v-if="!slashRows.length" class="ai-chat__mention-empty">没有匹配的技能</p>
+            </div>
+          </div>
+
+          <div v-if="mentionOpen" class="ai-chat__mention" role="listbox" aria-label="选择引用文件">
+            <div ref="mentionList" class="ai-chat__mention-list">
+              <button
+                v-for="(row, index) in mentionRows"
+                :key="row.node.path"
+                type="button"
+                class="ai-chat__mention-item"
+                :class="{ 'is-active': index === mentionIndex }"
+                :style="{ paddingLeft: `${7 + row.depth * 13}px` }"
+                role="option"
+                :aria-selected="index === mentionIndex"
+                @mousedown.prevent="activateMentionRow(row)"
+                @mouseenter="mentionIndex = index"
+              >
+                <template v-if="row.node.type === 'directory'">
+                  <ChevronRight
+                    :size="12"
+                    class="ai-chat__mention-chevron"
+                    :class="{ 'is-open': row.expanded }"
+                  />
+                  <FolderOpen v-if="row.expanded" :size="14" class="ai-chat__mention-icon" />
+                  <Folder v-else :size="14" class="ai-chat__mention-icon" />
+                </template>
+                <template v-else>
+                  <span class="ai-chat__mention-slot" aria-hidden="true" />
+                  <FileTypeIcon :name="row.node.name" :size="14" />
+                </template>
+                <span class="ai-chat__mention-name">{{ row.node.name }}</span>
+              </button>
+              <p v-if="!mentionRows.length" class="ai-chat__mention-empty">
+                项目中没有匹配的文件
+              </p>
+            </div>
+          </div>
+
+          <div v-if="editingMessage" class="ai-chat__editing">
+            <Pencil :size="11" />
+            <span class="ai-chat__editing-text">正在修改之前的消息，发送后将替换其后的对话</span>
+            <button
+              type="button"
+              class="ai-chat__ref-remove"
+              title="取消修改"
+              :disabled="busy"
+              @click="cancelEdit"
+            >
+              <X :size="10" />
+            </button>
+          </div>
+
+          <div v-if="selectedSkill || references.length" class="ai-chat__refs">
+            <span
+              v-if="selectedSkill"
+              class="ai-chat__ref is-skill"
+              :title="selectedSkill.description"
+            >
+              <Sparkles :size="11" />
+              <span class="ai-chat__ref-label">{{ selectedSkill.name }}</span>
+              <button
+                type="button"
+                class="ai-chat__ref-remove"
+                title="移除技能"
+                :disabled="busy"
+                @click="selectedSkill = null"
+              >
+                <X :size="10" />
+              </button>
+            </span>
+            <span
+              v-for="(ref, index) in references"
+              :key="`${ref.type}:${ref.path}:${ref.start_line ?? ''}:${ref.end_line ?? ''}`"
+              class="ai-chat__ref"
+              :title="referenceTitle(ref)"
+            >
+              <TextSelect v-if="ref.type === 'selection'" :size="11" />
+              <FileText v-else :size="11" />
+              <span class="ai-chat__ref-label">{{ referenceLabel(ref) }}</span>
+              <button
+                type="button"
+                class="ai-chat__ref-remove"
+                title="移除引用"
+                :disabled="busy"
+                @click="removeReference(index)"
+              >
+                <X :size="10" />
+              </button>
+            </span>
+          </div>
+
           <div v-if="attachments.length" class="ai-chat__attachments">
             <div v-for="(src, index) in attachments" :key="index" class="ai-chat__attachment">
               <img :src="src" alt="待发送图片" />
@@ -979,14 +1789,11 @@ onMounted(async () => {
             class="ai-chat__input"
             rows="2"
             :style="{ height: `${inputHeight}px` }"
-            :placeholder="
-              dragging
-                ? '松开以上传图片'
-                : currentMode === 'agent'
-                  ? '描述要实现的功能或要修复的问题…'
-                  : '询问项目里的代码或实现…'
-            "
+            :placeholder="dragging ? '松开以上传图片' : '@引用上下文，/使用技能'"
             @keydown="handleKeydown"
+            @input="updateMention"
+            @click="updateMention"
+            @blur="handleInputBlur"
           />
 
           <div class="ai-chat__toolbar">
@@ -999,6 +1806,16 @@ onMounted(async () => {
                 @click="pickImages"
               >
                 <Plus :size="16" />
+              </button>
+              <button
+                type="button"
+                class="ai-chat__tool-btn"
+                title="引用文件（输入 @ 也可触发）"
+                :disabled="busy"
+                @mousedown.prevent
+                @click="openFilePicker"
+              >
+                <AtSign :size="15" />
               </button>
               <UiSelect
                 v-if="currentMode === 'agent'"
@@ -1064,6 +1881,41 @@ onMounted(async () => {
           <UiButton variant="danger" :loading="deleting" @click="confirmDelete">删除</UiButton>
         </template>
       </UiDialog>
+
+      <UiDialog
+        :visible="Boolean(rewindTarget)"
+        title="回退到这条消息之前"
+        :icon="Undo2"
+        :width="440"
+        @update:visible="handleRewindVisible"
+      >
+        <p class="ai-chat__confirm">
+          将删除这条消息及其后的所有对话<template v-if="rewindRestoreCode"
+            >，并回退相关的代码修改</template
+          >。此操作不可撤销。
+        </p>
+        <div v-if="rewindPreviewLoading" class="ai-chat__rewind-meta">正在统计影响范围…</div>
+        <div v-else-if="rewindPreview" class="ai-chat__rewind-meta">
+          删除 {{ rewindPreview.removed_messages }} 条消息
+          <template v-if="rewindPreview.files.length">
+            ，涉及 {{ rewindPreview.files.length }} 个文件
+          </template>
+        </div>
+        <ul v-if="rewindRestoreCode && rewindPreview?.files.length" class="ai-chat__rewind-files">
+          <li v-for="file in rewindPreview.files.slice(0, 8)" :key="file">{{ file }}</li>
+          <li v-if="rewindPreview.files.length > 8">…等共 {{ rewindPreview.files.length }} 个文件</li>
+        </ul>
+        <label v-if="rewindPreview && rewindPreview.files.length" class="ai-chat__rewind-check">
+          <input v-model="rewindRestoreCode" type="checkbox" />
+          <span>同时回退代码修改（终端命令产生的改动不会被回退）</span>
+        </label>
+        <template #actions>
+          <UiButton variant="secondary" :disabled="rewinding" @click="rewindTarget = null">
+            取消
+          </UiButton>
+          <UiButton variant="danger" :loading="rewinding" @click="confirmRewind">回退</UiButton>
+        </template>
+      </UiDialog>
     </aside>
 
     <template v-if="sessionsOpen">
@@ -1108,7 +1960,7 @@ onMounted(async () => {
             v-for="session in sessions"
             :key="session.id"
             class="ai-chat__session"
-            :class="{ 'is-active': session.id === activeSessionId }"
+            :class="{ 'is-active': session.id === activeSessionId, 'is-pinned': session.pinned }"
           >
             <input
               v-if="editingId === session.id"
@@ -1129,8 +1981,25 @@ onMounted(async () => {
                 @click="selectSession(session.id)"
                 @dblclick.prevent="startRename(session)"
               >
+                <Pin
+                  v-if="session.pinned"
+                  :size="10"
+                  class="ai-chat__session-pin-mark"
+                  aria-hidden="true"
+                />
                 <span class="ai-chat__session-title">{{ session.title || '未命名对话' }}</span>
                 <span class="ai-chat__session-time">{{ formatSessionTime(session.updated_at) }}</span>
+              </button>
+              <button
+                type="button"
+                class="ai-chat__session-action is-pin"
+                :title="session.pinned ? '取消置顶' : '置顶会话'"
+                :aria-pressed="session.pinned"
+                :disabled="busy"
+                @click.stop="togglePin(session)"
+              >
+                <PinOff v-if="session.pinned" :size="11" />
+                <Pin v-else :size="11" />
               </button>
               <button
                 type="button"
@@ -1389,9 +2258,9 @@ onMounted(async () => {
 }
 
 .ai-chat__session {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 2px;
   min-height: 30px;
   padding: 0 4px 0 8px;
   border-radius: 5px;
@@ -1440,15 +2309,24 @@ onMounted(async () => {
   font-weight: 500;
 }
 
+.ai-chat__session-pin-mark {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
 .ai-chat__session-time {
   flex-shrink: 0;
   color: var(--text-subtle);
   font-size: 10.5px;
+  transition: opacity 150ms ease;
 }
 
+/* 操作按钮覆盖在时间位置，悬停或激活时淡入并隐藏时间，避免行尾预留空白 */
 .ai-chat__session-action {
+  position: absolute;
+  top: 50%;
+  right: 28px;
   display: flex;
-  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   width: 22px;
@@ -1460,16 +2338,41 @@ onMounted(async () => {
   color: var(--text-subtle);
   cursor: pointer;
   opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
   transition:
     background-color 150ms ease,
     color 150ms ease,
     opacity 150ms ease;
 }
 
+.ai-chat__session-action.is-pin {
+  right: 52px;
+}
+
+.ai-chat__session-action.is-danger {
+  right: 4px;
+}
+
+.ai-chat__session:hover .ai-chat__session-time,
+.ai-chat__session.is-active .ai-chat__session-time,
+.ai-chat__session:focus-within .ai-chat__session-time {
+  opacity: 0;
+}
+
 .ai-chat__session:hover .ai-chat__session-action,
 .ai-chat__session.is-active .ai-chat__session-action,
+.ai-chat__session:focus-within .ai-chat__session-action,
 .ai-chat__session-action:focus-visible {
   opacity: 1;
+  pointer-events: auto;
+}
+
+.ai-chat__session:hover .ai-chat__session-action:disabled,
+.ai-chat__session.is-active .ai-chat__session-action:disabled,
+.ai-chat__session:focus-within .ai-chat__session-action:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .ai-chat__session-action:hover:not(:disabled) {
@@ -1480,11 +2383,6 @@ onMounted(async () => {
 .ai-chat__session-action.is-danger:hover:not(:disabled) {
   background: var(--danger-soft);
   color: var(--danger);
-}
-
-.ai-chat__session-action:disabled {
-  opacity: 0.35;
-  cursor: default;
 }
 
 .ai-chat__session-input {
@@ -1516,6 +2414,44 @@ onMounted(async () => {
   line-height: 1.7;
 }
 
+.ai-chat__rewind-meta {
+  margin-top: 8px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.ai-chat__rewind-files {
+  max-height: 132px;
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.ai-chat__rewind-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.ai-chat__rewind-check input {
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
 .ai-chat__body {
   display: flex;
   flex: 1;
@@ -1541,13 +2477,21 @@ onMounted(async () => {
   user-select: none;
 }
 
+.ai-chat__user-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  align-self: flex-end;
+  max-width: 88%;
+}
+
 .ai-chat__user {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  align-self: flex-end;
-  max-width: 88%;
-  padding: 7px 10px;
+  max-width: 100%;
+  padding: 4px 10px;
   border-radius: 8px;
   background: var(--solid-bg);
   color: var(--solid-text);
@@ -1558,6 +2502,47 @@ onMounted(async () => {
 .ai-chat__user-text {
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.ai-chat__user-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 2px;
+  opacity: 0.65;
+  transition: opacity 150ms ease;
+}
+
+.ai-chat__user-wrap:hover .ai-chat__user-actions,
+.ai-chat__user-actions:focus-within {
+  opacity: 1;
+}
+
+.ai-chat__msg-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-subtle);
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.ai-chat__msg-action:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.ai-chat__msg-action:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .ai-chat__user-images {
@@ -1574,6 +2559,51 @@ onMounted(async () => {
   border-radius: 6px;
   background: var(--surface);
   object-fit: cover;
+}
+
+.ai-chat__user-content {
+  line-height: 1.6;
+}
+
+.ai-chat__user-content .ai-chat__user-ref {
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.ai-chat__user-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 8px;
+  overflow: hidden;
+  border: none;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.18);
+  color: inherit;
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1.7;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.ai-chat__user-ref:hover {
+  background: rgba(127, 127, 127, 0.28);
+}
+
+.ai-chat__user-ref.is-skill {
+  gap: 5px;
+  padding: 1px 9px 1px 7px;
+  background: rgba(127, 127, 127, 0.14);
+  cursor: default;
+}
+
+.ai-chat__user-ref.is-skill > svg {
+  color: inherit;
+  opacity: 0.78;
 }
 
 .ai-chat__answer {
@@ -1789,6 +2819,218 @@ onMounted(async () => {
 
 .ai-chat__file {
   display: none;
+}
+
+/* @ 文件引用候选列表，向上展开覆盖在对话区上方 */
+.ai-chat__mention {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+
+.ai-chat__mention-list {
+  max-height: 220px;
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.ai-chat__mention-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ai-chat__mention-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.ai-chat__mention-icon {
+  flex-shrink: 0;
+  color: var(--text-subtle);
+}
+
+.ai-chat__mention-item.is-active .ai-chat__mention-icon {
+  color: var(--accent-text);
+}
+
+.ai-chat__mention-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 150ms ease;
+}
+
+.ai-chat__mention-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+/* 文件行占位，与目录行的展开箭头等宽以保证图标对齐 */
+.ai-chat__mention-slot {
+  flex-shrink: 0;
+  width: 12px;
+}
+
+.ai-chat__mention-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__mention-empty {
+  margin: 0;
+  padding: 10px;
+  color: var(--text-subtle);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* / 技能候选列表 */
+.ai-chat__skill-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ai-chat__skill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__skill-desc {
+  overflow: hidden;
+  color: var(--text-subtle);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__mention-item.is-active .ai-chat__skill-desc {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.ai-chat__skill-slash {
+  flex-shrink: 0;
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.ai-chat__mention-item.is-active .ai-chat__skill-slash {
+  color: inherit;
+}
+
+/* 正在修改历史消息的提示条 */
+.ai-chat__editing {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 8px 10px 0;
+  padding: 5px 6px 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.ai-chat__editing > svg {
+  flex-shrink: 0;
+}
+
+.ai-chat__editing-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 输入框内已引用的文件与代码选区标签 */
+.ai-chat__refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px 0;
+}
+
+.ai-chat__ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 4px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.ai-chat__ref > svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.ai-chat__ref.is-skill > svg {
+  color: inherit;
+}
+
+.ai-chat__ref-label {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__ref-remove {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.ai-chat__ref-remove:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.ai-chat__ref-remove:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .ai-chat__attachments {
@@ -2021,7 +3263,8 @@ onMounted(async () => {
   }
 
   .ai-chat__sessions-splitter::after,
-  .ai-chat__process-chevron {
+  .ai-chat__process-chevron,
+  .ai-chat__mention-chevron {
     transition: none;
   }
 
@@ -2031,7 +3274,11 @@ onMounted(async () => {
 
   .ai-chat__composer,
   .ai-chat__input-resize::after,
+  .ai-chat__session-time,
+  .ai-chat__session-action,
   .ai-chat__tool-btn,
+  .ai-chat__ref-remove,
+  .ai-chat__user-ref,
   .ai-chat__send {
     transition: none;
   }

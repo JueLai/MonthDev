@@ -11,6 +11,10 @@ const props = defineProps<{
   mode?: 'code' | 'docs'
 }>()
 
+const emit = defineEmits<{
+  (e: 'add-reference', path: string): void
+}>()
+
 const store = useEditorStore()
 const toast = useToastStore()
 const docsMode = computed(() => props.mode === 'docs')
@@ -94,6 +98,13 @@ function openDiff() {
 
   store.openDiff(path)
   store.closeTreeMenu()
+}
+
+function addReference() {
+  const path = store.treeMenu?.path
+  if (!path) return
+  store.closeTreeMenu()
+  emit('add-reference', path)
 }
 
 async function reveal() {
@@ -238,6 +249,15 @@ onBeforeUnmount(() => {
         <div class="tree-menu__separator" />
         <button type="button" class="tree-menu__item" role="menuitem" @click="copyRelativePath">
           复制相对路径
+        </button>
+        <button
+          v-if="!docsMode"
+          type="button"
+          class="tree-menu__item"
+          role="menuitem"
+          @click="addReference"
+        >
+          添加到引用
         </button>
         <button
           v-if="!docsMode"

@@ -1,23 +1,32 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { ref } from 'vue'
 import {
+  compactAiChatSession,
   createAiModel,
   deleteAiChatSession,
   deleteAiModel,
   forkAiChatSession,
   getAiChatSession,
   listAiChatSessions,
+  listAiChatSkills,
   listAiModels,
   renameAiChatSession,
   resolveAiApproval,
+  rewindAiChatSession,
+  setAiChatSessionPinned,
   retryAiChat,
   streamAiChat,
   updateAiModel,
   type AiApprovalMode,
+  type AiChatCompactResult,
   type AiChatEvent,
   type AiChatMessageDto,
   type AiChatMode,
+  type AiChatReference,
+  type AiChatRewindResult,
   type AiChatSession,
+  type AiChatSkill,
+  type AiChatSkillRef,
   type AiModelConfig,
   type AiToolDetail,
   type CreateAiModelInput,
@@ -34,6 +43,13 @@ export type AiChatBlock =
   | { type: 'text'; text: string }
   | { type: 'think'; text: string }
   | {
+      type: 'compaction'
+      scope: 'history' | 'turn'
+      compacted_messages: number
+      tokens_before: number
+      tokens_after: number
+    }
+  | {
       type: 'tool'
       id: string
       tool: string
@@ -46,9 +62,14 @@ export type AiChatBlock =
 
 export interface AiChatMessage {
   id: string
+  /** 后端落库后的真实消息 ID，尚未落库的本地消息为空 */
+  serverId?: string
   role: 'user' | 'assistant'
   text: string
   images: string[]
+  references: AiChatReference[]
+  /** 本轮显式使用的技能 */
+  skill?: AiChatSkillRef
   blocks: AiChatBlock[]
   error: string
   streaming: boolean
@@ -158,6 +179,16 @@ function normalizeBlocks(raw: unknown): AiChatBlock[] {
       result.push({ type: 'think', text: value.text })
       continue
     }
+    if (value.type === 'compaction') {
+      result.push({
+        type: 'compaction',
+        scope: value.scope === 'turn' ? 'turn' : 'history',
+        compacted_messages: Number(value.compacted_messages ?? 0) || 0,
+        tokens_before: Number(value.tokens_before ?? 0) || 0,
+        tokens_after: Number(value.tokens_after ?? 0) || 0,
+      })
+      continue
+    }
     if (value.type !== 'tool') continue
     const state = value.state
     result.push({
@@ -174,6 +205,51 @@ function normalizeBlocks(raw: unknown): AiChatBlock[] {
   return result
 }
 
+/** 从用户消息的 blocks 中恢复主动引用的文件与代码选区。 */
+function extractReferences(raw: unknown): AiChatReference[] {
+  if (!Array.isArray(raw)) return []
+  const result: AiChatReference[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const block = item as Record<string, unknown>
+    if (block.type !== 'reference' || !block.ref || typeof block.ref !== 'object') continue
+    const ref = block.ref as Record<string, unknown>
+    const type = ref.type === 'selection' ? 'selection' : ref.type === 'file' ? 'file' : ''
+    const path = String(ref.path ?? '').trim()
+    if (!type || !path) continue
+    result.push({
+      type,
+      path,
+      ...(typeof ref.start_line === 'number' ? { start_line: ref.start_line } : {}),
+      ...(typeof ref.end_line === 'number' ? { end_line: ref.end_line } : {}),
+      ...(typeof ref.content === 'string' ? { content: ref.content } : {}),
+    })
+  }
+  return result
+}
+
+/** 从用户消息的 blocks 中恢复本轮使用的技能。 */
+function extractSkill(raw: unknown): AiChatSkillRef | undefined {
+  if (!Array.isArray(raw)) return undefined
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const block = item as Record<string, unknown>
+    if (block.type !== 'skill') continue
+    const id = String(block.id ?? '').trim()
+    const name = String(block.name ?? '').trim()
+    if (!id || !name) continue
+    const slash = String(block.slash ?? '').trim()
+    const activeFile = String(block.active_file ?? '').trim()
+    return {
+      id,
+      name,
+      ...(slash ? { slash } : {}),
+      ...(activeFile ? { active_file: activeFile } : {}),
+    }
+  }
+  return undefined
+}
+
 /** 把落库消息转成界面消息；遗留的运行态与待审批状态统一收尾。 */
 function messageFromDto(item: AiChatMessageDto): AiChatMessage {
   const blocks = normalizeBlocks(item.blocks)
@@ -188,13 +264,17 @@ function messageFromDto(item: AiChatMessageDto): AiChatMessage {
     Number.isFinite(started) && Number.isFinite(updated) && updated >= started
       ? updated - started
       : 0
+  const skill = extractSkill(item.blocks)
   return {
     id: item.id,
+    serverId: item.id,
     role: item.role,
     text: item.role === 'user' ? item.content : '',
     images: (Array.isArray(item.images) ? item.images : [])
       .map((image) => resolveApiAsset(image?.url || ''))
       .filter(Boolean),
+    references: extractReferences(item.blocks),
+    ...(skill ? { skill } : {}),
     blocks,
     error: item.error || '',
     streaming: false,
@@ -217,6 +297,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
   const models = ref<AiModelConfig[]>([])
   const selectedModelId = ref(readModel())
   const sessions = ref<Record<string, AiChatSession[]>>({})
+  const skills = ref<Record<string, AiChatSkill[]>>({})
   const activeSessionIds = ref<Record<string, string>>(readStringMap(ACTIVE_SESSIONS_KEY))
   const chats = ref<Record<string, AiChatMessage[]>>({})
   const busy = ref<Record<string, boolean>>({})
@@ -282,6 +363,19 @@ export const useAiChatStore = defineStore('aiChat', () => {
     writeRecord(APPROVAL_MODES_KEY, approvalModes.value)
   }
 
+  // ------------------------------------------------------------ 技能
+
+  /** 拉取项目可用技能，供输入框 / 菜单使用 */
+  async function loadSkills(projectId: string): Promise<AiChatSkill[]> {
+    const list = await listAiChatSkills(projectId)
+    skills.value = { ...skills.value, [projectId]: list }
+    return list
+  }
+
+  function projectSkills(projectId: string): AiChatSkill[] {
+    return skills.value[projectId] ?? []
+  }
+
   // ------------------------------------------------------------ 会话
 
   function sessionList(projectId: string): AiChatSession[] {
@@ -309,8 +403,16 @@ export const useAiChatStore = defineStore('aiChat', () => {
     chats.value = next
   }
 
+  /** 置顶会话排在前面，同组内按最近更新时间倒序。 */
+  function sortSessions(list: AiChatSession[]): AiChatSession[] {
+    return [...list].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+      return (b.updated_at || '').localeCompare(a.updated_at || '')
+    })
+  }
+
   async function refreshSessions(projectId: string): Promise<AiChatSession[]> {
-    const list = await listAiChatSessions(projectId)
+    const list = sortSessions(await listAiChatSessions(projectId))
     sessions.value = { ...sessions.value, [projectId]: list }
     return list
   }
@@ -352,8 +454,23 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const updated = await renameAiChatSession(sessionId, title)
     sessions.value = {
       ...sessions.value,
-      [projectId]: sessionList(projectId).map((item) =>
-        item.id === sessionId ? { ...item, ...updated } : item,
+      [projectId]: sortSessions(
+        sessionList(projectId).map((item) =>
+          item.id === sessionId ? { ...item, ...updated } : item,
+        ),
+      ),
+    }
+    return updated
+  }
+
+  async function setSessionPinned(projectId: string, sessionId: string, pinned: boolean) {
+    const updated = await setAiChatSessionPinned(sessionId, pinned)
+    sessions.value = {
+      ...sessions.value,
+      [projectId]: sortSessions(
+        sessionList(projectId).map((item) =>
+          item.id === sessionId ? { ...item, ...updated } : item,
+        ),
       ),
     }
     return updated
@@ -460,6 +577,22 @@ export const useAiChatStore = defineStore('aiChat', () => {
       return
     }
 
+    if (event.type === 'turn') {
+      const list = chats.value[currentKey(projectId)]
+      if (!list) return
+      const assistantIndex = list.findIndex((item) => item.id === messageId)
+      if (assistantIndex < 0) return
+      list[assistantIndex].serverId = event.assistant_message_id
+      for (let index = assistantIndex - 1; index >= 0; index -= 1) {
+        const item = list[index]
+        if (item?.role === 'user') {
+          item.serverId = event.user_message_id
+          break
+        }
+      }
+      return
+    }
+
     patchMessage(projectId, messageId, (message) => {
       if (event.type === 'delta') {
         appendText(message, event.text)
@@ -511,6 +644,16 @@ export const useAiChatStore = defineStore('aiChat', () => {
             item.approval.state = event.approved ? 'approved' : 'rejected'
           }
         }
+        return
+      }
+      if (event.type === 'context_compacted') {
+        message.blocks.push({
+          type: 'compaction',
+          scope: event.scope,
+          compacted_messages: event.compacted_messages,
+          tokens_before: event.tokens_before,
+          tokens_after: event.tokens_after,
+        })
         return
       }
       if (event.type === 'done') {
@@ -570,25 +713,61 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
   }
 
-  async function send(projectId: string, text: string, images: string[] = []) {
+  async function send(
+    projectId: string,
+    text: string,
+    images: string[] = [],
+    references: AiChatReference[] = [],
+    options: {
+      skill?: AiChatSkill
+      activeFile?: string
+      /** 编辑历史消息：本地截断到该消息之前，并通知后端截断其后的记录 */
+      edit?: { localId: string; serverId?: string }
+    } = {},
+  ) {
     const content = text.trim()
     const attachments = images.filter(Boolean)
-    if ((!content && attachments.length === 0) || busy.value[projectId]) return
+    const refs = references.filter((ref) => ref.path)
+    const skill = options.skill
+    const activeFile = options.activeFile?.trim() ?? ''
+    if (
+      (!content && attachments.length === 0 && refs.length === 0 && !skill) ||
+      busy.value[projectId]
+    ) {
+      return
+    }
 
     const key = currentKey(projectId)
     const sessionId = activeSessionId(projectId)
     const assistantId = uid('msg')
     const modelId = selectedModelId.value
+    const skillRef: AiChatSkillRef | undefined = skill
+      ? {
+          id: skill.id,
+          name: skill.name,
+          slash: skill.slash,
+          ...(activeFile && skill.context.includes('active_file') ? { active_file: activeFile } : {}),
+        }
+      : undefined
+
+    const current = chats.value[key] ?? []
+    let base = current
+    if (options.edit) {
+      const editIndex = current.findIndex((item) => item.id === options.edit?.localId)
+      if (editIndex >= 0) base = current.slice(0, editIndex)
+    }
 
     chats.value = {
       ...chats.value,
       [key]: [
-        ...(chats.value[key] ?? []),
+        ...base,
         {
           id: uid('msg'),
           role: 'user',
           text: content,
           images: [...attachments],
+          references: [...refs],
+          ...(skillRef ? { skill: skillRef } : {}),
           blocks: [],
           error: '',
           streaming: false,
@@ -598,6 +777,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
           role: 'assistant',
           text: '',
           images: [],
+          references: [],
           blocks: [],
           error: '',
           streaming: true,
@@ -607,16 +787,21 @@ export const useAiChatStore = defineStore('aiChat', () => {
       ],
     }
 
+    const editServerId = options.edit?.serverId ?? ''
     await runStream(projectId, assistantId, (onEvent, signal) =>
       streamAiChat(
         projectId,
         {
           message: content,
           images: attachments,
+          references: refs,
           mode: mode(projectId),
           approval_mode: approvalMode(projectId),
           model_id: modelId,
           session_id: sessionId,
+          ...(skill ? { skill_id: skill.id } : {}),
+          ...(activeFile && skill?.context.includes('active_file') ? { active_file: activeFile } : {}),
+          ...(editServerId ? { edit_message_id: editServerId } : {}),
         },
         onEvent,
         signal,
@@ -624,11 +809,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
     )
   }
 
-  /** 重试某轮回答：截断该轮及其后的本地消息，并沿用原提问重新流式请求 */
+  /** 重试某轮回答：已落库的轮次走服务端截断重试，未落库的本地失败轮次直接重新发送 */
   async function retry(projectId: string, assistantMessageId: string) {
     if (busy.value[projectId]) return
-    const sessionId = activeSessionId(projectId)
-    if (!sessionId) return
     const key = currentKey(projectId)
     const list = chats.value[key] ?? []
     const assistantIndex = list.findIndex((item) => item.id === assistantMessageId)
@@ -637,8 +820,11 @@ export const useAiChatStore = defineStore('aiChat', () => {
     while (userIndex >= 0 && list[userIndex]?.role !== 'user') userIndex -= 1
     if (userIndex < 0) return
     const userMessage = list[userIndex]
-    if (!userMessage) return
+    const assistantMessage = list[assistantIndex]
+    if (!userMessage || !assistantMessage) return
 
+    const sessionId = activeSessionId(projectId)
+    const serverMessageId = assistantMessage.serverId ?? ''
     const assistantId = uid('msg')
     const modelId = selectedModelId.value
     chats.value = {
@@ -648,6 +834,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
         {
           ...userMessage,
           id: uid('msg'),
+          serverId: undefined,
           error: '',
           streaming: false,
           startedAt: undefined,
@@ -658,6 +845,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
           role: 'assistant',
           text: '',
           images: [],
+          references: [],
           blocks: [],
           error: '',
           streaming: true,
@@ -667,15 +855,39 @@ export const useAiChatStore = defineStore('aiChat', () => {
       ],
     }
 
+    if (sessionId && serverMessageId) {
+      await runStream(projectId, assistantId, (onEvent, signal) =>
+        retryAiChat(
+          projectId,
+          {
+            session_id: sessionId,
+            message_id: serverMessageId,
+            model_id: modelId,
+            mode: mode(projectId),
+            approval_mode: approvalMode(projectId),
+          },
+          onEvent,
+          signal,
+        ),
+      )
+      return
+    }
+
+    const skillId = userMessage.skill?.id ?? ''
+    const activeFile = userMessage.skill?.active_file ?? ''
     await runStream(projectId, assistantId, (onEvent, signal) =>
-      retryAiChat(
+      streamAiChat(
         projectId,
         {
-          session_id: sessionId,
-          message_id: assistantMessageId,
-          model_id: modelId,
+          message: userMessage.text,
+          images: userMessage.images.filter(Boolean),
+          references: userMessage.references,
           mode: mode(projectId),
           approval_mode: approvalMode(projectId),
+          model_id: modelId,
+          session_id: sessionId,
+          ...(skillId ? { skill_id: skillId } : {}),
+          ...(activeFile ? { active_file: activeFile } : {}),
         },
         onEvent,
         signal,
@@ -683,12 +895,61 @@ export const useAiChatStore = defineStore('aiChat', () => {
     )
   }
 
+  /** 回退到某条用户消息之前：按需恢复文件检查点并删除该消息及其后的对话 */
+  async function rewind(
+    projectId: string,
+    userMessageId: string,
+    restoreCode = true,
+  ): Promise<AiChatRewindResult | null> {
+    if (busy.value[projectId]) return null
+    const key = currentKey(projectId)
+    const list = chats.value[key] ?? []
+    const index = list.findIndex((item) => item.id === userMessageId)
+    if (index < 0 || list[index]?.role !== 'user') return null
+    const message = list[index]
+    const sessionId = activeSessionId(projectId)
+    const serverId = message?.serverId ?? ''
+
+    let result: AiChatRewindResult = {
+      removed_messages: list.length - index,
+      restored_files: [],
+      failed_files: [],
+    }
+    if (sessionId && serverId) {
+      result = await rewindAiChatSession(sessionId, {
+        message_id: serverId,
+        restore_code: restoreCode,
+      })
+    }
+
+    chats.value = { ...chats.value, [key]: list.slice(0, index) }
+    if (sessionId) void refreshSessions(projectId).catch(() => undefined)
+    return result
+  }
+
+  /** 手动压缩当前会话上下文 */
+  async function compactSession(projectId: string): Promise<AiChatCompactResult | null> {
+    if (busy.value[projectId]) return null
+    const sessionId = activeSessionId(projectId)
+    if (!sessionId) return null
+    const result = await compactAiChatSession(sessionId, {
+      model_id: selectedModelId.value,
+    })
+    void refreshSessions(projectId).catch(() => undefined)
+    return result
+  }
+
   /** 从指定消息处分叉出新会话并切换过去 */
   async function forkSession(projectId: string, messageId?: string) {
     if (busy.value[projectId]) return null
     const sessionId = activeSessionId(projectId)
     if (!sessionId) return null
-    const created = await forkAiChatSession(sessionId, messageId)
+    let serverMessageId = ''
+    if (messageId) {
+      const target = messages(projectId).find((item) => item.id === messageId)
+      serverMessageId = target?.serverId ?? ''
+    }
+    const created = await forkAiChatSession(sessionId, serverMessageId || undefined)
     await refreshSessions(projectId)
     setActiveSession(projectId, created.id)
     await loadSession(created.id)
@@ -734,18 +995,24 @@ export const useAiChatStore = defineStore('aiChat', () => {
     setMode,
     approvalMode,
     setApprovalMode,
+    skills,
+    loadSkills,
+    projectSkills,
     sessionList,
     activeSessionId,
     loadSessions,
     openSession,
     newChat,
     renameSession,
+    setSessionPinned,
     deleteSession,
+    compactSession,
     forkSession,
     messages,
     isBusy,
     send,
     retry,
+    rewind,
     stop,
     approve,
   }

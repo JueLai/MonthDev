@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
@@ -173,7 +173,6 @@ async function enterProject(id: string) {
   const project = await workspace.ensureProject(id)
   projectName.value = project?.name ?? 'WorkBench'
   await store.loadProject(id)
-  store.openControlPanel()
 }
 
 /** 从控制面板打开终端：切到终端模块并选中目标会话。 */
@@ -213,6 +212,26 @@ const diffLanguage = computed(() =>
   store.diffNode ? detectLanguage(store.diffNode.name) : 'plaintext',
 )
 const previewMode = ref(false)
+const chatRef = ref<InstanceType<typeof AiChatPanel> | null>(null)
+
+/** 编辑器选中代码并点击“引用”后，加入对话引用列表；面板未打开时自动打开 */
+async function handleQuoteSelection(payload: {
+  path: string
+  startLine: number
+  endLine: number
+  content: string
+}) {
+  chatOpen.value = true
+  await nextTick()
+  chatRef.value?.quoteSelection(payload)
+}
+
+/** 文件树或编辑器右键“添加到引用”：把文件加入对话引用，面板未打开时自动打开 */
+async function handleAddReference(path: string) {
+  chatOpen.value = true
+  await nextTick()
+  chatRef.value?.referenceFile(path)
+}
 const isControlPanel = computed(() => store.activePath === CONTROL_PANEL_PATH)
 const isMarkdown = computed(() => Boolean(store.activePath && isMarkdownFile(store.activePath)))
 const isImage = computed(() => Boolean(store.activePath && isImageFile(store.activePath)))
@@ -284,6 +303,7 @@ watch(projectId, (id) => {
 })
 
 onBeforeUnmount(() => {
+  store.stopTreeWatch()
   document.body.classList.remove('fullscreen-route')
 })
 </script>
@@ -434,10 +454,14 @@ onBeforeUnmount(() => {
               :path="store.activePath"
               :language="language"
               :model-value="store.activeContent"
+              quotable
+              referenceable
               @update:model-value="handleUpdate"
               @save="store.saveFile()"
               @open-in-browser="openInBrowser"
               @reveal-in-explorer="revealInExplorerAt"
+              @quote-selection="handleQuoteSelection"
+              @add-reference="handleAddReference"
             />
           </template>
           <div v-else class="editor-empty">从左侧选择文件</div>
@@ -483,6 +507,7 @@ onBeforeUnmount(() => {
 
       <AiChatPanel
         v-if="activeSection === 'code' && chatOpen"
+        ref="chatRef"
         :project-id="projectId"
         :expanded="chatExpanded"
         @expand="chatExpanded = true"
@@ -493,7 +518,10 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <TreeContextMenu :mode="activeSection === 'docs' ? 'docs' : 'code'" />
+    <TreeContextMenu
+      :mode="activeSection === 'docs' ? 'docs' : 'code'"
+      @add-reference="handleAddReference"
+    />
     <DeleteEntryDialog
       :target="store.deleteDialog"
       :busy="store.deleteBusy"

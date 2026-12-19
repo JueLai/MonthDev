@@ -8,6 +8,10 @@ export interface AiModelOptions {
   top_p: number | null
   max_tokens: number | null
   context_window: number | null
+  /** 自动压缩触发比例（占上下文窗口，0.3 ~ 0.95） */
+  compact_ratio: number | null
+  /** 自动压缩触发的绝对 token 上限，填写后优先于比例 */
+  compact_tokens: number | null
   thinking: AiThinkingMode
   reasoning_effort: AiReasoningEffort
 }
@@ -18,6 +22,8 @@ export interface AiModelConfig extends AiModelOptions {
   base_url: string
   model: string
   has_api_key: boolean
+  /** 实际生效的上下文窗口（模型未配置时回退服务端默认值） */
+  effective_context_window?: number
   created_at: string
 }
 
@@ -56,6 +62,10 @@ export interface AiChatSession {
   approval_mode: AiApprovalMode
   tokens_in: number
   tokens_out: number
+  pinned: boolean
+  context_summary_seq: number
+  context_summary_tokens: number
+  context_compressed_at: string
   created_at: string
   updated_at: string
 }
@@ -109,6 +119,7 @@ export interface AiToolDetail {
 
 export type AiChatEvent =
   | { type: 'session'; session_id: string }
+  | { type: 'turn'; user_message_id: string; assistant_message_id: string }
   | { type: 'delta'; text: string }
   | { type: 'think_delta'; text: string }
   | { type: 'tool_start'; id: string; tool: string; title: string; summary: string }
@@ -132,6 +143,15 @@ export type AiChatEvent =
     }
   | { type: 'approval_result'; approval_id: string; approved: boolean }
   | {
+      type: 'context_compacted'
+      scope: 'history' | 'turn'
+      compacted_messages: number
+      tokens_before: number
+      tokens_after: number
+      summary_tokens: number
+      summary_seq: number
+    }
+  | {
       type: 'done'
       status: 'done' | 'error' | 'stopped'
       text: string
@@ -145,13 +165,46 @@ export type AiChatEvent =
     }
   | { type: 'error'; message: string }
 
+/** 用户主动引用的文件或编辑器代码选区 */
+export interface AiChatReference {
+  type: 'file' | 'selection'
+  path: string
+  start_line?: number
+  end_line?: number
+  content?: string
+}
+
+export interface AiChatSkill {
+  id: string
+  name: string
+  description: string
+  slash: string
+  mode: AiChatMode
+  tools: string[]
+  context: string[]
+  source: 'builtin' | 'project'
+}
+
+/** 消息上记录的本轮所用技能 */
+export interface AiChatSkillRef {
+  id: string
+  name: string
+  slash?: string
+  active_file?: string
+}
+
 export interface AiChatRequest {
   message: string
   images?: string[]
+  references?: AiChatReference[]
   mode: AiChatMode
   approval_mode: AiApprovalMode
   model_id: string
   session_id: string
+  skill_id?: string
+  active_file?: string
+  /** 编辑某条历史用户消息时携带其 ID，后端会先截断该消息及其后的对话 */
+  edit_message_id?: string
 }
 
 export function listAiModels(): Promise<AiModelConfig[]> {
@@ -186,6 +239,11 @@ export function testAiModel(input: {
   return api.post<AiModelTestResult>('/ai/models/test', input)
 }
 
+/** 获取项目可用技能（内置 + 项目级 `.monthdev/skills`） */
+export function listAiChatSkills(projectId: string): Promise<AiChatSkill[]> {
+  return api.get<AiChatSkill[]>(`/projects/${encodeURIComponent(projectId)}/skills`)
+}
+
 export function listAiChatSessions(projectId: string): Promise<AiChatSession[]> {
   return api.get<AiChatSession[]>(
     `/projects/${encodeURIComponent(projectId)}/chat/sessions`,
@@ -215,6 +273,16 @@ export function renameAiChatSession(sessionId: string, title: string): Promise<A
   )
 }
 
+export function setAiChatSessionPinned(
+  sessionId: string,
+  pinned: boolean,
+): Promise<AiChatSession> {
+  return api.patch<AiChatSession>(
+    `/chat/sessions/${encodeURIComponent(sessionId)}/pinned`,
+    { pinned },
+  )
+}
+
 export function deleteAiChatSession(sessionId: string): Promise<void> {
   return api.delete<void>(`/chat/sessions/${encodeURIComponent(sessionId)}`)
 }
@@ -226,6 +294,58 @@ export function forkAiChatSession(
   return api.post<AiChatSession>(
     `/chat/sessions/${encodeURIComponent(sessionId)}/fork`,
     messageId ? { message_id: messageId } : {},
+  )
+}
+
+export interface AiChatCompactResult {
+  compacted: boolean
+  compacted_messages: number
+  tokens_before: number
+  tokens_after: number
+  summary_tokens: number
+  summary_seq: number
+}
+
+/** 手动压缩会话上下文：将历史消息合并成摘要，后续对话从摘要继续。 */
+export function compactAiChatSession(
+  sessionId: string,
+  input: { model_id?: string } = {},
+): Promise<AiChatCompactResult> {
+  return api.post<AiChatCompactResult>(
+    `/chat/sessions/${encodeURIComponent(sessionId)}/compact`,
+    input,
+  )
+}
+
+export interface AiChatRewindPreview {
+  removed_messages: number
+  files: string[]
+}
+
+export interface AiChatRewindResult {
+  removed_messages: number
+  restored_files: string[]
+  failed_files: Array<{ path: string; error: string }>
+}
+
+/** 预览回退到某条用户消息之前会删除的消息数与涉及文件 */
+export function previewAiChatRewind(
+  sessionId: string,
+  messageId: string,
+): Promise<AiChatRewindPreview> {
+  return api.get<AiChatRewindPreview>(
+    `/chat/sessions/${encodeURIComponent(sessionId)}/rewind-preview?message_id=${encodeURIComponent(messageId)}`,
+  )
+}
+
+/** 回退到某条用户消息之前：按需恢复文件并删除该消息及其后的对话 */
+export function rewindAiChatSession(
+  sessionId: string,
+  input: { message_id: string; restore_code?: boolean },
+): Promise<AiChatRewindResult> {
+  return api.post<AiChatRewindResult>(
+    `/chat/sessions/${encodeURIComponent(sessionId)}/rewind`,
+    input,
   )
 }
 

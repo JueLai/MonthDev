@@ -30,8 +30,40 @@ function baseName(path: string) {
 }
 
 const EXPANDED_STATE_PREFIX = 'monthdev:tree-expanded:'
+const TABS_STATE_PREFIX = 'monthdev:editor-tabs:'
 const DELETE_SKIP_KEY = 'monthdev:tree-delete-skip-until'
 const DELETE_SKIP_WINDOW = 2 * 60 * 60 * 1000
+
+interface PersistedTabsState {
+  tabs: Array<{ path: string; name: string }>
+  activePath: string | null
+}
+
+function readTabsState(projectId: string): PersistedTabsState | null {
+  try {
+    const raw = localStorage.getItem(`${TABS_STATE_PREFIX}${projectId}`)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const value = parsed as Record<string, unknown>
+    const tabs: Array<{ path: string; name: string }> = []
+    if (Array.isArray(value.tabs)) {
+      for (const item of value.tabs) {
+        if (!item || typeof item !== 'object') continue
+        const entry = item as Record<string, unknown>
+        const path = typeof entry.path === 'string' ? entry.path.trim() : ''
+        if (!path || path === CONTROL_PANEL_PATH) continue
+        const name = typeof entry.name === 'string' && entry.name ? entry.name : baseName(path)
+        tabs.push({ path, name })
+      }
+    }
+    const activePath =
+      typeof value.activePath === 'string' && value.activePath ? value.activePath : null
+    return { tabs, activePath }
+  } catch {
+    return null
+  }
+}
 
 export type EntryDialogMode = 'create-file' | 'create-directory' | 'rename'
 
@@ -210,7 +242,111 @@ export const useEditorStore = defineStore('editor', () => {
     }
   }
 
+  /** 持久化当前项目的标签页顺序与激活项，刷新后可恢复 */
+  function persistTabs() {
+    const id = projectId.value
+    if (!id) return
+    try {
+      localStorage.setItem(
+        `${TABS_STATE_PREFIX}${id}`,
+        JSON.stringify({
+          tabs: tabs.value
+            .filter((tab) => !tab.fixed)
+            .map((tab) => ({ path: tab.path, name: tab.name })),
+          activePath: activePath.value,
+        }),
+      )
+    } catch {
+      // 本地存储不可用时仅保留内存状态
+    }
+  }
+
+  /** 恢复上次的标签页与激活项，不主动裁剪；只有用户手动关闭或文件被删除才会移除 */
+  function restoreTabs(id: string): boolean {
+    const saved = readTabsState(id)
+    if (!saved) return false
+    const seen = new Set<string>()
+    const restored: OpenTab[] = [controlPanelTab()]
+    for (const item of saved.tabs) {
+      if (seen.has(item.path)) continue
+      seen.add(item.path)
+      restored.push({ path: item.path, name: item.name, dirty: false })
+    }
+    tabs.value = restored
+    const savedActive = saved.activePath
+    if (savedActive === CONTROL_PANEL_PATH) {
+      activePath.value = CONTROL_PANEL_PATH
+    } else if (savedActive && seen.has(savedActive)) {
+      activePath.value = savedActive
+    } else {
+      activePath.value = CONTROL_PANEL_PATH
+    }
+    return restored.length > 1
+  }
+
+  let treeWatchToken = 0
+  let treeWatchProject = ''
+  let treeWatchAbort: AbortController | null = null
+  let treeRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** 合并连续变化，避免 AI 批量写入时反复重建文件树。 */
+  function scheduleTreeRefresh() {
+    if (treeRefreshTimer) return
+    treeRefreshTimer = setTimeout(() => {
+      treeRefreshTimer = null
+      void refreshTree()
+    }, 300)
+  }
+
+  function stopTreeWatch() {
+    treeWatchToken += 1
+    treeWatchProject = ''
+    treeWatchAbort?.abort()
+    treeWatchAbort = null
+    if (treeRefreshTimer) {
+      clearTimeout(treeRefreshTimer)
+      treeRefreshTimer = null
+    }
+  }
+
+  /** 订阅后端推送的目录变化，AI 或终端等创建文件后自动刷新文件树。 */
+  function startTreeWatch(id: string) {
+    if (!id || treeWatchProject === id) return
+    stopTreeWatch()
+    treeWatchProject = id
+    const token = treeWatchToken
+    void (async () => {
+      let attempt = 0
+      while (token === treeWatchToken) {
+        const controller = new AbortController()
+        treeWatchAbort = controller
+        const reconnected = attempt > 0
+        attempt += 1
+        try {
+          await filesApi.watchTree(
+            id,
+            (event) => {
+              if (event.type === 'connected') {
+                // 断线重连后补一次刷新，避免漏掉断开期间的变化
+                if (reconnected) scheduleTreeRefresh()
+                return
+              }
+              scheduleTreeRefresh()
+            },
+            controller.signal,
+          )
+        } catch {
+          // 连接中断或后端重启，稍后自动重连
+        }
+        if (token !== treeWatchToken) return
+        treeWatchAbort = null
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+      }
+    })()
+  }
+
   function resetEditor() {
+    stopTreeWatch()
     tree.value = []
     expandedPaths.value = new Set()
     tabs.value = []
@@ -236,16 +372,21 @@ export const useEditorStore = defineStore('editor', () => {
 
   async function loadProject(id: string) {
     if (!id) return
-    if (projectId.value === id && tree.value.length) return
+    if (projectId.value === id && tree.value.length) {
+      startTreeWatch(id)
+      return
+    }
 
     projectId.value = id
     resetEditor()
     tabs.value = [controlPanelTab()]
     activePath.value = CONTROL_PANEL_PATH
+    restoreTabs(id)
     loadingTree.value = true
 
     try {
       tree.value = await filesApi.fetchTree(id)
+      startTreeWatch(id)
       const directories = collectDirectoryPaths(tree.value)
       const saved = new Set(readExpandedState(id))
       expandedPaths.value = new Set([...saved].filter((path) => directories.has(path)))
@@ -253,6 +394,12 @@ export const useEditorStore = defineStore('editor', () => {
       fail(err)
     } finally {
       loadingTree.value = false
+    }
+
+    // 恢复刷新前的激活文件内容；标签页已在树加载前还原
+    const target = activePath.value
+    if (target && target !== CONTROL_PANEL_PATH) {
+      await openFile(target)
     }
   }
 
@@ -360,6 +507,7 @@ export const useEditorStore = defineStore('editor', () => {
     }
     activePath.value = path
     diffPath.value = null
+    persistTabs()
 
     if (contents.value[path] !== undefined) return
 
@@ -390,6 +538,7 @@ export const useEditorStore = defineStore('editor', () => {
     }
     activePath.value = CONTROL_PANEL_PATH
     diffPath.value = null
+    persistTabs()
   }
 
   function closeTab(path: string) {
@@ -403,12 +552,14 @@ export const useEditorStore = defineStore('editor', () => {
       activePath.value = next?.path ?? null
     }
     if (diffPath.value === path) diffPath.value = null
+    persistTabs()
   }
 
   function closeOthers(path: string) {
     tabs.value = tabs.value.filter((tab) => tab.fixed || tab.path === path)
     activePath.value = path
     if (diffPath.value !== path) diffPath.value = null
+    persistTabs()
   }
 
   function closeTabsToRight(path: string) {
@@ -418,6 +569,7 @@ export const useEditorStore = defineStore('editor', () => {
     tabs.value = tabs.value.filter((tab, itemIndex) => tab.fixed || itemIndex <= index)
     if (!tabs.value.some((tab) => tab.path === activePath.value)) activePath.value = path
     if (!tabs.value.some((tab) => tab.path === diffPath.value)) diffPath.value = null
+    persistTabs()
   }
 
   function closeSavedTabs() {
@@ -427,6 +579,7 @@ export const useEditorStore = defineStore('editor', () => {
         tabs.value.find((tab) => tab.fixed)?.path ?? tabs.value.at(-1)?.path ?? null
     }
     if (!tabs.value.some((tab) => tab.path === diffPath.value)) diffPath.value = null
+    persistTabs()
   }
 
   function updateContent(path: string, value: string) {
@@ -574,6 +727,7 @@ export const useEditorStore = defineStore('editor', () => {
     if (docsActivePath.value) docsActivePath.value = remap(docsActivePath.value)
     if (diffPath.value) diffPath.value = remap(diffPath.value)
     expandedPaths.value = new Set([...expandedPaths.value].map(remap))
+    persistTabs()
   }
 
   async function renameNode(path: string, name: string) {
@@ -636,6 +790,7 @@ export const useEditorStore = defineStore('editor', () => {
       expandedPaths.value = new Set(
         [...expandedPaths.value].filter((item) => !paths.includes(item)),
       )
+      persistTabs()
       await refreshTree()
       return true
     } catch (err) {
@@ -819,6 +974,28 @@ export const useEditorStore = defineStore('editor', () => {
     diffCustom.value = null
   }
 
+  /** 外部（如 AI 回退）修改磁盘文件后，重新加载已打开的目标标签并刷新文件树 */
+  async function reloadFiles(paths: string[] = []) {
+    if (!projectId.value) return
+    const targets = new Set(paths)
+    for (const tab of [...tabs.value]) {
+      if (tab.fixed || !targets.has(tab.path) || isImageFile(tab.path)) continue
+      loadingFiles.value = new Set([...loadingFiles.value, tab.path])
+      try {
+        const file = await filesApi.readFile(projectId.value, tab.path)
+        contents.value[tab.path] = file.content
+        savedContents.value[tab.path] = file.content
+        tab.dirty = false
+      } catch {
+        // 回退可能删除了回退前新建的文件，读取失败时关闭对应标签
+        closeTab(tab.path)
+      } finally {
+        loadingFiles.value = new Set([...loadingFiles.value].filter((item) => item !== tab.path))
+      }
+    }
+    await refreshTree()
+  }
+
   return {
     projectId,
     tree,
@@ -858,6 +1035,7 @@ export const useEditorStore = defineStore('editor', () => {
     isDocAssetsPath,
     loadProject,
     refreshTree,
+    stopTreeWatch,
     loadDocs,
     refreshDocs,
     initDocsStructure,
@@ -894,5 +1072,6 @@ export const useEditorStore = defineStore('editor', () => {
     openDiff,
     openTextDiff,
     closeDiff,
+    reloadFiles,
   }
 })

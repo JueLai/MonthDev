@@ -1,5 +1,9 @@
 import type { FileNode } from '../types/editor'
-import { api } from './client'
+import { api, getStream } from './client'
+
+export interface TreeWatchEvent {
+  type: 'connected' | 'tree-changed'
+}
 
 export interface FileContent {
   path: string
@@ -8,6 +12,23 @@ export interface FileContent {
 
 export function fetchTree(projectId: string): Promise<FileNode[]> {
   return api.get<FileNode[]>(`/projects/${projectId}/tree`)
+}
+
+/** 订阅项目目录结构变化（SSE 长连接），流结束时由调用方负责重连。 */
+export function watchTree(
+  projectId: string,
+  onEvent: (event: TreeWatchEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return getStream(
+    `/projects/${encodeURIComponent(projectId)}/tree/watch`,
+    (data) => {
+      if (!data || typeof data !== 'object') return
+      const type = (data as { type?: unknown }).type
+      if (type === 'connected' || type === 'tree-changed') onEvent({ type })
+    },
+    signal,
+  )
 }
 
 export function readFile(projectId: string, path: string): Promise<FileContent> {

@@ -39,6 +39,8 @@ const temperature = ref('')
 const topP = ref('')
 const maxTokens = ref('')
 const contextWindow = ref('')
+const compactRatio = ref('')
+const compactTokens = ref('')
 const thinking = ref('')
 const reasoningEffort = ref('')
 const showAdvanced = ref(false)
@@ -69,6 +71,11 @@ function fillForm(item: AiModelConfig | null) {
   topP.value = toTextOrEmpty(item?.top_p)
   maxTokens.value = toTextOrEmpty(item?.max_tokens)
   contextWindow.value = toTextOrEmpty(item?.context_window)
+  compactRatio.value =
+    item?.compact_ratio !== null && item?.compact_ratio !== undefined
+      ? String(Math.round(item.compact_ratio * 100))
+      : ''
+  compactTokens.value = toTextOrEmpty(item?.compact_tokens)
   thinking.value = item?.thinking ?? ''
   reasoningEffort.value = item?.reasoning_effort ?? ''
   showAdvanced.value = Boolean(
@@ -77,6 +84,8 @@ function fillForm(item: AiModelConfig | null) {
         item.top_p !== null ||
         item.max_tokens !== null ||
         item.context_window !== null ||
+        item.compact_ratio !== null ||
+        item.compact_tokens !== null ||
         item.thinking ||
         item.reasoning_effort),
   )
@@ -97,11 +106,15 @@ function close() {
 }
 
 function advancedPayload() {
+  const ratioPercent = parseNumber(compactRatio.value)
+  const tokens = parseNumber(compactTokens.value)
   return {
     temperature: parseNumber(temperature.value),
     top_p: parseNumber(topP.value),
     max_tokens: parseNumber(maxTokens.value),
     context_window: parseNumber(contextWindow.value),
+    compact_ratio: ratioPercent === null ? null : Number((ratioPercent / 100).toFixed(4)),
+    compact_tokens: tokens === null ? null : Math.round(tokens),
     thinking: thinking.value as '' | 'enabled' | 'disabled',
     reasoning_effort: reasoningEffort.value as '' | 'high' | 'max',
   }
@@ -324,6 +337,17 @@ watch(
                 <UiInput v-model="contextWindow" placeholder="模型上下文窗口，如 128000" />
               </label>
               <label class="model-field">
+                <span class="model-field__name">压缩阈值比例</span>
+                <UiInput v-model="compactRatio" placeholder="默认 75（占窗口百分比，30 ~ 95）" />
+              </label>
+              <label class="model-field">
+                <span class="model-field__name">压缩阈值上限</span>
+                <UiInput
+                  v-model="compactTokens"
+                  placeholder="绝对 token 数，如 100000；填写后优先于比例"
+                />
+              </label>
+              <label class="model-field">
                 <span class="model-field__name">思考模式</span>
                 <UiSelect v-model="thinking" :options="THINKING_OPTIONS" />
               </label>
@@ -332,8 +356,8 @@ watch(
                 <UiSelect v-model="reasoningEffort" :options="EFFORT_OPTIONS" />
               </label>
               <p class="model-hint">
-                已按 DeepSeek 对话接口适配：温度、top_p、最大输出、上下文长度、思考模式与推理强度；
-                留空或选默认时使用服务端默认值。思考模式下温度不生效。
+                已按 DeepSeek 对话接口适配：温度、top_p、最大输出、上下文长度、上下文压缩阈值、
+                思考模式与推理强度；留空或选默认时使用服务端默认值。思考模式下温度不生效。
               </p>
             </div>
           </div>

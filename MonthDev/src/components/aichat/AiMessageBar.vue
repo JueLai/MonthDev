@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { Check, Copy, Gauge, RotateCcw, Split } from 'lucide-vue-next'
+import {
+  Check,
+  Copy,
+  Gauge,
+  LoaderCircle,
+  RotateCcw,
+  Scissors,
+  Split,
+} from 'lucide-vue-next'
 import { useToastStore } from '../../stores/toast'
 import type { AiChatMessage } from '../../stores/aiChat'
 import type { AiModelConfig } from '../../api/aiChat'
@@ -10,11 +18,14 @@ const props = defineProps<{
   message: AiChatMessage
   model: AiModelConfig | null
   busy: boolean
+  /** 是否正在压缩上下文 */
+  compacting?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'retry'): void
   (e: 'fork'): void
+  (e: 'compact'): void
 }>()
 
 const toast = useToastStore()
@@ -77,10 +88,13 @@ const usage = computed(() => {
   return { input, output, hit, miss, context }
 })
 
-/** 模型上下文窗口，未配置时按 DeepSeek 当前 1M 处理 */
+/** 模型上下文窗口：优先使用模型配置，其次使用服务端下发的实际生效窗口 */
 const contextWindow = computed(() => {
-  const value = props.model?.context_window
-  return typeof value === 'number' && value > 0 ? value : 1_000_000
+  const configured = props.model?.context_window
+  if (typeof configured === 'number' && configured > 0) return configured
+  const effective = props.model?.effective_context_window
+  if (typeof effective === 'number' && effective > 0) return effective
+  return 1_000_000
 })
 
 const contextPercent = computed(() => {
@@ -240,6 +254,20 @@ function formatNumber(value: number): string {
             <span class="ai-chat__context-pop-sub">
               当前上下文 {{ formatNumber(usage.context) }} tokens
             </span>
+            <button
+              type="button"
+              class="ai-chat__context-compact"
+              :disabled="busy || compacting"
+              @click="emit('compact')"
+            >
+              <LoaderCircle
+                v-if="compacting"
+                :size="11"
+                class="ai-chat__context-compact-spin"
+              />
+              <Scissors v-else :size="11" />
+              {{ compacting ? '压缩中…' : '压缩上下文' }}
+            </button>
           </div>
         </div>
       </div>
@@ -407,6 +435,71 @@ function formatNumber(value: number): string {
   opacity: 1;
   visibility: visible;
   transform: translateY(0);
+  pointer-events: auto;
+}
+
+/* 覆盖触发按钮与浮层之间的空隙，鼠标移入浮层时保持悬停 */
+.ai-chat__context:hover::before,
+.ai-chat__context:focus-within::before {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  z-index: 19;
+  height: 9px;
+}
+
+.ai-chat__context-compact {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  margin-top: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-hover);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.ai-chat__context-compact:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.ai-chat__context-compact:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ai-chat__context-compact-spin {
+  animation: ai-chat-context-compact-spin 900ms linear infinite;
+}
+
+@keyframes ai-chat-context-compact-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-chat__context-compact {
+    transition: none;
+  }
+
+  .ai-chat__context-compact-spin {
+    animation: none;
+  }
 }
 
 .ai-chat__context-pop-title {

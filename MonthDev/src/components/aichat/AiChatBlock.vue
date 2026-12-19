@@ -6,6 +6,7 @@ import {
   ChevronDown,
   FileText,
   LoaderCircle,
+  Scissors,
   Search,
   Square,
   SquarePen,
@@ -78,6 +79,12 @@ function handleTextClick(event: MouseEvent) {
 
 /** 块内折叠状态默认收起，点击 header 展开/收起 */
 const expanded = ref(false)
+
+function formatTokens(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 1000) return `${(value / 1000).toFixed(1)}K`
+  return String(value)
+}
 
 function toolIcon(tool: string) {
   if (tool === 'command') return Terminal
@@ -210,6 +217,18 @@ watch(
     <div v-if="expanded" class="ai-chat__think-body">{{ block.text }}</div>
   </div>
 
+  <div v-else-if="block.type === 'compaction'" class="ai-chat__compaction">
+    <Scissors :size="11" class="ai-chat__compaction-icon" />
+    <span class="ai-chat__compaction-text">
+      已压缩上下文<span v-if="block.compacted_messages > 0"
+        >：{{ block.compacted_messages }} 条消息</span
+      >
+    </span>
+    <span class="ai-chat__compaction-tokens">
+      {{ formatTokens(block.tokens_before) }} → {{ formatTokens(block.tokens_after) }} tokens
+    </span>
+  </div>
+
   <div v-else class="ai-chat__tool" :class="{ 'is-error': block.state === 'error' }">
     <div
       class="ai-chat__tool-head"
@@ -296,6 +315,31 @@ watch(
 </template>
 
 <style scoped>
+.ai-chat__compaction {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-subtle);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.ai-chat__compaction-icon {
+  flex-shrink: 0;
+}
+
+.ai-chat__compaction-text {
+  white-space: nowrap;
+}
+
+.ai-chat__compaction-tokens {
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  opacity: 0.8;
+}
+
 .ai-chat__text {
   flex-shrink: 0;
   margin: 0;
