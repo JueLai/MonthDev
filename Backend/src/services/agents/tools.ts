@@ -1,0 +1,1060 @@
+/**
+ * Agent 可调用的工具集。
+ *
+ * 所有路径都限制在项目或运行工作区内；写入、删除会返回 diff，
+ * 命令执行捕获 stdout/stderr，不经过 PTY。
+ */
+
+import { execFile } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs'
+import path from 'node:path'
+
+import { settings } from '../../config.js'
+import type { CommandResult, ProcessRunner } from '../execution/index.js'
+import { toolOutcome, type Dict, type ToolOutcome } from './types.js'
+
+const IGNORED_DIRS = new Set([...settings.ignoredDirs, '.git'])
+const SENSITIVE_NAMES = new Set([
+  '.env',
+  '.netrc',
+  'credentials',
+  'credentials.json',
+  'id_rsa',
+  'id_ed25519',
+])
+const SENSITIVE_SUFFIXES = new Set(['.pem', '.key', '.pfx', '.p12'])
+
+export const TOOL_DEFS: Dict[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'list_files',
+      description: 'List files and directories under a project-relative path.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Relative directory, default .' },
+          depth: { type: 'integer', minimum: 1, maximum: 4 },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_file',
+      description: 'Read a UTF-8 text file inside the workspace.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          start_line: { type: 'integer', minimum: 1 },
+          end_line: { type: 'integer', minimum: 1 },
+        },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_code',
+      description: 'Search text files with a regular expression.',
+      parameters: {
+        type: 'object',
+        properties: {
+          pattern: { type: 'string' },
+          path: { type: 'string', description: 'Relative directory, default .' },
+          glob: { type: 'string', description: 'Optional file glob such as *.ts' },
+        },
+        required: ['pattern'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_file',
+      description: 'Create or overwrite a text file, returning a diff.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          content: { type: 'string' },
+        },
+        required: ['path', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'apply_patch',
+      description: 'Replace one unique occurrence of old_text with new_text.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          old_text: { type: 'string' },
+          new_text: { type: 'string' },
+        },
+        required: ['path', 'old_text', 'new_text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_file',
+      description: 'Delete a single file inside the workspace.',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_command',
+      description: 'Run a one-shot shell command and capture stdout/stderr.',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string' },
+          cwd: { type: 'string', description: 'Relative working directory' },
+          timeout: { type: 'integer', minimum: 1, maximum: 600 },
+        },
+        required: ['command'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_status',
+      description: 'Show git status --short for the workspace.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_diff',
+      description: 'Show git diff, optionally limited to one path.',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_runs',
+      description: 'Search previous agent run summaries in this project.',
+      parameters: {
+        type: 'object',
+        properties: { query: { type: 'string' } },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_acceptance',
+      description: 'Mark one acceptance item done or undone (index starts at 1).',
+      parameters: {
+        type: 'object',
+        properties: {
+          index: { type: 'integer', minimum: 1 },
+          done: { type: 'boolean' },
+        },
+        required: ['index', 'done'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'record_decision',
+      description: 'Record a durable project decision for future runs.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          content: { type: 'string' },
+        },
+        required: ['title', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'finish',
+      description: 'Finish the run with a handoff summary and next steps.',
+      parameters: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string' },
+          verification: { type: 'string' },
+          next_steps: { type: 'string' },
+          open_questions: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['summary'],
+      },
+    },
+  },
+]
+
+export const TOOL_META: Record<string, [string, string]> = {
+  list_files: ['read', '列出文件'],
+  read_file: ['read', '读取文件'],
+  search_code: ['search', '搜索代码'],
+  write_file: ['write', '写入文件'],
+  apply_patch: ['write', '修改文件'],
+  delete_file: ['delete', '删除文件'],
+  run_command: ['command', '执行命令'],
+  git_status: ['command', 'Git 状态'],
+  git_diff: ['command', 'Git 差异'],
+  search_runs: ['search', '搜索历史运行'],
+  update_acceptance: ['test', '更新验收项'],
+  record_decision: ['read', '记录决策'],
+  finish: ['test', '完成任务'],
+}
+
+export interface ToolDescriptor {
+  name: string
+  category: string
+  title: string
+  description: string
+  parameters: Dict
+}
+
+export const ALL_TOOL_NAMES: string[] = TOOL_DEFS.map((item) =>
+  String((item.function as Dict).name)
+)
+
+function describeTool(item: Dict): ToolDescriptor {
+  const fn = item.function as Dict
+  const name = String(fn.name)
+  const [category, title] = TOOL_META[name] ?? ['read', name]
+  return {
+    name,
+    category,
+    title,
+    description: String(fn.description ?? ''),
+    parameters: (fn.parameters ?? {}) as Dict,
+  }
+}
+
+/** 工具目录；传入 names 时按顺序返回对应工具。 */
+export function toolCatalog(names?: string[]): ToolDescriptor[] {
+  if (!names) return TOOL_DEFS.map(describeTool)
+  const chosen = new Set(names)
+  return TOOL_DEFS.filter((item) => chosen.has(String((item.function as Dict).name))).map(
+    describeTool
+  )
+}
+
+/** 按名称取工具定义；未知名称会被忽略。 */
+export function resolveToolDefs(names: string[]): Dict[] {
+  const chosen = new Set(names)
+  return TOOL_DEFS.filter((item) => chosen.has(String((item.function as Dict).name)))
+}
+
+/** 清洗工具名：去重并剔除不存在的工具。 */
+export function normalizeToolNames(names: unknown): string[] {
+  if (!Array.isArray(names)) return []
+  const valid = new Set(ALL_TOOL_NAMES)
+  const result: string[] = []
+  for (const item of names) {
+    const name = String(item).trim()
+    if (!valid.has(name) || result.includes(name)) continue
+    result.push(name)
+  }
+  return result
+}
+
+export class ToolError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ToolError'
+  }
+}
+
+export interface ToolContext {
+  run_id: string
+  project_id: string
+  root: string
+  task: Dict
+  runner: ProcessRunner
+  acceptance: Dict[]
+  changed_files: Set<string>
+  decisions: Dict[]
+  finished: boolean
+  finish_summary: string
+  verification: string
+  next_steps: string
+  open_questions: string[]
+}
+
+export function createToolContext(init: {
+  run_id: string
+  project_id: string
+  root: string
+  task?: Dict
+  runner: ProcessRunner
+  acceptance?: Dict[]
+  changed_files?: Set<string>
+  decisions?: Dict[]
+}): ToolContext {
+  return {
+    run_id: init.run_id,
+    project_id: init.project_id,
+    root: init.root,
+    task: init.task ?? {},
+    runner: init.runner,
+    acceptance: init.acceptance ?? [],
+    changed_files: init.changed_files ?? new Set<string>(),
+    decisions: init.decisions ?? [],
+    finished: false,
+    finish_summary: '',
+    verification: '',
+    next_steps: '',
+    open_questions: [],
+  }
+}
+
+function clean(relative: string): string {
+  return (relative || '.').replace(/\\/g, '/').trim()
+}
+
+function resolvePath(root: string, relative: string): string {
+  const base = path.resolve(root)
+  const raw = clean(relative)
+  if (raw === '' || raw === '.') return base
+  if (raw.startsWith('/') || /^[A-Za-z]:/.test(raw)) {
+    throw new ToolError('请使用工作区内的相对路径')
+  }
+  const target = path.resolve(base, raw)
+  if (target !== base && !target.startsWith(base + path.sep)) {
+    throw new ToolError('路径越界')
+  }
+  return target
+}
+
+function relativePath(root: string, target: string): string {
+  const base = path.resolve(root)
+  const resolved = path.resolve(target)
+  if (resolved === base) return ''
+  if (!resolved.startsWith(base + path.sep)) return path.basename(target)
+  return resolved.slice(base.length + 1).replace(/\\/g, '/')
+}
+
+function isSensitive(target: string): boolean {
+  const name = path.basename(target).toLowerCase()
+  if (name === '.env.example') return false
+  if (path.resolve(target).split(path.sep).includes('.git')) return true
+  if (SENSITIVE_NAMES.has(name) || name.startsWith('.env.')) return true
+  return SENSITIVE_SUFFIXES.has(path.extname(name).toLowerCase())
+}
+
+function isBinary(target: string): boolean {
+  try {
+    return readFileSync(target).subarray(0, 8192).includes(0)
+  } catch {
+    return true
+  }
+}
+
+function readText(target: string): string {
+  const info = statSync(target, { throwIfNoEntry: false })
+  if (info?.isDirectory()) throw new ToolError('目标是一个目录')
+  if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止访问')
+  if (!info) throw new ToolError(`读取文件失败：文件不存在`)
+  if (info.size > settings.agentMaxFileBytes) {
+    throw new ToolError(`文件过大（${info.size} 字节），请分段读取`)
+  }
+  if (isBinary(target)) throw new ToolError('二进制文件不能按文本读取')
+  try {
+    return readFileSync(target, 'utf8')
+  } catch (error) {
+    throw new ToolError(`读取文件失败：${(error as Error).message}`)
+  }
+}
+
+export function splitLines(text: string): string[] {
+  if (!text) return []
+  return text.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/)
+}
+
+function textLines(text: string, limit = 200): string[] {
+  const lines = splitLines(text)
+  if (lines.length > limit) {
+    return [...lines.slice(0, limit), `...[已截断 ${lines.length - limit} 行]`]
+  }
+  return lines
+}
+
+// ---------------------------------------------------------------- diff
+
+interface DiffOp {
+  type: 'equal' | 'add' | 'remove'
+  line: string
+}
+
+function diffOps(oldLines: string[], newLines: string[]): DiffOp[] {
+  let prefix = 0
+  while (
+    prefix < oldLines.length &&
+    prefix < newLines.length &&
+    oldLines[prefix] === newLines[prefix]
+  ) {
+    prefix += 1
+  }
+  let suffix = 0
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+
+  const head = oldLines.slice(0, prefix)
+  const middleOld = oldLines.slice(prefix, oldLines.length - suffix)
+  const middleNew = newLines.slice(prefix, newLines.length - suffix)
+  const tail = oldLines.slice(oldLines.length - suffix)
+
+  const ops: DiffOp[] = [
+    ...head.map((line) => ({ type: 'equal' as const, line })),
+  ]
+
+  const rows = middleOld.length
+  const cols = middleNew.length
+  if (rows * cols > 4_000_000) {
+    // 改动过大时退化为整体替换，避免内存爆炸
+    ops.push(...middleOld.map((line) => ({ type: 'remove' as const, line })))
+    ops.push(...middleNew.map((line) => ({ type: 'add' as const, line })))
+  } else if (rows > 0 || cols > 0) {
+    const width = cols + 1
+    const table = new Uint32Array((rows + 1) * width)
+    for (let row = rows - 1; row >= 0; row -= 1) {
+      for (let col = cols - 1; col >= 0; col -= 1) {
+        table[row * width + col] =
+          middleOld[row] === middleNew[col]
+            ? (table[(row + 1) * width + col + 1] as number) + 1
+            : Math.max(
+                table[(row + 1) * width + col] as number,
+                table[row * width + col + 1] as number
+              )
+      }
+    }
+    let row = 0
+    let col = 0
+    while (row < rows && col < cols) {
+      if (middleOld[row] === middleNew[col]) {
+        ops.push({ type: 'equal', line: middleOld[row] as string })
+        row += 1
+        col += 1
+      } else if (
+        (table[(row + 1) * width + col] as number) >= (table[row * width + col + 1] as number)
+      ) {
+        ops.push({ type: 'remove', line: middleOld[row] as string })
+        row += 1
+      } else {
+        ops.push({ type: 'add', line: middleNew[col] as string })
+        col += 1
+      }
+    }
+    while (row < rows) {
+      ops.push({ type: 'remove', line: middleOld[row] as string })
+      row += 1
+    }
+    while (col < cols) {
+      ops.push({ type: 'add', line: middleNew[col] as string })
+      col += 1
+    }
+  }
+
+  ops.push(...tail.map((line) => ({ type: 'equal' as const, line })))
+  return ops
+}
+
+function formatRange(start: number, stop: number): string {
+  let beginning = start + 1
+  const length = stop - start
+  if (length === 1) return String(beginning)
+  if (length === 0) beginning -= 1
+  return `${beginning},${length}`
+}
+
+function buildUnifiedDiff(oldText: string, newText: string, file: string, context = 3): string[] {
+  const oldLines = splitLines(oldText)
+  const newLines = splitLines(newText)
+  const ops = diffOps(oldLines, newLines)
+
+  const lines: string[] = [`--- a/${file}`, `+++ b/${file}`]
+
+  // 标注每个操作对应的旧/新行号，便于按上下文分组
+  const oldAt: number[] = []
+  const newAt: number[] = []
+  let oldCursor = 0
+  let newCursor = 0
+  for (const op of ops) {
+    oldAt.push(oldCursor)
+    newAt.push(newCursor)
+    if (op.type !== 'add') oldCursor += 1
+    if (op.type !== 'remove') newCursor += 1
+  }
+
+  const changes: number[] = []
+  ops.forEach((op, index) => {
+    if (op.type !== 'equal') changes.push(index)
+  })
+  if (changes.length === 0) return lines
+
+  let cursor = 0
+  while (cursor < changes.length) {
+    const first = changes[cursor] as number
+    let last = first
+    while (
+      cursor + 1 < changes.length &&
+      (changes[cursor + 1] as number) - last <= 2 * context + 1
+    ) {
+      cursor += 1
+      last = changes[cursor] as number
+    }
+    cursor += 1
+
+    const startOp = Math.max(0, first - context)
+    const endOp = Math.min(ops.length - 1, last + context)
+    const oldStart = oldAt[startOp] as number
+    const newStart = newAt[startOp] as number
+    let oldCount = 0
+    let newCount = 0
+    for (let index = startOp; index <= endOp; index += 1) {
+      const op = ops[index] as DiffOp
+      if (op.type !== 'add') oldCount += 1
+      if (op.type !== 'remove') newCount += 1
+    }
+
+    lines.push(`@@ -${formatRange(oldStart, oldStart + oldCount)} +${formatRange(newStart, newStart + newCount)} @@`)
+    for (let index = startOp; index <= endOp; index += 1) {
+      const op = ops[index] as DiffOp
+      if (op.type === 'equal') lines.push(` ${op.line}`)
+      else if (op.type === 'add') lines.push(`+${op.line}`)
+      else lines.push(`-${op.line}`)
+    }
+  }
+
+  return lines
+}
+
+function buildDiff(
+  oldText: string,
+  newText: string,
+  file: string
+): { diff: Dict[]; additions: number; deletions: number } {
+  const raw = buildUnifiedDiff(oldText, newText, file)
+  const result: Dict[] = []
+  let additions = 0
+  let deletions = 0
+
+  for (const line of raw) {
+    if (line.startsWith('---') || line.startsWith('+++')) continue
+    if (line.startsWith('@@')) {
+      result.push({ type: 'context', text: line })
+    } else if (line.startsWith('+')) {
+      result.push({ type: 'add', text: line.slice(1) })
+      additions += 1
+    } else if (line.startsWith('-')) {
+      result.push({ type: 'remove', text: line.slice(1) })
+      deletions += 1
+    } else {
+      result.push({ type: 'context', text: line.startsWith(' ') ? line.slice(1) : line })
+    }
+  }
+
+  return { diff: result.slice(0, 400), additions, deletions }
+}
+
+// ---------------------------------------------------------------- 文件遍历
+
+function walkFiles(start: string): string[] {
+  const files: string[] = []
+
+  const walk = (dir: string): void => {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true }).sort((left, right) =>
+        left.name < right.name ? -1 : left.name > right.name ? 1 : 0
+      )
+    } catch {
+      return
+    }
+
+    for (const entry of entries) {
+      if (files.length >= 5000) return
+      const target = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (IGNORED_DIRS.has(entry.name)) continue
+        walk(target)
+      } else if (!isSensitive(target)) {
+        files.push(target)
+      }
+      if (files.length >= 5000) return
+    }
+  }
+
+  walk(start)
+  return files
+}
+
+function globToRegExp(glob: string): RegExp {
+  let pattern = ''
+  for (const char of glob) {
+    if (char === '*') pattern += '.*'
+    else if (char === '?') pattern += '.'
+    else if (char === '[') pattern += '['
+    else if (char === ']') pattern += ']'
+    else pattern += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  }
+  return new RegExp(`^${pattern}$`, process.platform === 'win32' ? 'i' : '')
+}
+
+// ---------------------------------------------------------------- git
+
+function gitExecutable(): string {
+  const configured = settings.gitExecutable
+  if (configured && existsSync(configured)) return configured
+  return 'git'
+}
+
+function gitRun(ctx: ToolContext, args: string[], timeout = 20): Promise<CommandResult> {
+  const command = [gitExecutable(), '-C', ctx.root, ...args]
+  return new Promise((resolve, reject) => {
+    execFile(
+      command[0] as string,
+      command.slice(1),
+      { cwd: ctx.root, timeout: timeout * 1000, windowsHide: true, encoding: 'utf8' },
+      (error, stdout, stderr) => {
+        if (error) {
+          const failure = error as NodeJS.ErrnoException & { killed?: boolean }
+          if (failure.killed) {
+            reject(new ToolError('Git 命令执行超时'))
+            return
+          }
+          if (failure.code === 'ENOENT') {
+            reject(new ToolError(`Git 执行失败：${failure.message}`))
+            return
+          }
+          // git 返回非 0 退出码时仍然返回结果，由调用方判断
+          resolve({
+            command: command.join(' '),
+            cwd: ctx.root,
+            exit_code: typeof failure.code === 'number' ? failure.code : null,
+            stdout: stdout ?? '',
+            stderr: stderr ?? '',
+            duration_ms: 0,
+            timed_out: false,
+          })
+          return
+        }
+        resolve({
+          command: command.join(' '),
+          cwd: ctx.root,
+          exit_code: 0,
+          stdout: stdout ?? '',
+          stderr: stderr ?? '',
+          duration_ms: 0,
+          timed_out: false,
+        })
+      }
+    )
+  })
+}
+
+// ---------------------------------------------------------------- 工具实现
+
+function progressOf(acceptance: Dict[]): number {
+  if (acceptance.length === 0) return 0
+  const done = acceptance.filter((item) => item.done).length
+  const raw = (done / acceptance.length) * 100
+  const floor = Math.floor(raw)
+  const fraction = raw - floor
+  // 与 Python round() 一致：恰好 0.5 时取偶数
+  if (fraction > 0.5) return floor + 1
+  if (fraction < 0.5) return floor
+  return floor % 2 === 0 ? floor : floor + 1
+}
+
+function errorOutcome(name: string, message: string): ToolOutcome {
+  const [tool, title] = TOOL_META[name] ?? ['read', name]
+  return toolOutcome({
+    result: { error: message },
+    tool,
+    title,
+    summary: message,
+    detail: { output: [message] },
+    state: 'error',
+  })
+}
+
+export async function executeTool(
+  name: string,
+  args: Dict,
+  ctx: ToolContext
+): Promise<ToolOutcome> {
+  const [tool, title] = TOOL_META[name] ?? ['read', name]
+
+  try {
+    if (name === 'list_files') {
+      const target = resolvePath(ctx.root, String(args.path ?? '.') || '.')
+      if (!statSync(target, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new ToolError('目录不存在')
+      }
+      const depth = Math.max(1, Math.min(Number(args.depth ?? 0) || 2, 4))
+      const lines: string[] = []
+
+      const walk = (current: string, level: number): void => {
+        if (level > depth || lines.length >= 200) return
+        let entries
+        try {
+          entries = readdirSync(current, { withFileTypes: true })
+        } catch {
+          return
+        }
+        entries.sort((left, right) => {
+          const leftFile = left.isDirectory() ? 0 : 1
+          const rightFile = right.isDirectory() ? 0 : 1
+          if (leftFile !== rightFile) return leftFile - rightFile
+          return left.name.toLowerCase() < right.name.toLowerCase()
+            ? -1
+            : left.name.toLowerCase() > right.name.toLowerCase()
+              ? 1
+              : 0
+        })
+
+        for (const entry of entries) {
+          const child = path.join(current, entry.name)
+          if (entry.isDirectory()) {
+            if (IGNORED_DIRS.has(entry.name)) continue
+            lines.push(`${relativePath(ctx.root, child)}/`)
+            walk(child, level + 1)
+          } else {
+            if (isSensitive(child)) continue
+            lines.push(relativePath(ctx.root, child))
+          }
+          if (lines.length >= 200) return
+        }
+      }
+
+      walk(target, 0)
+      const relative = relativePath(ctx.root, target) || '.'
+      return toolOutcome({
+        result: { path: relative, entries: lines },
+        tool,
+        title,
+        summary: `${relative} · ${lines.length} 项`,
+        detail: { path: relative, output: lines },
+      })
+    }
+
+    if (name === 'read_file') {
+      const target = resolvePath(ctx.root, String(args.path ?? ''))
+      const content = readText(target)
+      const lines = splitLines(content)
+      const start = Math.max(1, Number(args.start_line ?? 0) || 1)
+      const end = Math.max(start, Math.min(Number(args.end_line ?? 0) || lines.length, lines.length))
+      const selected = lines.slice(start - 1, end).join('\n')
+      const relative = relativePath(ctx.root, target)
+      return toolOutcome({
+        result: {
+          path: relative,
+          content: selected,
+          line_count: lines.length,
+          start_line: start,
+          end_line: end,
+        },
+        tool,
+        title,
+        summary: `${relative} · ${start}-${end} 行`,
+        detail: { path: relative },
+      })
+    }
+
+    if (name === 'search_code') {
+      const pattern = String(args.pattern ?? '').trim()
+      if (!pattern) throw new ToolError('pattern 不能为空')
+      let regex: RegExp
+      try {
+        regex = new RegExp(pattern)
+      } catch (error) {
+        throw new ToolError(`正则表达式无效：${(error as Error).message}`)
+      }
+      const start = resolvePath(ctx.root, String(args.path ?? '.') || '.')
+      if (!statSync(start, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new ToolError('搜索目录不存在')
+      }
+      const glob = String(args.glob ?? '').trim()
+      const matcher = glob ? globToRegExp(glob) : null
+      const matches: Dict[] = []
+
+      for (const file of walkFiles(start)) {
+        if (matcher) {
+          const name = path.basename(file)
+          const relative = relativePath(ctx.root, file)
+          if (!matcher.test(name) && !matcher.test(relative)) continue
+        }
+        const info = statSync(file, { throwIfNoEntry: false })
+        if (!info || info.size > settings.agentMaxFileBytes || isBinary(file)) continue
+        let text: string
+        try {
+          text = readFileSync(file, 'utf8')
+        } catch {
+          continue
+        }
+        let number = 0
+        for (const line of splitLines(text)) {
+          number += 1
+          if (regex.test(line)) {
+            matches.push({
+              path: relativePath(ctx.root, file),
+              line: number,
+              text: line.trim().slice(0, 300),
+            })
+            if (matches.length >= 50) break
+          }
+        }
+        if (matches.length >= 50) break
+      }
+
+      return toolOutcome({
+        result: { pattern, matches },
+        tool,
+        title,
+        summary: `${pattern} · ${matches.length} 处`,
+        detail: { pattern, matches },
+      })
+    }
+
+    if (name === 'write_file') {
+      const target = resolvePath(ctx.root, String(args.path ?? ''))
+      if (target === path.resolve(ctx.root)) throw new ToolError('不能写入工作区根目录')
+      if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止写入')
+      const content = String(args.content ?? '')
+      if (Buffer.byteLength(content, 'utf8') > settings.agentMaxFileBytes) {
+        throw new ToolError('写入内容过大')
+      }
+      const old = existsSync(target) ? readText(target) : ''
+      mkdirSync(path.dirname(target), { recursive: true })
+      writeFileSync(target, content, 'utf8')
+      const relative = relativePath(ctx.root, target)
+      ctx.changed_files.add(relative)
+      const { diff, additions, deletions } = buildDiff(old, content, relative)
+      return toolOutcome({
+        result: { path: relative, additions, deletions },
+        tool,
+        title,
+        summary: `${relative} +${additions} −${deletions}`,
+        detail: { path: relative, diff, additions, deletions },
+      })
+    }
+
+    if (name === 'apply_patch') {
+      const target = resolvePath(ctx.root, String(args.path ?? ''))
+      if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止写入')
+      const oldText = String(args.old_text ?? '')
+      const newText = String(args.new_text ?? '')
+      if (!oldText) throw new ToolError('old_text 不能为空')
+      const old = readText(target)
+      const occurrences = old.split(oldText).length - 1
+      if (occurrences !== 1) throw new ToolError(`old_text 出现 ${occurrences} 次，必须唯一匹配`)
+      const content = old.replace(oldText, newText)
+      writeFileSync(target, content, 'utf8')
+      const relative = relativePath(ctx.root, target)
+      ctx.changed_files.add(relative)
+      const { diff, additions, deletions } = buildDiff(old, content, relative)
+      return toolOutcome({
+        result: { path: relative, additions, deletions },
+        tool,
+        title,
+        summary: `${relative} +${additions} −${deletions}`,
+        detail: { path: relative, diff, additions, deletions },
+      })
+    }
+
+    if (name === 'delete_file') {
+      const target = resolvePath(ctx.root, String(args.path ?? ''))
+      if (target === path.resolve(ctx.root) || !statSync(target, { throwIfNoEntry: false })?.isFile()) {
+        throw new ToolError('只能删除单个文件')
+      }
+      if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止删除')
+      const old = readText(target)
+      const relative = relativePath(ctx.root, target)
+      unlinkSync(target)
+      ctx.changed_files.add(relative)
+      const { diff, additions, deletions } = buildDiff(old, '', relative)
+      return toolOutcome({
+        result: { path: relative, deletions },
+        tool,
+        title,
+        summary: `${relative} 已删除`,
+        detail: { path: relative, diff, additions, deletions },
+      })
+    }
+
+    if (name === 'run_command') {
+      const command = String(args.command ?? '').trim()
+      if (!command) throw new ToolError('command 不能为空')
+      const cwd = resolvePath(ctx.root, String(args.cwd ?? '.') || '.')
+      if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new ToolError('工作目录不存在')
+      }
+      const timeout = Math.max(
+        1,
+        Math.min(Number(args.timeout ?? 0) || settings.agentCommandTimeout, 600)
+      )
+      const result = await ctx.runner.run(command, cwd, timeout)
+      const output = textLines(`${result.stdout}\n${result.stderr}`.trim())
+      return toolOutcome({
+        result: {
+          command,
+          cwd: relativePath(ctx.root, cwd) || '.',
+          exit_code: result.exit_code,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          timed_out: result.timed_out,
+        },
+        tool,
+        title,
+        summary: command.slice(0, 80),
+        detail: {
+          command,
+          cwd: relativePath(ctx.root, cwd) || '.',
+          output,
+          exitCode: result.exit_code,
+        },
+        state: result.exit_code === 0 ? 'done' : 'error',
+      })
+    }
+
+    if (name === 'git_status') {
+      const result = await gitRun(ctx, ['status', '--short'])
+      const output = textLines(result.stdout || result.stderr || '工作区干净')
+      return toolOutcome({
+        result: { output: result.stdout, exit_code: result.exit_code },
+        tool,
+        title,
+        summary: 'git status --short',
+        detail: { command: 'git status --short', output, exitCode: result.exit_code },
+        state: result.exit_code === 0 ? 'done' : 'error',
+      })
+    }
+
+    if (name === 'git_diff') {
+      const target = String(args.path ?? '').trim()
+      const gitArgs = ['diff']
+      if (target) {
+        const resolved = resolvePath(ctx.root, target)
+        gitArgs.push('--', relativePath(ctx.root, resolved))
+      }
+      const result = await gitRun(ctx, gitArgs)
+      const output = textLines(result.stdout || result.stderr || '没有未提交的修改', 300)
+      return toolOutcome({
+        result: { output: result.stdout, exit_code: result.exit_code },
+        tool,
+        title,
+        summary: target || '全部改动',
+        detail: { command: gitArgs.join(' '), output, exitCode: result.exit_code },
+        state: result.exit_code === 0 ? 'done' : 'error',
+      })
+    }
+
+    if (name === 'search_runs') {
+      const { searchSummaries } = await import('./store.js')
+      const query = String(args.query ?? '').trim()
+      if (!query) throw new ToolError('query 不能为空')
+      const results = searchSummaries(ctx.project_id, query)
+      const matches = results.map((item) => ({
+        path: item.task_title,
+        line: 0,
+        text: String(item.summary ?? '').slice(0, 300),
+      }))
+      return toolOutcome({
+        result: { results },
+        tool,
+        title,
+        summary: `${query} · ${results.length} 条`,
+        detail: { pattern: query, matches },
+      })
+    }
+
+    if (name === 'update_acceptance') {
+      const index = Number(args.index ?? 0) || 0
+      if (index < 1 || index > ctx.acceptance.length) throw new ToolError('验收项序号超出范围')
+      const done = Boolean(args.done)
+      const item = ctx.acceptance[index - 1] as Dict
+      item.done = done
+      const progress = progressOf(ctx.acceptance)
+      return toolOutcome({
+        result: { progress, acceptance: ctx.acceptance },
+        tool,
+        title,
+        summary: `${index}. ${String(item.text ?? '').trim().slice(0, 60)} → ${done ? '完成' : '未完成'}`,
+        detail: { output: [`当前进度 ${progress}%`] },
+        progress,
+        acceptance: ctx.acceptance,
+      })
+    }
+
+    if (name === 'record_decision') {
+      const decisionTitle = String(args.title ?? '').trim()
+      const content = String(args.content ?? '').trim()
+      if (!decisionTitle || !content) throw new ToolError('title 和 content 不能为空')
+      ctx.decisions.push({ title: decisionTitle, content })
+      return toolOutcome({
+        result: { ok: true },
+        tool,
+        title,
+        summary: decisionTitle,
+        detail: { output: [content] },
+      })
+    }
+
+    if (name === 'finish') {
+      const summary = String(args.summary ?? '').trim()
+      if (!summary) throw new ToolError('summary 不能为空')
+      ctx.finished = true
+      ctx.finish_summary = summary
+      ctx.verification = String(args.verification ?? '').trim()
+      ctx.next_steps = String(args.next_steps ?? '').trim()
+      const questions = Array.isArray(args.open_questions) ? (args.open_questions as unknown[]) : []
+      ctx.open_questions = questions.map((item) => String(item)).filter((item) => item.trim() !== '')
+      return toolOutcome({
+        result: { ok: true },
+        tool,
+        title,
+        summary: summary.slice(0, 80),
+        detail: { output: [summary] },
+        finished: true,
+        finish_summary: summary,
+        verification: ctx.verification,
+        next_steps: ctx.next_steps,
+        open_questions: ctx.open_questions,
+      })
+    }
+
+    throw new ToolError(`未知工具：${name}`)
+  } catch (error) {
+    if (error instanceof ToolError) return errorOutcome(name, error.message)
+    return errorOutcome(name, `工具执行失败：${(error as Error).message}`)
+  }
+}

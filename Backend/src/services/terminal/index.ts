@@ -1,0 +1,258 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os, { tmpdir } from 'node:os'
+import path from 'node:path'
+
+import { HttpError } from '../../lib/errors.js'
+import { sshExecutable } from '../../lib/ssh.js'
+import { getProject, projectPath } from '../projects.js'
+import { normalize, resolvePassword, type NormalizedHost } from '../sshHosts.js'
+import { closeSession as closeSshFiles, warmUp as warmUpSshFiles } from '../sshFiles.js'
+import * as agent from './agent.js'
+import {
+  EXITED_RETENTION,
+  IDLE_TIMEOUT,
+  MAX_SESSIONS_PER_PROJECT,
+  MAX_TAIL_LINES,
+  REAP_INTERVAL,
+  TerminalSession,
+  resolveCwd,
+  type SshTarget,
+} from './session.js'
+
+const sessions = new Map<string, TerminalSession>()
+const scriptDirs = new Set<string>()
+
+function quoteShell(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+function sshCommand(target: NormalizedHost): string[] {
+  const argv = [sshExecutable(), '-tt', '-p', String(target.port)]
+
+  if (target.auth_type === 'key' && target.key_path) {
+    argv.push('-i', target.key_path, '-o', 'IdentitiesOnly=yes')
+  } else if (target.auth_type === 'password') {
+    argv.push('-o', 'PreferredAuthentications=password,keyboard-interactive')
+  }
+
+  argv.push(target.username ? `${target.username}@${target.host}` : target.host)
+
+  if (target.remote_dir) {
+    argv.push(`cd ${quoteShell(target.remote_dir)} && exec $SHELL -l`)
+  }
+  return argv
+}
+
+/** PowerShell 需要 UTF-8 BOM 才能正确识别脚本编码。 */
+async function writeScript(script: string): Promise<string> {
+  const workdir = await mkdtemp(path.join(tmpdir(), 'monthdev-script-'))
+  const file = path.join(workdir, 'run.ps1')
+  await writeFile(file, `\uFEFF${script}`, 'utf8')
+  scriptDirs.add(workdir)
+  return file
+}
+
+function checkCapacity(projectId: string): void {
+  const running = [...sessions.values()].filter(
+    (session) => session.projectId === projectId && session.state === 'running'
+  )
+  if (running.length >= MAX_SESSIONS_PER_PROJECT) {
+    throw new HttpError(400, `同一项目最多同时打开 ${MAX_SESSIONS_PER_PROJECT} 个终端`)
+  }
+}
+
+export interface CreateSessionInput {
+  projectId: string
+  rows: number
+  cols: number
+  cwd?: string
+  kind?: 'local' | 'ssh'
+  ssh?: {
+    name?: string
+    host: string
+    port?: number
+    username?: string
+    auth_type?: string
+    key_path?: string
+    password?: string
+    host_id?: string
+    remote_dir?: string
+  } | null
+  script?: string
+  title?: string
+}
+
+export async function createSession(input: CreateSessionInput): Promise<TerminalSession> {
+  // projectId 为空表示独立终端：不隶属项目，工作目录固定为用户主目录
+  const standalone = !input.projectId
+  const project = standalone ? null : getProject(input.projectId)
+  checkCapacity(input.projectId)
+
+  const scriptText = input.script ?? ''
+  const kind = input.kind ?? 'local'
+
+  if (scriptText.trim() && kind === 'ssh') {
+    throw new HttpError(400, 'SSH 会话不支持脚本执行')
+  }
+
+  let session: TerminalSession
+  let extraDir = ''
+
+  if (kind === 'ssh') {
+    if (!input.ssh) throw new HttpError(400, '请填写 SSH 连接信息')
+
+    const target = normalize(
+      input.ssh.name ?? '',
+      input.ssh.host,
+      Number(input.ssh.port ?? 22),
+      input.ssh.username ?? '',
+      input.ssh.auth_type ?? 'agent',
+      input.ssh.key_path ?? '',
+      input.ssh.remote_dir ?? ''
+    )
+
+    const hostId = (input.ssh.host_id ?? '').trim()
+    const password = resolvePassword(hostId, input.ssh.password ?? '')
+
+    const sshTarget: SshTarget = hostId ? { ...target, host_id: hostId } : { ...target }
+
+    session = new TerminalSession({
+      projectId: input.projectId,
+      cwd: standalone ? os.homedir() : projectPath(input.projectId),
+      title: target.name,
+      kind: 'ssh',
+      remoteDir: target.remote_dir,
+      sshArgs: sshCommand(target),
+      sshTarget,
+      sshPassword: password,
+    })
+  } else {
+    const targetPath = standalone ? os.homedir() : resolveCwd(input.projectId, input.cwd ?? '')
+    const scriptPath = scriptText.trim() ? await writeScript(scriptText) : ''
+    if (scriptPath) extraDir = path.dirname(scriptPath)
+
+    let title = (input.title ?? '').trim()
+    if (!title) {
+      if (scriptPath) title = '脚本'
+      else if (!project) title = '终端'
+      else if (targetPath === projectPath(input.projectId)) title = project.name
+      else title = path.basename(targetPath)
+    }
+
+    session = new TerminalSession({
+      projectId: input.projectId,
+      cwd: targetPath,
+      title,
+      scriptPath,
+      scriptText,
+    })
+  }
+
+  try {
+    session.start(input.rows, input.cols)
+  } catch (error) {
+    session.terminate()
+    if (extraDir) await rm(extraDir, { recursive: true, force: true }).catch(() => undefined)
+    throw error
+  }
+
+  sessions.set(session.id, session)
+  if (session.kind === 'ssh') warmUpSshFiles(session)
+  return session
+}
+
+export function listSessions(projectId: string): Array<Record<string, unknown>> {
+  if (projectId) getProject(projectId)
+  return [...sessions.values()]
+    .filter((session) => session.projectId === projectId)
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .map((session) => session.toDict())
+}
+
+export function findSession(projectId: string, sessionId: string): TerminalSession | null {
+  const session = sessions.get(sessionId)
+  if (!session || session.projectId !== projectId) return null
+  return session
+}
+
+export function requireSession(projectId: string, sessionId: string): TerminalSession {
+  const session = findSession(projectId, sessionId)
+  if (!session) throw new HttpError(404, '终端会话不存在')
+  return session
+}
+
+export function closeSession(projectId: string, sessionId: string): void {
+  const session = findSession(projectId, sessionId)
+  if (!session) throw new HttpError(404, '终端会话不存在')
+  sessions.delete(sessionId)
+  session.terminate()
+  closeSshFiles(sessionId)
+  agent.forget(sessionId)
+}
+
+export function stopSession(projectId: string, sessionId: string): void {
+  requireSession(projectId, sessionId).terminate()
+}
+
+export function tailSession(
+  projectId: string,
+  sessionId: string,
+  lines: number
+): Record<string, unknown> {
+  const session = requireSession(projectId, sessionId)
+  return session.recentText(Math.max(1, Math.min(lines, MAX_TAIL_LINES)))
+}
+
+export function reap(): void {
+  const now = Date.now()
+  const expired: TerminalSession[] = []
+
+  for (const [sessionId, session] of [...sessions.entries()]) {
+    let idle = false
+    if (session.state === 'running') {
+      if (session.hasScript) continue
+      idle = !session.attached && session.detachedAt > 0 && now - session.detachedAt > IDLE_TIMEOUT
+    } else {
+      idle = now - session.detachedAt > EXITED_RETENTION
+    }
+    if (idle) {
+      sessions.delete(sessionId)
+      expired.push(session)
+    }
+  }
+
+  for (const session of expired) {
+    session.terminate()
+    closeSshFiles(session.id)
+    agent.forget(session.id)
+  }
+}
+
+let reaperTimer: NodeJS.Timeout | null = null
+
+export function startReaper(): void {
+  if (reaperTimer) return
+  reaperTimer = setInterval(reap, REAP_INTERVAL)
+  reaperTimer.unref()
+}
+
+export function stopReaper(): void {
+  if (!reaperTimer) return
+  clearInterval(reaperTimer)
+  reaperTimer = null
+}
+
+export async function shutdownAll(): Promise<void> {
+  stopReaper()
+  const all = [...sessions.values()]
+  sessions.clear()
+  for (const session of all) {
+    session.terminate()
+    closeSshFiles(session.id)
+    agent.forget(session.id)
+  }
+  for (const dir of scriptDirs) {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+  }
+  scriptDirs.clear()
+}

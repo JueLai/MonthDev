@@ -1,0 +1,25 @@
+/** 执行层接口：进程、工作区。Agent 运行时只依赖这些接口。 */
+
+export interface CommandResult {
+  command: string
+  cwd: string
+  exit_code: number | null
+  stdout: string
+  stderr: string
+  duration_ms: number
+  timed_out: boolean
+}
+
+export interface ProcessRunner {
+  /** 返回 os/shell 等环境信息，用于注入提示词。 */
+  describe(): Record<string, string>
+  /** 执行一次性命令并返回捕获结果。 */
+  run(command: string, cwd: string, timeout?: number | null): Promise<CommandResult>
+}
+
+export interface WorkspaceManager {
+  /** 为一次运行准备工作区，返回实际执行目录。 */
+  prepare(projectId: string, runId: string, root: string): string
+  /** 运行结束后清理工作区。 */
+  cleanup(projectId: string, runId: string, workspace: string): void
+}

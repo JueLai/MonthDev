@@ -1,0 +1,336 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Terminal, type ILink } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import { RotateCcw } from 'lucide-vue-next'
+import '@xterm/xterm/css/xterm.css'
+import { terminalStreamUrl } from '../../api/terminal'
+import { isDark } from '../../utils/theme'
+
+const props = withDefaults(
+  defineProps<{
+    sessionId: string
+    /** 传空串表示独立终端（不隶属项目） */
+    projectId?: string
+    active: boolean
+    locked?: boolean
+    autoFocus?: boolean
+    fontSize?: number
+  }>(),
+  {
+    locked: false,
+    autoFocus: true,
+    fontSize: 13,
+  },
+)
+
+const emit = defineEmits<{
+  (event: 'exit', code: number | null): void
+  (event: 'restart'): void
+}>()
+
+const host = ref<HTMLDivElement | null>(null)
+const status = ref<'connecting' | 'open' | 'exited' | 'closed'>('connecting')
+
+const lightTheme = {
+  background: '#f8f9fb',
+  foreground: '#0f1115',
+  cursor: '#0f1115',
+  selectionBackground: 'rgba(37, 99, 235, 0.18)',
+  black: '#16181d',
+  red: '#b42318',
+  green: '#12805c',
+  yellow: '#b54708',
+  blue: '#2563eb',
+  magenta: '#a550a7',
+  cyan: '#0b6e94',
+  white: '#4a5160',
+  brightBlack: '#6b7280',
+  brightRed: '#d44c47',
+  brightGreen: '#448361',
+  brightYellow: '#b98a2e',
+  brightBlue: '#337ea9',
+  brightMagenta: '#9065b0',
+  brightCyan: '#3c8d8a',
+  brightWhite: '#0f1115',
+}
+
+const darkTheme = {
+  background: '#14161a',
+  foreground: '#e8eaee',
+  cursor: '#e8eaee',
+  selectionBackground: 'rgba(91, 141, 239, 0.3)',
+  black: '#3b424d',
+  red: '#f0736a',
+  green: '#4cc38a',
+  yellow: '#e0a45a',
+  blue: '#5b8def',
+  magenta: '#b48ef5',
+  cyan: '#6cb6d9',
+  white: '#c9d1dc',
+  brightBlack: '#7f8794',
+  brightRed: '#ff8f86',
+  brightGreen: '#6ad6a4',
+  brightYellow: '#f0b877',
+  brightBlue: '#7aa5f5',
+  brightMagenta: '#c9a6ff',
+  brightCyan: '#8ecbe8',
+  brightWhite: '#ffffff',
+}
+
+const theme = computed(() => (isDark.value ? darkTheme : lightTheme))
+
+let term: Terminal | null = null
+let fitAddon: FitAddon | null = null
+let socket: WebSocket | null = null
+let observer: ResizeObserver | null = null
+let frame = 0
+
+function send(payload: unknown) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload))
+}
+
+function fit() {
+  const element = host.value
+  if (!element || !term || !fitAddon) return
+  if (!element.clientWidth || !element.clientHeight) return
+  fitAddon.fit()
+  send({ type: 'resize', cols: term.cols, rows: term.rows })
+}
+
+function scheduleFit() {
+  if (frame) cancelAnimationFrame(frame)
+  frame = requestAnimationFrame(() => {
+    frame = 0
+    fit()
+  })
+}
+
+const URL_RE = /https?:\/\/[^\s"'`<>]+/g
+
+/** 去掉 URL 末尾常见的标点，保留结尾的斜杠。 */
+function trimUrl(url: string): string {
+  return url.replace(/[),.;!?\]}>'"]+$/, '')
+}
+
+/** 终端里的 URL：Ctrl/Cmd + 点击在新标签页打开。 */
+function registerLinks(instance: Terminal) {
+  instance.registerLinkProvider({
+    provideLinks(bufferLineNumber, callback) {
+      const line = instance.buffer.active.getLine(bufferLineNumber - 1)
+      if (!line) {
+        callback(undefined)
+        return
+      }
+
+      const text = line.translateToString(true)
+      const links: ILink[] = []
+      for (const match of text.matchAll(URL_RE)) {
+        if (match.index === undefined) continue
+        const url = trimUrl(match[0])
+        if (!url) continue
+        const start = match.index + 1
+        links.push({
+          text: url,
+          range: {
+            start: { x: start, y: bufferLineNumber },
+            end: { x: start + url.length - 1, y: bufferLineNumber },
+          },
+          decorations: { underline: true, pointerCursor: true },
+          activate(event, value) {
+            if (!event.ctrlKey && !event.metaKey) return
+            event.preventDefault()
+            window.open(value, '_blank', 'noopener,noreferrer')
+          },
+        })
+      }
+      callback(links.length ? links : undefined)
+    },
+  })
+}
+
+function connect(instance: Terminal) {
+  socket = new WebSocket(terminalStreamUrl(props.projectId ?? '', props.sessionId))
+  socket.binaryType = 'arraybuffer'
+
+  socket.onopen = () => {
+    status.value = 'open'
+    instance.options.disableStdin = props.locked
+    scheduleFit()
+    if (props.autoFocus) instance.focus()
+  }
+
+  socket.onmessage = (event) => {
+    if (typeof event.data === 'string') {
+      try {
+        const message = JSON.parse(event.data)
+        if (message?.type === 'exit') {
+          status.value = 'exited'
+          instance.options.disableStdin = true
+          emit('exit', typeof message.code === 'number' ? message.code : null)
+        }
+      } catch {
+        // 非 JSON 文本帧直接忽略
+      }
+      return
+    }
+    instance.write(new Uint8Array(event.data as ArrayBuffer))
+  }
+
+  socket.onclose = () => {
+    socket = null
+    if (status.value === 'exited') return
+    status.value = 'closed'
+    instance.options.disableStdin = true
+  }
+}
+
+onMounted(() => {
+  const element = host.value
+  if (!element) return
+
+  const instance = new Terminal({
+    fontFamily: "'JetBrains Mono', 'Cascadia Mono', Consolas, 'PingFang SC', monospace",
+    fontSize: props.fontSize,
+    lineHeight: 1.35,
+    cursorBlink: true,
+    scrollback: 5000,
+    theme: theme.value,
+  })
+
+  const addon = new FitAddon()
+  instance.loadAddon(addon)
+  instance.open(element)
+  instance.onData((data) => send({ type: 'input', data }))
+  registerLinks(instance)
+
+  term = instance
+  fitAddon = addon
+
+  observer = new ResizeObserver(() => scheduleFit())
+  observer.observe(element)
+
+  connect(instance)
+  scheduleFit()
+})
+
+watch(
+  () => props.active,
+  (value) => {
+    if (!value) return
+    scheduleFit()
+    if (props.autoFocus) term?.focus()
+  },
+)
+
+watch(
+  () => props.locked,
+  (locked) => {
+    if (!term) return
+    term.options.disableStdin = locked || status.value !== 'open'
+  },
+)
+
+watch(theme, (value) => {
+  if (term) term.options.theme = value
+})
+
+onBeforeUnmount(() => {
+  if (frame) cancelAnimationFrame(frame)
+  observer?.disconnect()
+  observer = null
+  if (socket) {
+    socket.onopen = null
+    socket.onmessage = null
+    socket.onclose = null
+    socket.close()
+    socket = null
+  }
+  term?.dispose()
+  term = null
+  fitAddon = null
+})
+</script>
+
+<template>
+  <div class="terminal-pane" :style="{ background: theme.background }">
+    <div ref="host" class="terminal-pane__host" />
+    <div v-if="locked" class="terminal-pane__lock">AI 执行中 · 终端只读</div>
+    <div v-if="status === 'closed' || status === 'exited'" class="terminal-pane__mask">
+      <p class="terminal-pane__title">
+        {{ status === 'exited' ? '进程已结束' : '连接已断开' }}
+      </p>
+      <button class="terminal-pane__action" type="button" @click="emit('restart')">
+        <RotateCcw :size="13" />
+        重启终端
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.terminal-pane {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--surface-muted);
+}
+
+.terminal-pane__host {
+  position: absolute;
+  inset: 8px 12px 10px;
+}
+
+.terminal-pane__lock {
+  position: absolute;
+  top: 8px;
+  right: 14px;
+  z-index: 5;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.terminal-pane__mask {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(247, 246, 243, 0.88);
+  backdrop-filter: blur(1px);
+}
+
+.terminal-pane__title {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.terminal-pane__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.terminal-pane__action:hover {
+  background: var(--surface-hover);
+}
+</style>

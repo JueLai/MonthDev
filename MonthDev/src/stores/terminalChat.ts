@@ -1,0 +1,193 @@
+import { acceptHMRUpdate, defineStore } from 'pinia'
+import { ref } from 'vue'
+import {
+  resetTerminalChat,
+  runTerminalCommand,
+  streamTerminalChat,
+  type TerminalChatMode,
+  type TerminalChatStep,
+} from '../api/terminal'
+import { getErrorMessage } from '../api/client'
+
+export type TerminalChatBlock =
+  | { type: 'text'; text: string }
+  | { type: 'step'; step: TerminalChatStep }
+  | { type: 'command'; command: string }
+
+export interface TerminalChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  /** 仅用户消息使用 */
+  text: string
+  blocks: TerminalChatBlock[]
+  error: string
+  streaming: boolean
+}
+
+let seq = 0
+
+function uid() {
+  seq += 1
+  return `chat-${Date.now()}-${seq}`
+}
+
+export const useTerminalChatStore = defineStore('terminalChat', () => {
+  const chats = ref<Record<string, TerminalChatMessage[]>>({})
+  const busy = ref<Record<string, boolean>>({})
+  const modes = ref<Record<string, TerminalChatMode>>({})
+
+  function messages(sessionId: string) {
+    return chats.value[sessionId] ?? []
+  }
+
+  function isBusy(sessionId: string) {
+    return Boolean(busy.value[sessionId])
+  }
+
+  function mode(sessionId: string): TerminalChatMode {
+    return modes.value[sessionId] ?? 'auto'
+  }
+
+  function setMode(sessionId: string, value: TerminalChatMode) {
+    modes.value = { ...modes.value, [sessionId]: value }
+  }
+
+  function push(sessionId: string, message: TerminalChatMessage) {
+    chats.value = {
+      ...chats.value,
+      [sessionId]: [...(chats.value[sessionId] ?? []), message],
+    }
+  }
+
+  function patchMessage(
+    sessionId: string,
+    id: string,
+    updater: (message: TerminalChatMessage) => void,
+  ) {
+    const target = chats.value[sessionId]?.find((item) => item.id === id)
+    if (target) updater(target)
+  }
+
+  async function requestReply(projectId: string, sessionId: string, content: string) {
+    const id = uid()
+    push(sessionId, {
+      id,
+      role: 'assistant',
+      text: '',
+      blocks: [],
+      error: '',
+      streaming: true,
+    })
+
+    try {
+      await streamTerminalChat(projectId, sessionId, content, mode(sessionId), (event) => {
+        if (event.type === 'delta') {
+          const chunk = event.text
+          patchMessage(sessionId, id, (message) => {
+            const last = message.blocks[message.blocks.length - 1]
+            if (last && last.type === 'text') {
+              last.text += chunk
+            } else if (chunk) {
+              message.blocks.push({ type: 'text', text: chunk })
+            }
+          })
+        } else if (event.type === 'step') {
+          const step = event.step
+          patchMessage(sessionId, id, (message) => {
+            message.blocks.push({ type: 'step', step })
+          })
+        } else if (event.type === 'command') {
+          const command = event.command
+          patchMessage(sessionId, id, (message) => {
+            if (!command) return
+            const exists = message.blocks.some(
+              (block) => block.type === 'command' && block.command === command,
+            )
+            if (!exists) message.blocks.push({ type: 'command', command })
+          })
+        } else if (event.type === 'done') {
+          const result = event.result
+          patchMessage(sessionId, id, (message) => {
+            if (!message.blocks.length) {
+              const fallback = result.text || result.reply
+              if (fallback) message.blocks.push({ type: 'text', text: fallback })
+            }
+            message.error = result.error || ''
+            message.streaming = false
+          })
+        } else if (event.type === 'error') {
+          const message = event.message
+          patchMessage(sessionId, id, (item) => {
+            item.error = message
+            item.streaming = false
+          })
+        }
+      })
+    } catch (error) {
+      patchMessage(sessionId, id, (message) => {
+        message.error = getErrorMessage(error)
+        message.streaming = false
+      })
+    } finally {
+      patchMessage(sessionId, id, (message) => {
+        message.streaming = false
+      })
+    }
+  }
+
+  async function send(projectId: string, sessionId: string, text: string) {
+    const content = text.trim()
+    if (!content || busy.value[sessionId]) return
+
+    push(sessionId, {
+      id: uid(),
+      role: 'user',
+      text: content,
+      blocks: [],
+      error: '',
+      streaming: false,
+    })
+    busy.value = { ...busy.value, [sessionId]: true }
+    try {
+      await requestReply(projectId, sessionId, content)
+    } finally {
+      busy.value = { ...busy.value, [sessionId]: false }
+    }
+  }
+
+  /** 手动模式下运行命令，并把输出交给 AI 继续处理。 */
+  async function runCommand(projectId: string, sessionId: string, command: string) {
+    if (busy.value[sessionId]) return ''
+    busy.value = { ...busy.value, [sessionId]: true }
+    try {
+      const result = await runTerminalCommand(projectId, sessionId, command)
+      const output = (result.output || '').slice(-8000)
+      await requestReply(
+        projectId,
+        sessionId,
+        `我手动运行了命令：\n${command}\n\n终端输出：\n${output || '（无输出）'}\n\n请根据输出判断结果并继续；如果需要更多操作，请给出下一步命令。`,
+      )
+      return result.output || ''
+    } finally {
+      busy.value = { ...busy.value, [sessionId]: false }
+    }
+  }
+
+  async function reset(projectId: string, sessionId: string) {
+    if (busy.value[sessionId]) return
+    try {
+      await resetTerminalChat(projectId, sessionId)
+    } catch {
+      // 会话已结束时后端可能返回 404，前端照常清空本地记录
+    }
+    const next = { ...chats.value }
+    delete next[sessionId]
+    chats.value = next
+  }
+
+  return { chats, busy, modes, messages, isBusy, mode, setMode, send, runCommand, reset }
+})
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useTerminalChatStore, import.meta.hot))
+}

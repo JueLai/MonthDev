@@ -1,0 +1,38 @@
+{
+  "name": "monthdev",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc -b && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@iconify-json/vscode-icons": "^1.2.104",
+    "@iconify/vue": "^5.0.6",
+    "@vue-flow/core": "^1.48.2",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "cal-heatmap": "^4.2.4",
+    "lucide-vue-next": "^0.577.0",
+    "markdown-it": "^15.0.3",
+    "monaco-editor": "^0.58.0",
+    "pinia": "^4.1.0",
+    "vue": "^3.5.46",
+    "vue-router": "^5.5.3"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^26.6.6",
+    "@vitejs/devtools": "^0.8.3",
+    "@vitejs/devtools-oxc": "^0.8.3",
+    "@vitejs/devtools-rolldown": "^0.8.3",
+    "@vitejs/devtools-vite": "^0.8.3",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "@vue/tsconfig": "^0.9.1",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.0",
+    "vue-tsc": "^3.3.14"
+  }
+}

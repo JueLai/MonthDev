@@ -1,0 +1,475 @@
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { cp, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+
+import { desc, eq } from 'drizzle-orm'
+
+import { settings } from '../config.js'
+import { db } from '../db/client.js'
+import { projects } from '../db/schema.js'
+import { HttpError } from '../lib/errors.js'
+import { git } from '../lib/git.js'
+import { guessMimeType } from '../lib/mime.js'
+import { sanitizeName } from '../lib/paths.js'
+import {
+  findInstanceByRemote,
+  removeRepoAvatar,
+  repoAvatar,
+  updateRepoAvatar,
+} from './gitea/index.js'
+
+export const EXTENSION_LANGUAGES: Record<string, string> = {
+  ts: 'TypeScript',
+  tsx: 'TypeScript',
+  js: 'JavaScript',
+  jsx: 'JavaScript',
+  mjs: 'JavaScript',
+  cjs: 'JavaScript',
+  vue: 'Vue',
+  py: 'Python',
+  java: 'Java',
+  go: 'Go',
+  rs: 'Rust',
+  kt: 'Kotlin',
+  c: 'C',
+  h: 'C',
+  cpp: 'C++',
+  cc: 'C++',
+  cs: 'C#',
+  php: 'PHP',
+  rb: 'Ruby',
+  css: 'CSS',
+  scss: 'SCSS',
+  less: 'LESS',
+  html: 'HTML',
+  md: 'Markdown',
+  json: 'JSON',
+  sql: 'SQL',
+  sh: 'Shell',
+  yml: 'YAML',
+  yaml: 'YAML',
+}
+
+export interface ProjectDto {
+  id: string
+  name: string
+  description: string
+  source: { type: string; value: string }
+  language: string
+  files: number
+  logo_url: string
+  created_at: string
+  updated_at: string
+}
+
+type ProjectRow = typeof projects.$inferSelect
+
+function toDict(row: ProjectRow): ProjectDto {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    source: { type: row.sourceType, value: row.sourceValue },
+    language: row.language,
+    files: row.files,
+    logo_url: row.logoUrl,
+    created_at: row.createdAt,
+    updated_at: row.updatedAt,
+  }
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+function findRow(projectId: string): ProjectRow {
+  const row = db.select().from(projects).where(eq(projects.id, projectId)).get()
+  if (!row) throw new HttpError(404, '项目不存在')
+  return row
+}
+
+export function ensureStorage(): void {
+  mkdirSync(settings.workspaceRoot, { recursive: true })
+  mkdirSync(settings.dataDir, { recursive: true })
+}
+
+export function loadProjects(): ProjectDto[] {
+  return db.select().from(projects).orderBy(desc(projects.createdAt)).all().map(toDict)
+}
+
+export function getProject(projectId: string): ProjectDto {
+  return toDict(findRow(projectId))
+}
+
+export function projectPath(projectId: string): string {
+  const project = getProject(projectId)
+  const root = path.resolve(settings.workspaceRoot, project.name)
+  if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new HttpError(404, '项目目录不存在')
+  }
+  return root
+}
+
+function uniqueName(base: string): string {
+  const taken = new Set(
+    db
+      .select({ name: projects.name })
+      .from(projects)
+      .all()
+      .map((row) => row.name.toLowerCase())
+  )
+  let candidate = base
+  let index = 2
+  while (taken.has(candidate.toLowerCase()) || existsSync(path.join(settings.workspaceRoot, candidate))) {
+    candidate = `${base}-${index}`
+    index += 1
+  }
+  return candidate
+}
+
+export async function scanStats(root: string): Promise<{ language: string; files: number }> {
+  const counts = new Map<string, number>()
+  let files = 0
+
+  async function walk(dir: string): Promise<void> {
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (settings.ignoredDirs.includes(entry.name)) continue
+        await walk(path.join(dir, entry.name))
+      } else if (entry.isFile()) {
+        files += 1
+        const extension = path.extname(entry.name).toLowerCase().replace(/^\./, '')
+        const language = EXTENSION_LANGUAGES[extension]
+        if (language) counts.set(language, (counts.get(language) ?? 0) + 1)
+      }
+    }
+  }
+
+  await walk(root)
+
+  if (counts.size === 0) return { language: 'Text', files }
+
+  let best = 'Text'
+  let bestCount = -1
+  for (const [language, count] of counts) {
+    if (count > bestCount) {
+      best = language
+      bestCount = count
+    }
+  }
+  return { language: best, files }
+}
+
+export async function refreshProject(projectId: string): Promise<ProjectDto> {
+  const row = findRow(projectId)
+  const root = path.join(settings.workspaceRoot, row.name)
+
+  let language = row.language
+  let files = row.files
+  if (statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+    const stats = await scanStats(root)
+    language = stats.language
+    files = stats.files
+  }
+
+  const updatedAt = nowIso()
+  db.update(projects)
+    .set({ language, files, updatedAt })
+    .where(eq(projects.id, projectId))
+    .run()
+
+  return toDict({ ...row, language, files, updatedAt })
+}
+
+async function register(
+  name: string,
+  sourceType: string,
+  sourceValue: string,
+  logoUrl = ''
+): Promise<ProjectDto> {
+  const stats = await scanStats(path.join(settings.workspaceRoot, name))
+  const timestamp = nowIso()
+  const row: ProjectRow = {
+    id: randomUUID().replace(/-/g, ''),
+    name,
+    description: '',
+    sourceType,
+    sourceValue,
+    language: stats.language,
+    files: stats.files,
+    logoUrl,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  }
+  db.insert(projects).values(row).run()
+  return toDict(row)
+}
+
+export async function createEmpty(rawName: string): Promise<ProjectDto> {
+  const name = uniqueName(sanitizeName(rawName))
+  const destination = path.join(settings.workspaceRoot, name)
+
+  try {
+    await mkdir(destination, { recursive: true })
+  } catch (error) {
+    throw new HttpError(500, `创建目录失败：${(error as Error).message}`)
+  }
+
+  return register(name, 'empty', '')
+}
+
+export async function importLocal(rawSource: string): Promise<ProjectDto> {
+  const origin = path.resolve(rawSource.replace(/^~(?=$|[\\/])/, process.env.USERPROFILE ?? '~'))
+  const exists = statSync(origin, { throwIfNoEntry: false })
+
+  if (!exists) throw new HttpError(400, '路径不存在')
+  if (!exists.isDirectory()) throw new HttpError(400, '请提供目录路径')
+
+  const root = path.resolve(settings.workspaceRoot)
+  const resolved = path.resolve(origin)
+
+  if (resolved === root || root.startsWith(resolved + path.sep)) {
+    throw new HttpError(400, '不能导入包含工作区目录的上级路径')
+  }
+  if (resolved.startsWith(root + path.sep)) {
+    throw new HttpError(400, '不能导入工作区目录内的路径')
+  }
+
+  const name = uniqueName(sanitizeName(path.basename(resolved)))
+  const destination = path.join(root, name)
+
+  try {
+    await cp(resolved, destination, {
+      recursive: true,
+      filter: (sourcePath) => !settings.ignoredDirs.includes(path.basename(sourcePath)),
+    })
+  } catch (error) {
+    await rm(destination, { recursive: true, force: true })
+    throw new HttpError(500, `复制失败：${(error as Error).message}`)
+  }
+
+  return register(name, 'local', resolved)
+}
+
+/** Gitea 来源的仓库：导入时把所属组织 / 用户头像带成项目 Logo。 */
+async function resolveRemoteLogo(remote: string): Promise<string> {
+  try {
+    const match = findInstanceByRemote(remote)
+    if (!match) return ''
+    return await repoAvatar(match.instanceId, match.owner, match.repo)
+  } catch {
+    return ''
+  }
+}
+
+export interface GitImportOptions {
+  /** 只拉取指定分支 */
+  branch?: string
+  /** 追加给 git 的 -c 配置，例如 Gitea 的鉴权头 */
+  config?: string[]
+}
+
+export async function importGit(
+  rawUrl: string,
+  rawName?: string | null,
+  options: GitImportOptions = {}
+): Promise<ProjectDto> {
+  const url = rawUrl.trim()
+  if (!/^(https?:\/\/|ssh:\/\/|git:\/\/|git@)/.test(url)) {
+    throw new HttpError(400, '仅支持 http(s)、ssh 或 git@ 形式的仓库地址')
+  }
+
+  const branch = options.branch?.trim() ?? ''
+  const branchArgs = branch ? ['--branch', branch, '--single-branch'] : []
+  const configArgs = (options.config ?? []).flatMap((item) => ['-c', item])
+
+  let repoName = rawName?.trim() || url.replace(/\/+$/, '').split('/').pop() || 'repo'
+  if (repoName.endsWith('.git')) repoName = repoName.slice(0, -4)
+
+  const name = uniqueName(sanitizeName(repoName))
+  const destination = path.join(settings.workspaceRoot, name)
+
+  const depthArgs = settings.gitCloneDepth > 0 ? ['--depth', String(settings.gitCloneDepth)] : []
+
+  let lastError = 'git clone 失败'
+  for (let attempt = 0; attempt < Math.max(1, settings.gitCloneRetries); attempt += 1) {
+    await rm(destination, { recursive: true, force: true })
+
+    const result = await git(
+      settings.workspaceRoot,
+      [...configArgs, 'clone', ...depthArgs, ...branchArgs, url, destination],
+      { timeoutMs: settings.gitCloneTimeout * 1000 }
+    )
+
+    if (result.timedOut) {
+      lastError = 'git clone 超时，请检查网络或仓库大小'
+      await rm(destination, { recursive: true, force: true })
+      continue
+    }
+
+    if (result.code === 0) {
+      return register(name, 'git', url, await resolveRemoteLogo(url))
+    }
+
+    const output = (result.stderr || result.stdout || lastError)
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean)
+    lastError = output.at(-1) ?? 'git clone 失败'
+  }
+
+  await rm(destination, { recursive: true, force: true })
+  throw new HttpError(502, `git clone 失败：${lastError}`)
+}
+
+export interface ProjectUpdate {
+  name?: string
+  description?: string
+}
+
+/** 项目名同时是工作区目录名，改名时目录一并迁移。 */
+export async function updateProject(
+  projectId: string,
+  input: ProjectUpdate
+): Promise<ProjectDto> {
+  const row = findRow(projectId)
+  const patch: { name?: string; description?: string; updatedAt: string } = {
+    updatedAt: nowIso(),
+  }
+
+  if (input.description !== undefined) {
+    patch.description = input.description.trim()
+  }
+
+  if (input.name !== undefined) {
+    const name = sanitizeName(input.name)
+    if (name !== row.name) {
+      // 只改大小写时目标目录就是当前目录，跳过同名目录判断
+      const caseOnly = name.toLowerCase() === row.name.toLowerCase()
+      const taken = db
+        .select({ id: projects.id, name: projects.name })
+        .from(projects)
+        .all()
+        .some((item) => item.id !== projectId && item.name.toLowerCase() === name.toLowerCase())
+      if (taken) throw new HttpError(400, '项目名已存在')
+      if (!caseOnly && existsSync(path.join(settings.workspaceRoot, name))) {
+        throw new HttpError(400, '工作区里已有同名目录')
+      }
+
+      const source = path.join(settings.workspaceRoot, row.name)
+      if (statSync(source, { throwIfNoEntry: false })?.isDirectory()) {
+        try {
+          await rename(source, path.join(settings.workspaceRoot, name))
+        } catch (error) {
+          throw new HttpError(500, `重命名项目目录失败：${(error as Error).message}`)
+        }
+      }
+      patch.name = name
+    }
+  }
+
+  if (patch.name === undefined && patch.description === undefined) return toDict(row)
+
+  db.update(projects).set(patch).where(eq(projects.id, projectId)).run()
+  return toDict({ ...row, ...patch })
+}
+
+export async function deleteProject(projectId: string, deleteFiles = true): Promise<void> {
+  const row = findRow(projectId)
+  db.delete(projects).where(eq(projects.id, projectId)).run()
+  await rm(logoDir(projectId), { recursive: true, force: true })
+
+  if (deleteFiles) {
+    await rm(path.join(settings.workspaceRoot, row.name), { recursive: true, force: true })
+  }
+}
+
+// ------------------------------------------------------------ 项目 Logo
+
+function logoDir(projectId: string): string {
+  return path.join(settings.logoDir, projectId)
+}
+
+function logoApiPath(projectId: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/logo`
+}
+
+async function setLogoUrl(projectId: string, logoUrl: string): Promise<ProjectDto> {
+  const row = findRow(projectId)
+  const updatedAt = nowIso()
+  db.update(projects).set({ logoUrl, updatedAt }).where(eq(projects.id, projectId)).run()
+  return toDict({ ...row, logoUrl, updatedAt })
+}
+
+/** Logo 顺带同步到 Gitea 仓库头像；data 为空表示移除头像。 */
+async function syncRepoAvatar(projectId: string, data: Buffer | null): Promise<void> {
+  const row = findRow(projectId)
+  if (row.sourceType !== 'git') return
+  const match = findInstanceByRemote(row.sourceValue)
+  if (!match) return
+
+  try {
+    if (data) await updateRepoAvatar(match.instanceId, match.owner, match.repo, data)
+    else await removeRepoAvatar(match.instanceId, match.owner, match.repo)
+  } catch {
+    // Gitea 侧同步失败不影响本地保存结果
+  }
+}
+
+/** 上传的 Logo 落到 data 目录，由后端统一提供访问，避免依赖外部地址。 */
+export async function saveLogo(
+  projectId: string,
+  filename: string,
+  data: Buffer
+): Promise<ProjectDto> {
+  const extension = path.extname(filename).toLowerCase()
+  if (!settings.imageExtensions.includes(extension)) {
+    throw new HttpError(415, '仅支持 PNG、JPEG、GIF、WebP 图片')
+  }
+  if (!data.length) throw new HttpError(400, '图片内容为空')
+  if (data.length > settings.maxAssetSize) {
+    throw new HttpError(413, `图片超过 ${Math.floor(settings.maxAssetSize / (1024 * 1024))} MB`)
+  }
+
+  const dir = logoDir(projectId)
+  await rm(dir, { recursive: true, force: true })
+  await mkdir(dir, { recursive: true })
+  await writeFile(path.join(dir, `logo${extension}`), data)
+  await syncRepoAvatar(projectId, data)
+
+  return setLogoUrl(projectId, `${logoApiPath(projectId)}?v=${Date.now()}`)
+}
+
+/** 读取已上传的 Logo 文件；没有上传过时返回 404。 */
+export async function readLogo(
+  projectId: string
+): Promise<{ target: string; mediaType: string }> {
+  findRow(projectId)
+
+  const dir = logoDir(projectId)
+  const files = await readdir(dir).catch(() => [] as string[])
+  const name = files.find((item) =>
+    settings.imageExtensions.includes(path.extname(item).toLowerCase())
+  )
+  if (!name) throw new HttpError(404, '该项目还没有上传 Logo')
+
+  const target = path.join(dir, name)
+  if (!statSync(target, { throwIfNoEntry: false })?.isFile()) {
+    throw new HttpError(404, '该项目还没有上传 Logo')
+  }
+  return { target, mediaType: guessMimeType(target) }
+}
+
+export async function clearLogo(projectId: string): Promise<ProjectDto> {
+  await rm(logoDir(projectId), { recursive: true, force: true })
+  await syncRepoAvatar(projectId, null)
+  return setLogoUrl(projectId, '')
+}

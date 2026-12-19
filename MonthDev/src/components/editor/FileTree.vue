@@ -1,0 +1,208 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { ChevronRight, Folder, FolderOpen } from 'lucide-vue-next'
+import { useEditorStore } from '../../stores/editor'
+import FileTypeIcon from './FileTypeIcon.vue'
+import TreeInlineInput from './TreeInlineInput.vue'
+import type { FileNode } from '../../types/editor'
+
+const props = withDefaults(
+  defineProps<{
+    nodes: FileNode[]
+    depth?: number
+    parentPath?: string
+  }>(),
+  {
+    depth: 0,
+    parentPath: '',
+  },
+)
+
+const store = useEditorStore()
+
+const entry = computed(() => store.entryDialog)
+const createState = computed(() => {
+  const state = entry.value
+  if (!state || state.kind !== 'code' || state.mode === 'rename') return null
+  return (state.parent ?? '') === props.parentPath ? state : null
+})
+
+function renameState(node: FileNode) {
+  const state = entry.value
+  if (!state || state.kind !== 'code' || state.mode !== 'rename') return null
+  return state.path === node.path ? state : null
+}
+
+function rowStyle(depth: number) {
+  const images: string[] = []
+  const positions: string[] = []
+  const sizes: string[] = []
+
+  for (let level = 0; level < depth; level += 1) {
+    images.push('linear-gradient(var(--border-strong), var(--border-strong))')
+    positions.push(`${14 + level * 13}px 0`)
+    sizes.push('1px 100%')
+  }
+
+  return {
+    paddingLeft: `${8 + depth * 13}px`,
+    backgroundImage: images.length ? images.join(', ') : undefined,
+    backgroundPosition: positions.length ? positions.join(', ') : undefined,
+    backgroundSize: sizes.length ? sizes.join(', ') : undefined,
+    backgroundRepeat: images.length ? 'no-repeat' : undefined,
+  }
+}
+</script>
+
+<template>
+  <ul class="file-tree">
+    <li v-if="createState" class="file-tree__inline">
+      <TreeInlineInput
+        :key="`${createState.mode}:${createState.parent ?? ''}`"
+        :depth="depth"
+        :mode="createState.mode"
+        :initial-name="createState.name"
+        :busy="store.entryBusy"
+        @submit="store.submitEntryDialog"
+        @cancel="store.closeEntryDialog"
+      />
+    </li>
+
+    <li v-for="node in nodes" :key="node.path">
+      <TreeInlineInput
+        v-if="renameState(node)"
+        :key="`rename:${node.path}`"
+        :depth="depth"
+        mode="rename"
+        :initial-name="renameState(node)?.name ?? ''"
+        :busy="store.entryBusy"
+        @submit="store.submitEntryDialog"
+        @cancel="store.closeEntryDialog"
+      />
+      <button
+        v-else-if="node.type === 'directory'"
+        type="button"
+        class="file-tree__item"
+        :style="rowStyle(depth)"
+        @click="store.toggleExpanded(node.path)"
+        @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
+        @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
+      >
+        <ChevronRight class="file-tree__chevron" :class="{ 'is-open': store.expandedPaths.has(node.path) }" :size="13" />
+        <FolderOpen
+          v-if="store.expandedPaths.has(node.path)"
+          class="file-tree__folder"
+          :size="15"
+        />
+        <Folder v-else class="file-tree__folder" :size="15" />
+        <span class="file-tree__name">{{ node.name }}</span>
+      </button>
+
+      <button
+        v-else
+        type="button"
+        class="file-tree__item"
+        :class="{ 'is-active': store.activePath === node.path }"
+        :style="rowStyle(depth)"
+        @click="store.openFile(node.path)"
+        @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
+        @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
+      >
+        <span class="file-tree__dot-slot" aria-hidden="true" />
+        <FileTypeIcon :name="node.name" />
+        <span class="file-tree__name">{{ node.name }}</span>
+      </button>
+
+      <FileTree
+        v-if="node.type === 'directory' && store.expandedPaths.has(node.path) && node.children"
+        :nodes="node.children"
+        :depth="depth + 1"
+        :parent-path="node.path"
+      />
+    </li>
+  </ul>
+</template>
+
+<style scoped>
+.file-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.file-tree__item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.file-tree__item .file-tree__chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.file-tree__item .file-tree__folder {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.file-tree__item:hover {
+  background: var(--surface-hover);
+}
+
+.file-tree__item.is-active {
+  background: var(--surface-active);
+  font-weight: 500;
+}
+
+.file-tree__item.is-active:hover {
+  background: var(--border-strong);
+}
+
+.file-tree__dot-slot {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+}
+
+.file-tree__item:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.file-tree__chevron {
+  transition: transform 150ms ease;
+}
+
+.file-tree__chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.file-tree__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file-tree__item,
+  .file-tree__chevron {
+    transition: none;
+  }
+}
+</style>

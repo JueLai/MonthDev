@@ -1,0 +1,274 @@
+import { existsSync, statSync } from 'node:fs'
+import {
+  cp,
+  mkdir,
+  readFile as readFileBytes,
+  readdir,
+  rename,
+  rm,
+  writeFile as writeTextFile,
+} from 'node:fs/promises'
+import path from 'node:path'
+
+import { settings } from '../config.js'
+import { HttpError } from '../lib/errors.js'
+import { relativeTo, resolveWithin, validateName } from '../lib/paths.js'
+import { projectPath, refreshProject } from './projects.js'
+
+export function resolvePath(projectId: string, relative: string): string {
+  const root = projectPath(projectId)
+  return resolveWithin(root, relative)
+}
+
+function sortEntries(a: { name: string; isFile: boolean }, b: { name: string; isFile: boolean }): number {
+  const aFile = a.isFile ? 1 : 0
+  const bFile = b.isFile ? 1 : 0
+  if (aFile !== bFile) return aFile - bFile
+  const left = a.name.toLowerCase()
+  const right = b.name.toLowerCase()
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
+export interface TreeNode {
+  name: string
+  path: string
+  type: 'file' | 'directory'
+  children?: TreeNode[]
+}
+
+export async function buildTree(projectId: string): Promise<TreeNode[]> {
+  const root = projectPath(projectId)
+  const budget = { count: 0 }
+
+  async function walk(current: string, relative: string, depth: number): Promise<TreeNode[]> {
+    let entries
+    try {
+      entries = await readdir(current, { withFileTypes: true })
+    } catch {
+      return []
+    }
+
+    const items = entries.map((entry) => ({ name: entry.name, isFile: entry.isFile(), entry }))
+    items.sort(sortEntries)
+
+    const nodes: TreeNode[] = []
+    for (const item of items) {
+      if (budget.count >= settings.maxTreeNodes) break
+      const { entry } = item
+
+      if (entry.isDirectory() && settings.ignoredDirs.includes(entry.name)) continue
+      if (entry.isFile() && ['.pyc', '.log'].includes(path.extname(entry.name).toLowerCase())) {
+        continue
+      }
+      if (!entry.isDirectory() && !entry.isFile()) continue
+
+      budget.count += 1
+      const childRelative = relative ? `${relative}/${entry.name}` : entry.name
+
+      if (entry.isDirectory()) {
+        const node: TreeNode = {
+          name: entry.name,
+          path: childRelative,
+          type: 'directory',
+          children: [],
+        }
+        if (depth + 1 < settings.maxTreeDepth) {
+          node.children = await walk(path.join(current, entry.name), childRelative, depth + 1)
+        }
+        nodes.push(node)
+      } else {
+        nodes.push({ name: entry.name, path: childRelative, type: 'file' })
+      }
+    }
+
+    return nodes
+  }
+
+  return walk(root, '', 0)
+}
+
+export async function readFile(
+  projectId: string,
+  relative: string
+): Promise<{ path: string; content: string }> {
+  const root = projectPath(projectId)
+  const target = resolvePath(projectId, relative)
+  const info = statSync(target, { throwIfNoEntry: false })
+
+  if (!info?.isFile()) throw new HttpError(404, '文件不存在')
+  if (info.size > settings.maxFileSize) {
+    throw new HttpError(413, `文件超过 ${Math.floor(settings.maxFileSize / 1024)} KB，暂不支持预览`)
+  }
+
+  const data = await readFileBytes(target)
+
+  if (data.subarray(0, 4096).includes(0)) {
+    throw new HttpError(415, '二进制文件暂不支持预览')
+  }
+
+  let content: string
+  try {
+    content = new TextDecoder('utf-8', { fatal: true }).decode(data)
+  } catch {
+    throw new HttpError(415, '文件编码不是 UTF-8，暂不支持预览')
+  }
+
+  return { path: relativeTo(root, target), content }
+}
+
+export function previewPath(projectId: string, relative: string): string {
+  const target = resolvePath(projectId, relative)
+  if (!statSync(target, { throwIfNoEntry: false })?.isFile()) {
+    throw new HttpError(404, '文件不存在')
+  }
+  return target
+}
+
+export async function writeFile(
+  projectId: string,
+  relative: string,
+  content: string
+): Promise<{ path: string }> {
+  const root = projectPath(projectId)
+  const target = resolvePath(projectId, relative)
+
+  if (!statSync(target, { throwIfNoEntry: false })?.isFile()) {
+    throw new HttpError(404, '文件不存在')
+  }
+  if (Buffer.byteLength(content, 'utf8') > settings.maxFileSize) {
+    throw new HttpError(413, `文件超过 ${Math.floor(settings.maxFileSize / 1024)} KB，暂不支持保存`)
+  }
+
+  await writeTextFile(target, content, 'utf8')
+  await refreshProject(projectId)
+  return { path: relativeTo(root, target) }
+}
+
+export async function createEntry(
+  projectId: string,
+  parent: string,
+  rawName: string,
+  entryType: 'file' | 'directory'
+): Promise<{ path: string; type: 'file' | 'directory' }> {
+  const root = projectPath(projectId)
+  const parentPath = resolvePath(projectId, parent)
+
+  if (!statSync(parentPath, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new HttpError(400, '父级不是目录')
+  }
+
+  const name = validateName(rawName)
+  const target = path.join(parentPath, name)
+  if (existsSync(target)) throw new HttpError(409, '同名文件或文件夹已存在')
+
+  if (entryType === 'directory') {
+    await mkdir(target)
+  } else {
+    await writeTextFile(target, '', 'utf8')
+  }
+
+  await refreshProject(projectId)
+  return { path: relativeTo(root, target), type: entryType }
+}
+
+export async function renameEntry(
+  projectId: string,
+  relative: string,
+  rawName: string
+): Promise<{ path: string }> {
+  const root = projectPath(projectId)
+  const source = resolvePath(projectId, relative)
+
+  if (!existsSync(source)) throw new HttpError(404, '文件或文件夹不存在')
+  if (source === root) throw new HttpError(400, '不能重命名项目根目录')
+
+  const newName = validateName(rawName)
+  if (newName === path.basename(source)) {
+    return { path: relativeTo(root, source) }
+  }
+
+  const target = path.join(path.dirname(source), newName)
+  if (existsSync(target) && target.toLowerCase() !== source.toLowerCase()) {
+    throw new HttpError(409, '同名文件或文件夹已存在')
+  }
+
+  await rename(source, target)
+  await refreshProject(projectId)
+  return { path: relativeTo(root, target) }
+}
+
+export async function deleteEntry(projectId: string, relative: string): Promise<void> {
+  const root = projectPath(projectId)
+  const target = resolvePath(projectId, relative)
+
+  if (target === root) throw new HttpError(400, '不能删除项目根目录')
+  if (!existsSync(target)) throw new HttpError(404, '文件或文件夹不存在')
+
+  await rm(target, { recursive: true, force: true })
+  await refreshProject(projectId)
+}
+
+function uniqueCopyName(source: string, directory: string): string {
+  const isFile = statSync(source, { throwIfNoEntry: false })?.isFile() ?? false
+  const stem = isFile ? path.basename(source, path.extname(source)) : path.basename(source)
+  const suffix = isFile ? path.extname(source) : ''
+
+  let candidate = `${stem} copy${suffix}`
+  let index = 2
+  while (existsSync(path.join(directory, candidate))) {
+    candidate = `${stem} copy ${index}${suffix}`
+    index += 1
+  }
+  return candidate
+}
+
+export async function transferEntry(
+  projectId: string,
+  source: string,
+  target: string,
+  mode: 'copy' | 'move'
+): Promise<{ path: string }> {
+  const root = projectPath(projectId)
+  const src = resolvePath(projectId, source)
+  const destDir = resolvePath(projectId, target)
+
+  if (!existsSync(src)) throw new HttpError(404, '源文件或文件夹不存在')
+  if (src === root) throw new HttpError(400, '不能移动项目根目录')
+  if (!statSync(destDir, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new HttpError(400, '目标不是目录')
+  }
+
+  const relativeToSrc = path.relative(src, destDir)
+  if (destDir === src || (!relativeToSrc.startsWith('..') && !path.isAbsolute(relativeToSrc))) {
+    throw new HttpError(400, '不能复制到自身目录内')
+  }
+
+  let destination = path.join(destDir, path.basename(src))
+
+  if (mode === 'move') {
+    if (existsSync(destination)) throw new HttpError(409, '目标目录下已有同名文件或文件夹')
+    try {
+      await rename(src, destination)
+    } catch {
+      // 跨盘移动时 rename 会失败，退回复制后删除
+      await cp(src, destination, { recursive: true })
+      await rm(src, { recursive: true, force: true })
+    }
+  } else {
+    if (existsSync(destination)) {
+      destination = path.join(destDir, uniqueCopyName(src, destDir))
+    }
+    const isDirectory = statSync(src, { throwIfNoEntry: false })?.isDirectory() ?? false
+    if (isDirectory) {
+      await cp(src, destination, {
+        recursive: true,
+        filter: (item) => !settings.ignoredDirs.includes(path.basename(item)),
+      })
+    } else {
+      await cp(src, destination)
+    }
+  }
+
+  await refreshProject(projectId)
+  return { path: relativeTo(root, destination) }
+}

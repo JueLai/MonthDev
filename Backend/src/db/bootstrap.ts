@@ -1,0 +1,173 @@
+/** Node 端自建表的初始化：只做 CREATE IF NOT EXISTS，不依赖历史 Python 迁移。 */
+
+import { sqlite } from './client.js'
+
+const STATEMENTS = [
+  `create table if not exists projects (
+    id text primary key,
+    name text not null unique,
+    description text not null default '',
+    source_type text not null,
+    source_value text not null,
+    language text not null,
+    files integer not null,
+    logo_url text not null default '',
+    created_at text not null,
+    updated_at text not null
+  )`,
+  `create table if not exists git_credentials (
+    project_id text not null references projects(id) on delete cascade,
+    repo text not null,
+    remote text not null,
+    auth_type text not null,
+    username text not null,
+    secret text not null,
+    key_path text not null,
+    passphrase text not null,
+    primary key (project_id, repo, remote)
+  )`,
+  `create table if not exists db_connections (
+    id text primary key,
+    name text not null unique,
+    driver text not null,
+    host text not null,
+    port integer not null,
+    database text not null,
+    file_path text not null,
+    username text not null,
+    password text not null,
+    read_only integer not null,
+    created_at text not null,
+    updated_at text not null
+  )`,
+  `create table if not exists api_test_secrets (
+    project_id text not null references projects(id) on delete cascade,
+    scope text not null,
+    name text not null,
+    value text not null,
+    primary key (project_id, scope, name)
+  )`,
+  `create table if not exists ssh_hosts (
+    id text primary key,
+    name text not null,
+    host text not null,
+    port integer not null,
+    username text not null,
+    auth_type text not null,
+    key_path text not null,
+    password text not null,
+    remote_dir text not null,
+    created_at text not null,
+    updated_at text not null
+  )`,
+  `create table if not exists ai_models (
+    id text primary key,
+    name text not null,
+    base_url text not null,
+    model text not null,
+    api_key text not null,
+    created_at text not null,
+    updated_at text not null
+  )`,
+  `create table if not exists gitea_instances (
+    id text primary key,
+    name text not null,
+    base_url text not null,
+    auth_type text not null,
+    username text not null,
+    secret text not null,
+    created_at text not null,
+    updated_at text not null
+  )`,
+  `create table if not exists agents (
+    id text primary key,
+    name text not null unique,
+    role text not null default '',
+    color text not null default 'blue',
+    description text not null default '',
+    system_prompt text not null default '',
+    tools text not null default '[]',
+    model_id text not null default '',
+    builtin integer not null default 0,
+    created_at text not null,
+    updated_at text not null
+  )`,
+  `create table if not exists project_tasks (
+    id text primary key,
+    project_id text not null references projects(id) on delete cascade,
+    title text not null,
+    description text not null default '',
+    status text not null default 'todo',
+    priority text not null default 'medium',
+    source text not null default 'manual',
+    created_at text not null,
+    updated_at text not null
+  )`,
+  `create table if not exists agent_runs (
+    id text primary key,
+    project_id text not null references projects(id) on delete cascade,
+    task_id text not null,
+    agent_name text not null,
+    agent_role text not null,
+    agent_color text not null,
+    status text not null,
+    task_title text not null,
+    task_snapshot text not null,
+    model text not null,
+    tokens_in integer not null,
+    tokens_out integer not null,
+    error text not null,
+    created_by text not null,
+    created_at text not null,
+    updated_at text not null,
+    ended_at text not null
+  )`,
+  `create table if not exists agent_run_steps (
+    run_id text not null references agent_runs(id) on delete cascade,
+    seq integer not null,
+    type text not null,
+    payload text not null,
+    created_at text not null,
+    primary key (run_id, seq)
+  )`,
+  `create table if not exists agent_run_summaries (
+    run_id text primary key references agent_runs(id) on delete cascade,
+    project_id text not null,
+    task_id text not null,
+    task_title text not null,
+    summary text not null,
+    files_changed text not null,
+    decisions text not null,
+    open_questions text not null,
+    verification text not null,
+    next_steps text not null,
+    created_at text not null
+  )`,
+  `create index if not exists ix_project_tasks_project_id on project_tasks (project_id)`,
+  `create index if not exists ix_agent_runs_project_id on agent_runs (project_id)`,
+  `create index if not exists ix_agent_runs_status on agent_runs (status)`,
+  `create index if not exists ix_agent_runs_task_id on agent_runs (task_id)`,
+  `create index if not exists ix_agent_run_summaries_project_id on agent_run_summaries (project_id)`,
+  `create index if not exists ix_agent_run_summaries_task_id on agent_run_summaries (task_id)`,
+]
+
+/** 历史库的 projects 表可能缺少增量列，这里做列补齐。 */
+function ensureProjectColumns(): void {
+  const table = sqlite
+    .prepare("select name from sqlite_master where type = 'table' and name = 'projects'")
+    .get()
+  if (!table) return
+
+  const columns = sqlite.prepare('pragma table_info(projects)').all() as Array<{ name: string }>
+  if (!columns.some((column) => column.name === 'logo_url')) {
+    sqlite.exec("alter table projects add column logo_url text not null default ''")
+  }
+  if (!columns.some((column) => column.name === 'description')) {
+    sqlite.exec("alter table projects add column description text not null default ''")
+  }
+}
+
+export function ensureSchema(): void {
+  for (const statement of STATEMENTS) sqlite.exec(statement)
+  ensureProjectColumns()
+}

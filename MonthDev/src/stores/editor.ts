@@ -1,0 +1,882 @@
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import * as docsApi from '../api/docs'
+import type { DocRepo } from '../api/docs'
+import * as filesApi from '../api/files'
+import { getErrorMessage } from '../api/client'
+import { DOC_ASSETS_DIR, DOC_ROOT, normalizeDocName } from '../utils/docs'
+import { isImageFile } from '../utils/language'
+import { useToastStore } from './toast'
+import type { FileNode, OpenTab } from '../types/editor'
+import { CONTROL_PANEL_NAME, CONTROL_PANEL_PATH } from '../types/editor'
+
+function collectDirectoryPaths(nodes: FileNode[], paths = new Set<string>()) {
+  nodes.forEach((node) => {
+    if (node.type === 'directory') {
+      paths.add(node.path)
+      if (node.children) collectDirectoryPaths(node.children, paths)
+    }
+  })
+  return paths
+}
+
+function controlPanelTab(): OpenTab {
+  return { path: CONTROL_PANEL_PATH, name: CONTROL_PANEL_NAME, dirty: false, fixed: true }
+}
+
+function baseName(path: string) {
+  const index = path.lastIndexOf('/')
+  return index === -1 ? path : path.slice(index + 1)
+}
+
+const EXPANDED_STATE_PREFIX = 'monthdev:tree-expanded:'
+const DELETE_SKIP_KEY = 'monthdev:tree-delete-skip-until'
+const DELETE_SKIP_WINDOW = 2 * 60 * 60 * 1000
+
+export type EntryDialogMode = 'create-file' | 'create-directory' | 'rename'
+
+export interface EntryDialogState {
+  kind: 'code' | 'docs'
+  mode: EntryDialogMode
+  parent: string | null
+  path: string
+  name: string
+}
+
+export interface DeleteDialogState {
+  path: string
+  name: string
+  dirty: boolean
+}
+
+function readDeleteSkipUntil(): number {
+  try {
+    return Number(localStorage.getItem(DELETE_SKIP_KEY)) || 0
+  } catch {
+    return 0
+  }
+}
+
+function rememberDeleteSkip() {
+  try {
+    localStorage.setItem(DELETE_SKIP_KEY, String(Date.now() + DELETE_SKIP_WINDOW))
+  } catch {
+    // 本地存储不可用时只在当前这次跳过
+  }
+}
+
+function readExpandedState(projectId: string): string[] {
+  try {
+    const raw = localStorage.getItem(`${EXPANDED_STATE_PREFIX}${projectId}`)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item): item is string => typeof item === 'string')
+  } catch {
+    return []
+  }
+}
+
+export const useEditorStore = defineStore('editor', () => {
+  const toast = useToastStore()
+  const projectId = ref<string | null>(null)
+  const tree = ref<FileNode[]>([])
+  const expandedPaths = ref<Set<string>>(new Set())
+  const tabs = ref<OpenTab[]>([])
+  const activePath = ref<string | null>(null)
+  const contents = ref<Record<string, string>>({})
+  const savedContents = ref<Record<string, string>>({})
+  const loadingFiles = ref<Set<string>>(new Set())
+  // 文档页独立的打开状态，避免和代码编辑器共用 activePath 而互相切换
+  const docsActivePath = ref<string | null>(null)
+  const docsContents = ref<Record<string, string>>({})
+  const docsSavedContents = ref<Record<string, string>>({})
+  const docsLoadingFiles = ref<Set<string>>(new Set())
+  const loadingTree = ref(false)
+  const docRepos = ref<DocRepo[]>([])
+  const docsLoaded = ref(false)
+  const loadingDocs = ref(false)
+  const clipboard = ref<{ path: string; mode: 'copy' | 'cut' } | null>(null)
+  const treeMenu = ref<{ x: number; y: number; path: string | null } | null>(null)
+  const diffPath = ref<string | null>(null)
+  const entryDialog = ref<EntryDialogState | null>(null)
+  const entryBusy = ref(false)
+  const deleteDialog = ref<DeleteDialogState | null>(null)
+  const deleteBusy = ref(false)
+
+  const docsTree = computed<FileNode[]>(() =>
+    docRepos.value.map((repo) => ({
+      name: repo.name,
+      path: repo.docs_root,
+      type: 'directory' as const,
+      kind: 'repo' as const,
+      repoPath: repo.path,
+      docsRoot: repo.docs_root,
+      library: repo.kind === 'library',
+      missing: repo.missing,
+      children: repo.nodes,
+    })),
+  )
+
+  const activeTab = computed(() => tabs.value.find((tab) => tab.path === activePath.value) ?? null)
+  const activeContent = computed(() =>
+    activePath.value ? (contents.value[activePath.value] ?? '') : '',
+  )
+  const activeFileLoading = computed(
+    () => activePath.value !== null && loadingFiles.value.has(activePath.value),
+  )
+  const docsActiveContent = computed(() =>
+    docsActivePath.value ? (docsContents.value[docsActivePath.value] ?? '') : '',
+  )
+  const docsActiveLoading = computed(
+    () => docsActivePath.value !== null && docsLoadingFiles.value.has(docsActivePath.value),
+  )
+  const docsDirty = computed(() => {
+    const path = docsActivePath.value
+    if (!path) return false
+    return (docsContents.value[path] ?? '') !== (docsSavedContents.value[path] ?? '')
+  })
+  const diffNode = computed(() => (diffPath.value ? nodeAt(diffPath.value) : undefined))
+  const diffOriginal = computed(() =>
+    diffPath.value ? (savedContents.value[diffPath.value] ?? '') : '',
+  )
+  const diffModified = computed(() =>
+    diffPath.value ? (contents.value[diffPath.value] ?? '') : '',
+  )
+
+  function nodeAt(path: string, nodes: FileNode[] = tree.value): FileNode | undefined {
+    for (const node of nodes) {
+      if (node.path === path) return node
+      if (node.children) {
+        const match = nodeAt(path, node.children)
+        if (match) return match
+      }
+    }
+    return undefined
+  }
+
+  /** 文档树可能超出代码树节点上限，查找时回退到文档树。 */
+  function resolveNode(path: string): FileNode | undefined {
+    return nodeAt(path) ?? nodeAt(path, docsTree.value)
+  }
+
+  /** 文档页优先用文档树节点，避免拿到代码树里没有仓库信息的同名目录。 */
+  function resolveDocNode(path: string): FileNode | undefined {
+    return nodeAt(path, docsTree.value) ?? nodeAt(path)
+  }
+
+  function docRepoOfPath(path: string): DocRepo | undefined {
+    let match: DocRepo | undefined
+    for (const repo of docRepos.value) {
+      if (path === repo.docs_root || path.startsWith(`${repo.docs_root}/`)) {
+        if (!match || repo.docs_root.length > match.docs_root.length) match = repo
+      }
+    }
+    return match
+  }
+
+  function isDocAssetsPath(path: string): boolean {
+    const repo = docRepoOfPath(path)
+    return Boolean(repo && path === `${repo.docs_root}/${DOC_ASSETS_DIR}`)
+  }
+
+  const defaultDocsRoot = computed(
+    () => docRepos.value.find((repo) => repo.path === '')?.docs_root ?? DOC_ROOT,
+  )
+  const activeDocRepo = computed(() =>
+    activePath.value ? docRepoOfPath(activePath.value) : undefined,
+  )
+
+  function fail(err: unknown) {
+    toast.error(getErrorMessage(err))
+  }
+
+  function persistExpanded() {
+    const id = projectId.value
+    if (!id) return
+    try {
+      localStorage.setItem(
+        `${EXPANDED_STATE_PREFIX}${id}`,
+        JSON.stringify([...expandedPaths.value]),
+      )
+    } catch {
+      // 本地存储不可用时仅保留内存状态
+    }
+  }
+
+  function resetEditor() {
+    tree.value = []
+    expandedPaths.value = new Set()
+    tabs.value = []
+    activePath.value = null
+    contents.value = {}
+    savedContents.value = {}
+    loadingFiles.value = new Set()
+    docsActivePath.value = null
+    docsContents.value = {}
+    docsSavedContents.value = {}
+    docsLoadingFiles.value = new Set()
+    clipboard.value = null
+    treeMenu.value = null
+    diffPath.value = null
+    entryDialog.value = null
+    entryBusy.value = false
+    deleteDialog.value = null
+    deleteBusy.value = false
+    docRepos.value = []
+    docsLoaded.value = false
+    loadingDocs.value = false
+  }
+
+  async function loadProject(id: string) {
+    if (!id) return
+    if (projectId.value === id && tree.value.length) return
+
+    projectId.value = id
+    resetEditor()
+    tabs.value = [controlPanelTab()]
+    activePath.value = CONTROL_PANEL_PATH
+    loadingTree.value = true
+
+    try {
+      tree.value = await filesApi.fetchTree(id)
+      const directories = collectDirectoryPaths(tree.value)
+      const saved = new Set(readExpandedState(id))
+      expandedPaths.value = new Set([...saved].filter((path) => directories.has(path)))
+    } catch (err) {
+      fail(err)
+    } finally {
+      loadingTree.value = false
+    }
+  }
+
+  async function refreshTree() {
+    if (!projectId.value) return
+
+    try {
+      tree.value = await filesApi.fetchTree(projectId.value)
+      expandedPaths.value = new Set(
+        [...expandedPaths.value].filter((path) => nodeAt(path)?.type === 'directory'),
+      )
+      persistExpanded()
+    } catch (err) {
+      fail(err)
+    }
+    await refreshDocs()
+  }
+
+  async function loadDocs(id: string) {
+    if (!id) return
+
+    loadingDocs.value = true
+    try {
+      const result = await docsApi.fetchDocsTree(id)
+      applyDocsRepos(result.repos)
+      docsLoaded.value = true
+
+      const expandable: string[] = []
+      for (const repo of result.repos) {
+        expandable.push(repo.docs_root)
+        for (const node of repo.nodes) {
+          if (node.type === 'directory' && node.name !== DOC_ASSETS_DIR) {
+            expandable.push(node.path)
+          }
+        }
+      }
+      expandedPaths.value = new Set([...expandedPaths.value, ...expandable])
+    } catch (err) {
+      fail(err)
+    } finally {
+      loadingDocs.value = false
+    }
+  }
+
+  function applyDocsRepos(repos: DocRepo[]) {
+    docRepos.value = repos
+    docsLoaded.value = true
+  }
+
+  async function refreshDocs(force = false) {
+    if (!projectId.value) return
+    if (!docsLoaded.value && !force) return
+
+    try {
+      const result = await docsApi.fetchDocsTree(projectId.value)
+      applyDocsRepos(result.repos)
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  async function initDocsStructure(repo: string) {
+    if (!projectId.value) return false
+
+    try {
+      const result = await docsApi.initDocs(projectId.value, repo)
+      await refreshDocs(true)
+      if (result.created.length) toast.success(`已创建 ${result.created.length} 个目录`)
+      else toast.info('文档结构已存在')
+      return true
+    } catch (err) {
+      fail(err)
+      return false
+    }
+  }
+
+  async function createDocLibrary(name: string) {
+    if (!projectId.value) return false
+
+    try {
+      const result = await docsApi.createDocLibrary(projectId.value, name)
+      await refreshDocs(true)
+      expandedPaths.value = new Set([...expandedPaths.value, result.docs_root])
+      toast.success('已创建项目文档库')
+      return true
+    } catch (err) {
+      fail(err)
+      return false
+    }
+  }
+
+  async function openFile(path: string) {
+    if (path === CONTROL_PANEL_PATH) {
+      activePath.value = path
+      diffPath.value = null
+      return
+    }
+    if (!projectId.value) return
+
+    const node = resolveNode(path)
+    if (node && node.type !== 'file') return
+
+    if (!tabs.value.some((tab) => tab.path === path)) {
+      tabs.value.push({ path, name: node?.name ?? baseName(path), dirty: false })
+    }
+    activePath.value = path
+    diffPath.value = null
+
+    if (contents.value[path] !== undefined) return
+
+    // 图片等二进制文件不读文本内容，由预览区直接渲染
+    if (isImageFile(path)) {
+      contents.value[path] = ''
+      savedContents.value[path] = ''
+      return
+    }
+
+    loadingFiles.value = new Set([...loadingFiles.value, path])
+    try {
+      const file = await filesApi.readFile(projectId.value, path)
+      contents.value[path] = file.content
+      savedContents.value[path] = file.content
+    } catch (err) {
+      fail(err)
+      closeTab(path)
+    } finally {
+      loadingFiles.value = new Set([...loadingFiles.value].filter((item) => item !== path))
+    }
+  }
+
+  /** 切回固定的控制面板标签；标签缺失时补到最左侧。 */
+  function openControlPanel() {
+    if (!tabs.value.some((tab) => tab.fixed)) {
+      tabs.value = [controlPanelTab(), ...tabs.value]
+    }
+    activePath.value = CONTROL_PANEL_PATH
+    diffPath.value = null
+  }
+
+  function closeTab(path: string) {
+    const index = tabs.value.findIndex((tab) => tab.path === path)
+    if (index === -1) return
+    if (tabs.value[index]?.fixed) return
+
+    tabs.value.splice(index, 1)
+    if (activePath.value === path) {
+      const next = tabs.value[index] ?? tabs.value[index - 1]
+      activePath.value = next?.path ?? null
+    }
+    if (diffPath.value === path) diffPath.value = null
+  }
+
+  function closeOthers(path: string) {
+    tabs.value = tabs.value.filter((tab) => tab.fixed || tab.path === path)
+    activePath.value = path
+    if (diffPath.value !== path) diffPath.value = null
+  }
+
+  function closeTabsToRight(path: string) {
+    const index = tabs.value.findIndex((tab) => tab.path === path)
+    if (index === -1) return
+
+    tabs.value = tabs.value.filter((tab, itemIndex) => tab.fixed || itemIndex <= index)
+    if (!tabs.value.some((tab) => tab.path === activePath.value)) activePath.value = path
+    if (!tabs.value.some((tab) => tab.path === diffPath.value)) diffPath.value = null
+  }
+
+  function closeSavedTabs() {
+    tabs.value = tabs.value.filter((tab) => tab.fixed || tab.dirty)
+    if (!tabs.value.some((tab) => tab.path === activePath.value)) {
+      activePath.value =
+        tabs.value.find((tab) => tab.fixed)?.path ?? tabs.value.at(-1)?.path ?? null
+    }
+    if (!tabs.value.some((tab) => tab.path === diffPath.value)) diffPath.value = null
+  }
+
+  function updateContent(path: string, value: string) {
+    contents.value[path] = value
+    const tab = tabs.value.find((item) => item.path === path)
+    if (tab) tab.dirty = value !== savedContents.value[path]
+  }
+
+  async function saveFile(path: string | null = activePath.value) {
+    if (!path || !projectId.value) return false
+
+    try {
+      await filesApi.writeFile(projectId.value, path, contents.value[path] ?? '')
+      savedContents.value[path] = contents.value[path] ?? ''
+      const tab = tabs.value.find((item) => item.path === path)
+      if (tab) tab.dirty = false
+      return true
+    } catch (err) {
+      fail(err)
+      return false
+    }
+  }
+
+  async function openDocFile(path: string) {
+    if (!projectId.value) return
+
+    const node = resolveDocNode(path)
+    if (node && node.type !== 'file') return
+
+    docsActivePath.value = path
+
+    if (docsContents.value[path] !== undefined) return
+
+    docsLoadingFiles.value = new Set([...docsLoadingFiles.value, path])
+    try {
+      const file = await filesApi.readFile(projectId.value, path)
+      docsContents.value[path] = file.content
+      docsSavedContents.value[path] = file.content
+    } catch (err) {
+      fail(err)
+      if (docsActivePath.value === path) docsActivePath.value = null
+    } finally {
+      docsLoadingFiles.value = new Set(
+        [...docsLoadingFiles.value].filter((item) => item !== path),
+      )
+    }
+  }
+
+  function updateDocContent(path: string, value: string) {
+    docsContents.value[path] = value
+  }
+
+  async function saveDocFile(path: string | null = docsActivePath.value) {
+    if (!path || !projectId.value) return false
+
+    try {
+      await filesApi.writeFile(projectId.value, path, docsContents.value[path] ?? '')
+      docsSavedContents.value[path] = docsContents.value[path] ?? ''
+      return true
+    } catch (err) {
+      fail(err)
+      return false
+    }
+  }
+
+  async function createNode(
+    parent: string | null,
+    type: 'file' | 'directory',
+    name: string,
+    openIn: 'code' | 'docs' = 'code',
+  ): Promise<string | null> {
+    if (!projectId.value) return null
+
+    try {
+      const entry = await filesApi.createEntry(projectId.value, parent ?? '', name, type)
+      if (parent) {
+        expandedPaths.value = new Set([...expandedPaths.value, parent])
+      }
+      await refreshTree()
+      if (type === 'file') {
+        if (openIn === 'docs') await openDocFile(entry.path)
+        else await openFile(entry.path)
+      }
+      return entry.path
+    } catch (err) {
+      fail(err)
+      return null
+    }
+  }
+
+  async function ensureDocsRoot(docsRoot: string): Promise<boolean> {
+    const index = docsRoot.lastIndexOf('/')
+    const parent = index === -1 ? null : docsRoot.slice(0, index)
+    const name = index === -1 ? docsRoot : docsRoot.slice(index + 1)
+    const created = await createNode(parent, 'directory', name)
+    return Boolean(created)
+  }
+
+  /** 文档页创建：文件强制 .md/.txt，文件夹不限；不指定父级时落在根仓库文档根。 */
+  async function createDocNode(
+    parent: string | null,
+    type: 'file' | 'directory',
+    rawName: string,
+  ): Promise<string | null> {
+    const target = parent ?? defaultDocsRoot.value
+    const repo = docRepoOfPath(target)
+    if (repo && !repo.exists) {
+      const created = await ensureDocsRoot(repo.docs_root)
+      if (!created) return null
+    }
+
+    if (type === 'directory') return createNode(target, type, rawName.trim())
+
+    const name = normalizeDocName(rawName)
+    if (!name) {
+      toast.error('只允许创建 .md 或 .txt 文档')
+      return null
+    }
+    return createNode(target, type, name, 'docs')
+  }
+
+  function remapRecord(record: Record<string, string>, remap: (path: string) => string) {
+    const next: Record<string, string> = {}
+    Object.entries(record).forEach(([path, value]) => {
+      next[remap(path)] = value
+    })
+    return next
+  }
+
+  function applyRename(oldPath: string, newPath: string) {
+    const remap = (path: string) =>
+      path === oldPath || path.startsWith(`${oldPath}/`)
+        ? newPath + path.slice(oldPath.length)
+        : path
+
+    contents.value = remapRecord(contents.value, remap)
+    savedContents.value = remapRecord(savedContents.value, remap)
+    docsContents.value = remapRecord(docsContents.value, remap)
+    docsSavedContents.value = remapRecord(docsSavedContents.value, remap)
+    tabs.value = tabs.value.map((tab) => {
+      const path = remap(tab.path)
+      return path === tab.path ? tab : { ...tab, path, name: baseName(path) }
+    })
+    if (activePath.value) activePath.value = remap(activePath.value)
+    if (docsActivePath.value) docsActivePath.value = remap(docsActivePath.value)
+    if (diffPath.value) diffPath.value = remap(diffPath.value)
+    expandedPaths.value = new Set([...expandedPaths.value].map(remap))
+  }
+
+  async function renameNode(path: string, name: string) {
+    if (!projectId.value) return false
+
+    try {
+      const result = await filesApi.renameEntry(projectId.value, path, name)
+      applyRename(path, result.path)
+      await refreshTree()
+      return true
+    } catch (err) {
+      fail(err)
+      return false
+    }
+  }
+
+  async function renameDocNode(path: string, rawName: string): Promise<boolean> {
+    const node = resolveNode(path)
+    if (!node) return false
+
+    if (node.type === 'directory') return renameNode(path, rawName.trim())
+
+    const name = normalizeDocName(rawName)
+    if (!name) {
+      toast.error('只允许重命名为 .md 或 .txt 文档')
+      return false
+    }
+    return renameNode(path, name)
+  }
+
+  async function deleteNode(path: string) {
+    if (!projectId.value) return false
+
+    const node = resolveNode(path)
+    if (!node) return false
+
+    const paths: string[] = []
+    const collect = (item: FileNode) => {
+      paths.push(item.path)
+      item.children?.forEach(collect)
+    }
+    collect(node)
+
+    try {
+      await filesApi.deleteEntry(projectId.value, path)
+      tabs.value = tabs.value.filter((tab) => !paths.includes(tab.path))
+      paths.forEach((item) => {
+        delete contents.value[item]
+        delete savedContents.value[item]
+        delete docsContents.value[item]
+        delete docsSavedContents.value[item]
+      })
+      if (activePath.value && paths.includes(activePath.value)) {
+        activePath.value = tabs.value.at(-1)?.path ?? null
+      }
+      if (docsActivePath.value && paths.includes(docsActivePath.value)) {
+        docsActivePath.value = null
+      }
+      if (diffPath.value && paths.includes(diffPath.value)) diffPath.value = null
+      expandedPaths.value = new Set(
+        [...expandedPaths.value].filter((item) => !paths.includes(item)),
+      )
+      await refreshTree()
+      return true
+    } catch (err) {
+      fail(err)
+      return false
+    }
+  }
+
+  function openCreateDialog(
+    parent: string | null,
+    type: 'file' | 'directory',
+    kind: 'code' | 'docs' = 'code',
+  ) {
+    entryDialog.value = {
+      kind,
+      mode: type === 'file' ? 'create-file' : 'create-directory',
+      parent,
+      path: '',
+      name: kind === 'docs' && type === 'file' ? '未命名.md' : '',
+    }
+
+    if (parent && !expandedPaths.value.has(parent)) {
+      expandedPaths.value = new Set([...expandedPaths.value, parent])
+      persistExpanded()
+    }
+  }
+
+  function openRenameDialog(path: string, kind: 'code' | 'docs' = 'code') {
+    const node = resolveNode(path)
+    if (!node) return
+    entryDialog.value = {
+      kind,
+      mode: 'rename',
+      parent: null,
+      path,
+      name: node.name,
+    }
+  }
+
+  function closeEntryDialog() {
+    if (entryBusy.value) return
+    entryDialog.value = null
+  }
+
+  async function submitEntryDialog(rawName: string) {
+    const dialog = entryDialog.value
+    const name = rawName.trim()
+    if (!dialog || !name) return
+
+    entryBusy.value = true
+    try {
+      let ok = false
+      if (dialog.mode === 'rename') {
+        ok =
+          dialog.kind === 'docs'
+            ? await renameDocNode(dialog.path, name)
+            : await renameNode(dialog.path, name)
+      } else {
+        const type = dialog.mode === 'create-file' ? 'file' : 'directory'
+        const created =
+          dialog.kind === 'docs'
+            ? await createDocNode(dialog.parent, type, name)
+            : await createNode(dialog.parent, type, name)
+        ok = created !== null
+      }
+      if (ok) entryDialog.value = null
+    } finally {
+      entryBusy.value = false
+    }
+  }
+
+  function requestDelete(path: string) {
+    const node = resolveNode(path)
+    if (!node) return
+
+    if (Date.now() < readDeleteSkipUntil()) {
+      void deleteNode(path)
+      return
+    }
+
+    const dirty =
+      tabs.value.some(
+        (tab) => tab.dirty && (tab.path === path || tab.path.startsWith(`${path}/`)),
+      ) ||
+      Object.entries(docsContents.value).some(
+        ([item, value]) =>
+          (item === path || item.startsWith(`${path}/`)) &&
+          value !== (docsSavedContents.value[item] ?? ''),
+      )
+    deleteDialog.value = { path, name: node.name, dirty }
+  }
+
+  function closeDeleteDialog() {
+    if (deleteBusy.value) return
+    deleteDialog.value = null
+  }
+
+  async function confirmDelete(skip: boolean) {
+    const target = deleteDialog.value
+    if (!target) return
+
+    deleteBusy.value = true
+    try {
+      if (skip) rememberDeleteSkip()
+      const ok = await deleteNode(target.path)
+      if (ok) deleteDialog.value = null
+    } finally {
+      deleteBusy.value = false
+    }
+  }
+
+  function copyNode(path: string, mode: 'copy' | 'cut') {
+    if (!resolveNode(path)) return
+    clipboard.value = { path, mode }
+    toast.success(mode === 'copy' ? '已复制' : '已剪切')
+  }
+
+  async function pasteNode(target: string | null) {
+    if (!projectId.value || !clipboard.value) return false
+
+    const { path, mode } = clipboard.value
+    const apiMode = mode === 'cut' ? 'move' : 'copy'
+
+    try {
+      const result = await filesApi.transferEntry(projectId.value, path, target ?? '', apiMode)
+      if (mode === 'cut') {
+        applyRename(path, result.path)
+        clipboard.value = null
+      }
+      if (target) {
+        expandedPaths.value = new Set([...expandedPaths.value, target])
+      }
+      await refreshTree()
+      return true
+    } catch (err) {
+      fail(err)
+      return false
+    }
+  }
+
+  function toggleExpanded(path: string) {
+    const next = new Set(expandedPaths.value)
+    if (next.has(path)) next.delete(path)
+    else next.add(path)
+    expandedPaths.value = next
+    persistExpanded()
+  }
+
+  function collapseAll() {
+    expandedPaths.value = new Set()
+    persistExpanded()
+  }
+
+  function openTreeMenu(event: MouseEvent, path: string | null) {
+    event.preventDefault()
+    treeMenu.value = {
+      x: Math.min(event.clientX, window.innerWidth - 200),
+      y: Math.min(event.clientY, window.innerHeight - 340),
+      path,
+    }
+  }
+
+  function closeTreeMenu() {
+    treeMenu.value = null
+  }
+
+  function openDiff(path: string) {
+    if (!resolveNode(path)) return
+    diffPath.value = path
+  }
+
+  function closeDiff() {
+    diffPath.value = null
+  }
+
+  return {
+    projectId,
+    tree,
+    expandedPaths,
+    contents,
+    tabs,
+    activePath,
+    activeTab,
+    activeContent,
+    activeFileLoading,
+    docsActivePath,
+    docsActiveContent,
+    docsActiveLoading,
+    docsDirty,
+    loadingTree,
+    docsTree,
+    docRepos,
+    defaultDocsRoot,
+    activeDocRepo,
+    docsLoaded,
+    loadingDocs,
+    clipboard,
+    treeMenu,
+    diffPath,
+    diffNode,
+    diffOriginal,
+    diffModified,
+    entryDialog,
+    entryBusy,
+    deleteDialog,
+    deleteBusy,
+    nodeAt,
+    resolveNode,
+    resolveDocNode,
+    docRepoOfPath,
+    isDocAssetsPath,
+    loadProject,
+    refreshTree,
+    loadDocs,
+    refreshDocs,
+    initDocsStructure,
+    createDocLibrary,
+    openFile,
+    openControlPanel,
+    closeTab,
+    closeOthers,
+    closeTabsToRight,
+    closeSavedTabs,
+    updateContent,
+    saveFile,
+    openDocFile,
+    updateDocContent,
+    saveDocFile,
+    createNode,
+    createDocNode,
+    renameNode,
+    renameDocNode,
+    deleteNode,
+    openCreateDialog,
+    openRenameDialog,
+    closeEntryDialog,
+    submitEntryDialog,
+    requestDelete,
+    closeDeleteDialog,
+    confirmDelete,
+    copyNode,
+    pasteNode,
+    toggleExpanded,
+    collapseAll,
+    openTreeMenu,
+    closeTreeMenu,
+    openDiff,
+    closeDiff,
+  }
+})

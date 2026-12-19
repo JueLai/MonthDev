@@ -1,0 +1,24 @@
+# 本地运行环境与工作区数据
+Env/
+WorkSpace/
+.screenshots/
+.trae/
+
+# 后端运行时数据与密钥
+/.env
+/data/
+
+# 前端依赖与构建产物
+MonthDev/node_modules/
+MonthDev/dist/
+
+# Node 后端
+Backend/node_modules/
+Backend/dist/
+Backend/*.log
+
+# Spike 验证工程（本地实验，不纳入版本控制）
+MonthDev/Spike/
+
+# 日志
+*.log

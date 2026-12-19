@@ -1,0 +1,140 @@
+:root {
+  color-scheme: light;
+
+  /* 画布与表面 */
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-muted: #f2f4f6;
+  --surface-hover: #eef1f5;
+  --surface-active: #e4e8ee;
+
+  /* 文本 */
+  --text: #0f1115;
+  --text-muted: #4a5160;
+  --text-subtle: #6b7280;
+  --text-disabled: #9aa1ad;
+
+  /* 描边 */
+  --border: #e3e6ea;
+  --border-strong: #cbd2da;
+
+  /* 强调色 */
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eef4ff;
+  --accent-line: #c9e6f3;
+  --accent-text: #1d4ed8;
+
+  /* 语义色 */
+  --success: #12805c;
+  --success-soft: #e8f5ec;
+  --success-line: #d2e5d6;
+  --warning: #b54708;
+  --warning-soft: #fdf1e7;
+  --warning-line: #f0dcbb;
+  --danger: #b42318;
+  --danger-soft: #fdecec;
+  --danger-line: #f5c6c0;
+  --info: #0b6e94;
+  --info-soft: #eaf5fb;
+
+  /* 分类色（协议/状态/类型标记） */
+  --cat-blue: #5b8fd1;
+  --cat-green: #4fa87a;
+  --cat-amber: #c4933f;
+  --cat-purple: #8250df;
+  --cat-neutral: #8f8b83;
+
+  /* 深色实心块（主按钮、选中态） */
+  --solid-bg: #16181d;
+  --solid-bg-hover: #2a2d33;
+  --solid-bg-active: #0a0c0f;
+  --solid-text: #ffffff;
+
+  /* 反色区域（顶部栏、Tooltip） */
+  --inverse-bg: #1b1d21;
+  --inverse-bg-hover: #2c3037;
+  --inverse-border: #0f1115;
+  --inverse-text: #f2f4f7;
+  --inverse-text-muted: rgba(242, 244, 247, 0.66);
+  --inverse-surface: rgba(242, 244, 247, 0.12);
+  --inverse-surface-strong: rgba(242, 244, 247, 0.18);
+
+  /* 阴影与遮罩 */
+  --shadow-1: 0 1px 2px rgba(15, 15, 15, 0.06);
+  --shadow-2: 0 8px 24px rgba(15, 15, 15, 0.12);
+  --shadow-bar: 0 6px 16px -12px rgba(15, 15, 15, 0.45);
+  --mask: rgba(15, 15, 15, 0.32);
+
+  /* 其它 */
+  --code-bg: #f2f4f6;
+  --scrollbar: rgba(15, 17, 21, 0.22);
+  --scrollbar-hover: rgba(15, 17, 21, 0.34);
+
+  --font-sans: 'Inter', -apple-system, 'Segoe UI', 'PingFang SC', sans-serif;
+  --font-mono: ui-monospace, 'JetBrains Mono', Consolas, monospace;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #14161a;
+  --surface: #1b1e24;
+  --surface-muted: #21252c;
+  --surface-hover: #262b33;
+  --surface-active: #2e343d;
+
+  --text: #e8eaee;
+  --text-muted: #a2aab6;
+  --text-subtle: #7f8794;
+  --text-disabled: #5b636e;
+
+  --border: #2b3039;
+  --border-strong: #3b424d;
+
+  --accent: #5b8def;
+  --accent-hover: #7aa5f5;
+  --accent-soft: rgba(91, 141, 239, 0.16);
+  --accent-line: rgba(91, 141, 239, 0.45);
+  --accent-text: #8fb8ff;
+
+  --success: #4cc38a;
+  --success-soft: rgba(76, 195, 138, 0.14);
+  --success-line: rgba(76, 195, 138, 0.42);
+  --warning: #e0a45a;
+  --warning-soft: rgba(224, 164, 90, 0.14);
+  --warning-line: rgba(224, 164, 90, 0.42);
+  --danger: #f0736a;
+  --danger-soft: rgba(240, 115, 106, 0.14);
+  --danger-line: rgba(240, 115, 106, 0.45);
+  --info: #6cb6d9;
+  --info-soft: rgba(108, 182, 217, 0.14);
+
+  --cat-blue: #7faee8;
+  --cat-green: #5fc394;
+  --cat-amber: #d9a952;
+  --cat-purple: #a982f0;
+  --cat-neutral: #858c97;
+
+  --solid-bg: #e9ecf1;
+  --solid-bg-hover: #ffffff;
+  --solid-bg-active: #cfd6df;
+  --solid-text: #14161a;
+
+  --inverse-bg: #0e1014;
+  --inverse-bg-hover: #191c21;
+  --inverse-border: #05070a;
+  --inverse-text: #e8eaee;
+  --inverse-text-muted: rgba(232, 234, 238, 0.62);
+  --inverse-surface: rgba(232, 234, 238, 0.1);
+  --inverse-surface-strong: rgba(232, 234, 238, 0.16);
+
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 8px 28px rgba(0, 0, 0, 0.55);
+  --shadow-bar: 0 6px 16px -12px rgba(0, 0, 0, 0.8);
+  --mask: rgba(0, 0, 0, 0.6);
+
+  --code-bg: #21252c;
+  --scrollbar: rgba(232, 234, 238, 0.18);
+  --scrollbar-hover: rgba(232, 234, 238, 0.3);
+}
