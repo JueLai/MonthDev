@@ -11,13 +11,19 @@ import { parseBody } from '../lib/validate.js'
 import * as aiModels from '../services/aiModels.js'
 import * as chatService from '../services/agents/chat.js'
 import * as chatSessions from '../services/agents/chatSessions.js'
+import { removeTurnCheckpoints } from '../services/agents/checkpoints.js'
+import { previewRewind, rewindSession } from '../services/agents/rewind.js'
 import type { Dict } from '../services/agents/types.js'
+import { projectPath } from '../services/projects.js'
+import { listSkills, toSkillSummary } from '../services/skills/loader.js'
 
 const AdvancedSchema = z.object({
   temperature: z.number().min(0).max(2).nullable().optional(),
   top_p: z.number().min(0).max(1).nullable().optional(),
   max_tokens: z.number().int().min(1).max(200_000).nullable().optional(),
   context_window: z.number().int().min(1000).max(2_000_000).nullable().optional(),
+  compact_ratio: z.number().min(0.3).max(0.95).nullable().optional(),
+  compact_tokens: z.number().int().min(1000).max(2_000_000).nullable().optional(),
   thinking: z.enum(['', 'enabled', 'disabled']).optional(),
   reasoning_effort: z.enum(['', 'high', 'max']).optional(),
 })
@@ -47,13 +53,30 @@ const ApprovalSchema = z.object({ approved: z.boolean() })
 
 const ImageSchema = z.string().max(8_000_000)
 
+const ReferenceSchema = z.object({
+  type: z.enum(['file', 'selection']),
+  path: z.string().min(1).max(500),
+  start_line: z.number().int().min(1).optional(),
+  end_line: z.number().int().min(1).optional(),
+  content: z.string().max(20_000).optional(),
+})
+
 const ChatSchema = z.object({
   message: z.string(),
   images: z.array(ImageSchema).max(6).default([]),
+  references: z.array(ReferenceSchema).max(20).default([]),
   mode: z.enum(['agent', 'chat']).default('agent'),
   approval_mode: z.enum(['auto', 'ask']).default('ask'),
   model_id: z.string().default(''),
   session_id: z.string().max(64).default(''),
+  skill_id: z.string().max(200).default(''),
+  active_file: z.string().max(500).default(''),
+  edit_message_id: z.string().max(64).default(''),
+})
+
+const RewindSchema = z.object({
+  message_id: z.string().min(1).max(64),
+  restore_code: z.boolean().default(true),
 })
 
 const SessionCreateSchema = z.object({
@@ -67,8 +90,16 @@ const SessionPatchSchema = z.object({
   title: z.string().min(1).max(120),
 })
 
+const SessionPinSchema = z.object({
+  pinned: z.boolean(),
+})
+
 const SessionForkSchema = z.object({
   message_id: z.string().max(64).optional(),
+})
+
+const SessionCompactSchema = z.object({
+  model_id: z.string().max(120).default(''),
 })
 
 const RetrySchema = z.object({
@@ -105,6 +136,8 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
       top_p: body.top_p,
       max_tokens: body.max_tokens,
       context_window: body.context_window,
+      compact_ratio: body.compact_ratio,
+      compact_tokens: body.compact_tokens,
       thinking: body.thinking,
       reasoning_effort: body.reasoning_effort,
     })
@@ -133,6 +166,11 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(204).send()
   })
 
+  app.get('/projects/:projectId/skills', async (request) => {
+    const { projectId } = request.params as { projectId: string }
+    return listSkills(projectPath(projectId)).map(toSkillSummary)
+  })
+
   app.get('/projects/:projectId/chat/sessions', async (request) => {
     const { projectId } = request.params as { projectId: string }
     return chatSessions.listSessions(projectId)
@@ -155,6 +193,12 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     return chatSessions.renameSession(sessionId, body.title)
   })
 
+  app.patch('/chat/sessions/:sessionId/pinned', async (request) => {
+    const { sessionId } = request.params as { sessionId: string }
+    const body = parseBody(SessionPinSchema, request.body ?? {})
+    return chatSessions.setSessionPinned(sessionId, body.pinned)
+  })
+
   app.delete('/chat/sessions/:sessionId', async (request, reply) => {
     const { sessionId } = request.params as { sessionId: string }
     await chatSessions.deleteSession(sessionId)
@@ -165,6 +209,12 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     const { sessionId } = request.params as { sessionId: string }
     const body = parseBody(SessionForkSchema, request.body ?? {})
     return reply.code(201).send(chatSessions.forkSession(sessionId, body.message_id ?? ''))
+  })
+
+  app.post('/chat/sessions/:sessionId/compact', async (request) => {
+    const { sessionId } = request.params as { sessionId: string }
+    const body = parseBody(SessionCompactSchema, request.body ?? {})
+    return chatService.compactSession(sessionId, body.model_id)
   })
 
   app.get('/chat/attachments/:sessionId/:file', async (request, reply) => {
@@ -181,6 +231,20 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
       .type(chatSessions.attachmentMime(file))
       .header('Cache-Control', 'private, max-age=86400')
       .send(data)
+  })
+
+  app.get('/chat/sessions/:sessionId/rewind-preview', async (request) => {
+    const { sessionId } = request.params as { sessionId: string }
+    const query = request.query as { message_id?: string }
+    const messageId = String(query?.message_id ?? '').trim()
+    if (!messageId) throw new HttpError(400, '缺少 message_id')
+    return previewRewind(sessionId, messageId)
+  })
+
+  app.post('/chat/sessions/:sessionId/rewind', async (request) => {
+    const { sessionId } = request.params as { sessionId: string }
+    const body = parseBody(RewindSchema, request.body ?? {})
+    return rewindSession(sessionId, body.message_id, body.restore_code)
   })
 
   app.post('/chat/approvals/:approvalId', async (request, reply) => {
@@ -212,18 +276,25 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     chatSessions.assertSessionProject(body.session_id, projectId)
     chatService.assertModelReady(body.model_id)
     chatService.assertSessionIdle(body.session_id)
-    const target = chatSessions.prepareRetry(body.session_id, body.message_id)
+    const target = chatSessions.getRetryTarget(body.session_id, body.message_id)
     const payload: Dict = {
       message: target.message,
       images: target.images,
+      references: target.references,
       mode: body.mode,
       approval_mode: body.approval_mode,
       model_id: body.model_id,
       session_id: body.session_id,
+      skill_id: target.skill?.id ?? '',
+      active_file: target.skill?.active_file ?? '',
     }
 
+    // 先通过流创建的全部校验，再截断旧消息，避免重试启动失败时丢失原对话
     const controller = new AbortController()
     const frames = chatService.startStream(projectId, payload, controller.signal)
+    const removedTurns = chatSessions.listUserMessageIdsFrom(body.session_id, target.userSeq)
+    chatSessions.truncateFromUserMessage(body.session_id, target.userSeq)
+    removeTurnCheckpoints(body.session_id, removedTurns)
     beginSse(reply, controller)
     try {
       await pipeSse(reply, frames)

@@ -27,6 +27,9 @@ export function buildAgentSystemPrompt(
   const rules: string[] = []
   if (can('list_files') || can('read_file') || can('search_code')) {
     rules.push('先使用读取与搜索工具了解代码现状，不要凭猜测回答或改动。')
+    rules.push(
+      '大文件先 search_code 定位，再用 read_file 的 start_line/end_line 分批读取；返回 has_more 时按 hint 从 start_line 继续读取。'
+    )
   }
   if (can('write_file') || can('apply_patch') || can('delete_file')) {
     rules.push('只修改 scope 中列出的模块或文件；outOfScope 明确排除的内容不要碰，改动保持最小。')
@@ -71,6 +74,23 @@ export function initialUserMessage(): string {
   return '开始执行这张任务卡。先读相关代码，再按验收项推进；完成后调用 finish。'
 }
 
+/** 技能提示词段落：在基础提示词之后追加技能说明与执行方法。 */
+export function buildSkillPromptSection(skill: {
+  id?: string
+  name: string
+  description: string
+  instructions: string
+}): string {
+  const name = skill.name.trim() || skill.id || 'skill'
+  const description = skill.description.trim()
+  const instructions = skill.instructions.trim()
+  const parts = [`## 当前技能：${name}`]
+  if (description) parts.push(`技能说明：${description}`)
+  if (instructions) parts.push(`技能执行方法：\n${instructions}`)
+  parts.push('请在遵循整体工作规则与安全限制的前提下，优先按以上技能方法完成任务。')
+  return parts.join('\n\n')
+}
+
 /** 代码页右侧 AI 助手：Chat 只读问答，Agent 可改代码并执行命令。 */
 export function buildChatPrompt(
   mode: string,
@@ -88,19 +108,21 @@ export function buildChatPrompt(
     rules =
       '1. 使用 list_files / read_file / search_code / git_status / git_diff 了解代码。\n' +
       '2. 不要假设文件内容，先读取再回答。\n' +
-      '3. 回答保持简洁，必要时给出可复制的代码片段。\n' +
-      '4. 用中文回答。'
+      '3. 用户引用的文件只提供路径，不包含文件内容，需要时用 read_file 读取；大文件先用 search_code 定位，再用 start_line/end_line 分批读取，返回 has_more 时按 hint 继续。\n' +
+      '4. 回答保持简洁，必要时给出可复制的代码片段。\n' +
+      '5. 用中文回答。'
   } else {
     ability =
       '当前是 Agent 模式：你可以读取代码、修改文件、执行命令来完成任务。' +
       '危险操作（写文件、删除文件、执行命令）可能需要用户审批，被拒绝时不要重复尝试。'
     rules =
       '1. 先使用 list_files / read_file / search_code 了解代码，再进行修改。\n' +
-      '2. 修改文件优先使用 apply_patch 做最小改动，确有必要才整体写入。\n' +
-      '3. 命令必须是当前 Shell 可用的一次性命令，不要启动交互式或长期运行的服务。\n' +
-      '4. 每次工具调用后检查结果，失败时调整方案，不要重复同样的失败调用。\n' +
-      '5. 不要读取 .env、密钥、SSH 私钥等敏感文件，不要访问工作区外的路径。\n' +
-      '6. 完成后用中文简要说明改动内容与验证结果。'
+      '2. 用户引用的文件只提供路径，不包含文件内容；大文件先用 search_code 定位，再用 read_file 的 start_line/end_line 分批读取，返回 has_more 时按 hint 从 start_line 继续读取。\n' +
+      '3. 修改文件优先使用 apply_patch 做最小改动，确有必要才整体写入。\n' +
+      '4. 命令必须是当前 Shell 可用的一次性命令，不要启动交互式或长期运行的服务。\n' +
+      '5. 每次工具调用后检查结果，失败时调整方案，不要重复同样的失败调用。\n' +
+      '6. 不要读取 .env、密钥、SSH 私钥等敏感文件，不要访问工作区外的路径。\n' +
+      '7. 完成后用中文简要说明改动内容与验证结果。'
   }
 
   return `你是嵌入在 MonthDev 代码编辑器里的 AI 助手。${ability}

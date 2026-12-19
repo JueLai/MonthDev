@@ -11,6 +11,7 @@ import path from 'node:path'
 
 import { settings } from '../../config.js'
 import type { CommandResult, ProcessRunner } from '../execution/index.js'
+import { backupFile } from './checkpoints.js'
 import { toolOutcome, type Dict, type ToolOutcome } from './types.js'
 
 const IGNORED_DIRS = new Set([...settings.ignoredDirs, '.git'])
@@ -23,6 +24,10 @@ const SENSITIVE_NAMES = new Set([
   'id_ed25519',
 ])
 const SENSITIVE_SUFFIXES = new Set(['.pem', '.key', '.pfx', '.p12'])
+/** read_file 单次默认最多返回的行数 */
+const READ_FILE_MAX_LINES = 200
+/** read_file 单次返回内容的最大字符数，避免单行超长文件一次撑爆上下文 */
+const READ_FILE_MAX_CHARS = 24_000
 
 export const TOOL_DEFS: Dict[] = [
   {
@@ -44,13 +49,14 @@ export const TOOL_DEFS: Dict[] = [
     type: 'function',
     function: {
       name: 'read_file',
-      description: 'Read a UTF-8 text file inside the workspace.',
+      description:
+        'Read a UTF-8 text file inside the workspace. Each call returns at most 200 lines or 24000 chars. Check has_more and continue with start_line from hint when needed.',
       parameters: {
         type: 'object',
         properties: {
           path: { type: 'string' },
-          start_line: { type: 'integer', minimum: 1 },
-          end_line: { type: 'integer', minimum: 1 },
+          start_line: { type: 'integer', minimum: 1, description: '1-based first line, default 1' },
+          end_line: { type: 'integer', minimum: 1, description: '1-based last line, optional' },
         },
         required: ['path'],
       },
@@ -296,6 +302,8 @@ export interface ToolContext {
   runner: ProcessRunner
   /** 外部停止信号：用于中止正在执行的命令 */
   signal?: AbortSignal
+  /** 代码页对话的文件检查点归属（会话 + 本轮用户消息） */
+  checkpoint?: { sessionId: string; messageId: string }
   acceptance: Dict[]
   changed_files: Set<string>
   decisions: Dict[]
@@ -313,6 +321,7 @@ export function createToolContext(init: {
   task?: Dict
   runner: ProcessRunner
   signal?: AbortSignal
+  checkpoint?: { sessionId: string; messageId: string }
   acceptance?: Dict[]
   changed_files?: Set<string>
   decisions?: Dict[]
@@ -324,6 +333,7 @@ export function createToolContext(init: {
     task: init.task ?? {},
     runner: init.runner,
     signal: init.signal,
+    checkpoint: init.checkpoint,
     acceptance: init.acceptance ?? [],
     changed_files: init.changed_files ?? new Set<string>(),
     decisions: init.decisions ?? [],
@@ -390,6 +400,45 @@ function readText(target: string): string {
     return readFileSync(target, 'utf8')
   } catch (error) {
     throw new ToolError(`读取文件失败：${(error as Error).message}`)
+  }
+}
+
+/** 修改文件前写入检查点；备份失败不阻塞执行，仅记录告警。 */
+function checkpointBeforeWrite(ctx: ToolContext, target: string): void {
+  if (!ctx.checkpoint) return
+  try {
+    backupFile({
+      sessionId: ctx.checkpoint.sessionId,
+      messageId: ctx.checkpoint.messageId,
+      root: ctx.root,
+      target,
+    })
+  } catch (error) {
+    console.warn(`[checkpoint] 备份失败：${target}：${(error as Error).message}`)
+  }
+}
+
+export interface WorkspaceFileText {
+  path: string
+  content: string
+  truncated: boolean
+}
+
+/** 读取工作区内文本文件供技能上下文注入，复用路径沙箱与敏感文件限制。 */
+export function readWorkspaceFile(
+  root: string,
+  relative: string,
+  maxChars = 20_000
+): WorkspaceFileText {
+  const target = resolvePath(root, relative)
+  const content = readText(target)
+  const truncated = content.length > maxChars
+  return {
+    path: relativePath(root, target) || relative,
+    content: truncated
+      ? `${content.slice(0, maxChars)}\n...[已截断 ${content.length - maxChars} 字符]`
+      : content,
+    truncated,
   }
 }
 
@@ -775,21 +824,68 @@ export async function executeTool(
       const target = resolvePath(ctx.root, String(args.path ?? ''))
       const content = readText(target)
       const lines = splitLines(content)
-      const start = Math.max(1, Number(args.start_line ?? 0) || 1)
-      const end = Math.max(start, Math.min(Number(args.end_line ?? 0) || lines.length, lines.length))
-      const selected = lines.slice(start - 1, end).join('\n')
       const relative = relativePath(ctx.root, target)
+      const total = lines.length
+      if (total === 0) {
+        return toolOutcome({
+          result: {
+            path: relative,
+            content: '',
+            line_count: 0,
+            start_line: 0,
+            end_line: 0,
+            has_more: false,
+          },
+          tool,
+          title,
+          summary: `${relative} · 空文件`,
+          detail: { path: relative },
+        })
+      }
+
+      const start = Math.max(1, Math.min(Number(args.start_line ?? 0) || 1, total))
+      const requestedEnd = Math.max(start, Math.min(Number(args.end_line ?? 0) || total, total))
+      // 单次读取同时受行数与字符预算限制，超出时返回 has_more 交给模型继续分批读取
+      const lineLimitedEnd = Math.min(requestedEnd, start + READ_FILE_MAX_LINES - 1)
+      const selectedLines: string[] = []
+      let usedChars = 0
+      let end = start - 1
+      let truncatedLine = false
+      for (let index = start - 1; index < lineLimitedEnd; index += 1) {
+        const line = lines[index] ?? ''
+        const extra = selectedLines.length === 0 ? line.length : line.length + 1
+        if (selectedLines.length > 0 && usedChars + extra > READ_FILE_MAX_CHARS) break
+        if (selectedLines.length === 0 && line.length > READ_FILE_MAX_CHARS) {
+          selectedLines.push(line.slice(0, READ_FILE_MAX_CHARS))
+          usedChars = READ_FILE_MAX_CHARS
+          end = index + 1
+          truncatedLine = true
+          break
+        }
+        selectedLines.push(line)
+        usedChars += extra
+        end = index + 1
+      }
+
+      const selected = selectedLines.join('\n')
+      const hasMore = end < total
+      const hint = hasMore
+        ? `还有内容未显示，请用 start_line=${end + 1} 继续读取（文件共 ${total} 行）`
+        : ''
       return toolOutcome({
         result: {
           path: relative,
           content: selected,
-          line_count: lines.length,
+          line_count: total,
           start_line: start,
           end_line: end,
+          has_more: hasMore,
+          ...(hint ? { hint } : {}),
+          ...(truncatedLine ? { truncated_line: true } : {}),
         },
         tool,
         title,
-        summary: `${relative} · ${start}-${end} 行`,
+        summary: `${relative} · ${start}-${end} 行${hasMore ? `（共 ${total} 行）` : ''}`,
         detail: { path: relative },
       })
     }
@@ -858,6 +954,7 @@ export async function executeTool(
         throw new ToolError('写入内容过大')
       }
       const old = existsSync(target) ? readText(target) : ''
+      checkpointBeforeWrite(ctx, target)
       mkdirSync(path.dirname(target), { recursive: true })
       writeFileSync(target, content, 'utf8')
       const relative = relativePath(ctx.root, target)
@@ -882,6 +979,7 @@ export async function executeTool(
       const occurrences = old.split(oldText).length - 1
       if (occurrences !== 1) throw new ToolError(`old_text 出现 ${occurrences} 次，必须唯一匹配`)
       const content = old.replace(oldText, newText)
+      checkpointBeforeWrite(ctx, target)
       writeFileSync(target, content, 'utf8')
       const relative = relativePath(ctx.root, target)
       ctx.changed_files.add(relative)
@@ -903,6 +1001,7 @@ export async function executeTool(
       if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止删除')
       const old = readText(target)
       const relative = relativePath(ctx.root, target)
+      checkpointBeforeWrite(ctx, target)
       unlinkSync(target)
       ctx.changed_files.add(relative)
       const { diff, additions, deletions } = buildDiff(old, '', relative)

@@ -6,15 +6,15 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 
-import { and, asc, desc, eq, gte, lt, max, ne, or } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gt, gte, lt, max, ne, or } from 'drizzle-orm'
 
 import { settings } from '../../config.js'
 import { db } from '../../db/client.js'
 import { aiChatMessages, aiChatSessions, projects } from '../../db/schema.js'
 import { HttpError } from '../../lib/errors.js'
+import { copyTurnCheckpoint, removeSessionCheckpoints } from './checkpoints.js'
 import type { Dict } from './types.js'
 
-const MAX_HISTORY = 40
 const SESSION_ID_RE = /^[a-f0-9]{32}$/
 const IMAGE_FILE_RE = /^[a-f0-9]{16}\.(png|jpg|webp|gif)$/
 
@@ -53,6 +53,10 @@ export interface ChatSessionDto {
   approval_mode: string
   tokens_in: number
   tokens_out: number
+  pinned: boolean
+  context_summary_seq: number
+  context_summary_tokens: number
+  context_compressed_at: string
   created_at: string
   updated_at: string
 }
@@ -82,9 +86,92 @@ export interface ChatSessionDetail extends ChatSessionDto {
 }
 
 export interface HistoryItem {
+  seq: number
   role: 'user' | 'assistant'
   content: string
   images: string[]
+}
+
+/** 用户消息中主动引用的文件或代码选区。 */
+export interface ChatReference {
+  type: 'file' | 'selection'
+  path: string
+  start_line?: number
+  end_line?: number
+  content?: string
+}
+
+/** 本轮显式使用的技能，随用户消息落库以便历史回放与重试。 */
+export interface ChatSkillRef {
+  id: string
+  name: string
+  slash?: string
+  active_file?: string
+}
+
+function collectSkill(blocks: unknown): ChatSkillRef | null {
+  if (!Array.isArray(blocks)) return null
+  for (const raw of blocks) {
+    if (!raw || typeof raw !== 'object') continue
+    const block = raw as Dict
+    if (block.type !== 'skill') continue
+    const id = String(block.id ?? '').trim()
+    const name = String(block.name ?? '').trim()
+    if (!id || !name) continue
+    const skill: ChatSkillRef = { id, name }
+    const slash = String(block.slash ?? '').trim()
+    if (slash) skill.slash = slash
+    const activeFile = String(block.active_file ?? '').trim()
+    if (activeFile) skill.active_file = activeFile
+    return skill
+  }
+  return null
+}
+
+function collectReferences(blocks: unknown): ChatReference[] {
+  if (!Array.isArray(blocks)) return []
+  const result: ChatReference[] = []
+  for (const raw of blocks) {
+    if (!raw || typeof raw !== 'object') continue
+    const block = raw as Dict
+    if (block.type !== 'reference' || !block.ref || typeof block.ref !== 'object') continue
+    const ref = block.ref as Dict
+    const type = ref.type === 'selection' ? 'selection' : ref.type === 'file' ? 'file' : ''
+    const refPath = String(ref.path ?? '').trim()
+    if (!type || !refPath) continue
+    const item: ChatReference = { type, path: refPath }
+    if (typeof ref.start_line === 'number') item.start_line = ref.start_line
+    if (typeof ref.end_line === 'number') item.end_line = ref.end_line
+    if (typeof ref.content === 'string' && ref.content) item.content = ref.content
+    result.push(item)
+  }
+  return result
+}
+
+function referenceBlocks(references: ChatReference[]): Dict[] {
+  return references.map((ref) => ({ type: 'reference', ref }))
+}
+
+/** 把引用上下文拼到用户消息后面，供模型理解文件路径与选区代码。 */
+export function formatMessageWithReferences(message: string, references: ChatReference[]): string {
+  if (references.length === 0) return message
+  const lines: string[] = [message, '', '【用户引用的上下文】']
+  for (const ref of references) {
+    if (ref.type === 'file') {
+      lines.push(`- 引用文件：${ref.path}（如需查看内容请读取该文件）`)
+      continue
+    }
+    const start = ref.start_line ?? 0
+    const end = ref.end_line ?? start
+    const range = start ? `（第 ${start}-${end} 行）` : ''
+    lines.push(`- 引用代码选区：${ref.path}${range}`)
+    if (ref.content) {
+      const ext = ref.path.includes('.') ? ref.path.split('.').pop() ?? '' : ''
+      lines.push('```' + ext, ref.content, '```')
+    }
+  }
+  lines.push('以上引用内容由用户主动提供，请结合它们理解和回答用户问题。')
+  return lines.join('\n')
 }
 
 function nowIso(): string {
@@ -115,6 +202,10 @@ function sessionToDto(row: SessionRow): ChatSessionDto {
     approval_mode: row.approvalMode,
     tokens_in: row.tokensIn,
     tokens_out: row.tokensOut,
+    pinned: Boolean(row.pinned),
+    context_summary_seq: row.contextSummarySeq,
+    context_summary_tokens: row.contextSummaryTokens,
+    context_compressed_at: row.contextCompressedAt,
     created_at: row.createdAt,
     updated_at: row.updatedAt,
   }
@@ -247,6 +338,11 @@ export function createSession(
     approvalMode: input.approval_mode === 'auto' ? 'auto' : 'ask',
     tokensIn: 0,
     tokensOut: 0,
+    pinned: false,
+    contextSummary: '',
+    contextSummarySeq: 0,
+    contextSummaryTokens: 0,
+    contextCompressedAt: '',
     createdAt: timestamp,
     updatedAt: timestamp,
   }
@@ -260,7 +356,7 @@ export function listSessions(projectId: string): ChatSessionDto[] {
     .select()
     .from(aiChatSessions)
     .where(eq(aiChatSessions.projectId, projectId))
-    .orderBy(desc(aiChatSessions.updatedAt))
+    .orderBy(desc(aiChatSessions.pinned), desc(aiChatSessions.updatedAt))
     .all()
     .map(sessionToDto)
 }
@@ -297,11 +393,23 @@ export function renameSession(sessionId: string, title: string): ChatSessionDto 
   return sessionToDto({ ...row, title: value, updatedAt })
 }
 
+/** 设置会话置顶状态，不改变最近更新时间以免影响同组内排序。 */
+export function setSessionPinned(sessionId: string, pinned: boolean): ChatSessionDto {
+  const row = findSessionRow(sessionId)
+  if (!row) throw new HttpError(404, '会话不存在')
+  db.update(aiChatSessions)
+    .set({ pinned })
+    .where(eq(aiChatSessions.id, sessionId))
+    .run()
+  return sessionToDto({ ...row, pinned })
+}
+
 export async function deleteSession(sessionId: string): Promise<void> {
   const row = findSessionRow(sessionId)
   if (!row) throw new HttpError(404, '会话不存在')
   db.delete(aiChatSessions).where(eq(aiChatSessions.id, sessionId)).run()
   await rm(sessionDir(sessionId), { recursive: true, force: true })
+  removeSessionCheckpoints(sessionId)
 }
 
 // ------------------------------------------------------------ 消息
@@ -314,10 +422,13 @@ export interface PrepareTurnInput {
   modelId: string
   mode: string
   approvalMode: string
+  references?: ChatReference[]
+  skill?: ChatSkillRef | null
 }
 
 export interface TurnHandle {
   sessionId: string
+  userMessageId: string
   assistantMessageId: string
   /** 会话新建或标题为空时，需要由 AI 生成默认标题。 */
   needsTitle: boolean
@@ -354,6 +465,7 @@ export async function prepareTurn(input: PrepareTurnInput): Promise<TurnHandle> 
 
   const refs = await saveImages(input.sessionId, input.images)
   const timestamp = nowIso()
+  const userId = newSessionId()
   const assistantId = newSessionId()
   let needsTitle = false
 
@@ -365,12 +477,13 @@ export async function prepareTurn(input: PrepareTurnInput): Promise<TurnHandle> 
       .get()
 
     needsTitle = !current || !current.title
+    const titleHint = input.message || input.skill?.name || ''
     if (!current) {
       tx.insert(aiChatSessions)
         .values({
           id: input.sessionId,
           projectId: input.projectId,
-          title: autoTitle(input.message, refs.length > 0),
+          title: autoTitle(titleHint, refs.length > 0),
           modelId: input.modelId,
           mode: input.mode,
           approvalMode: input.approvalMode,
@@ -387,7 +500,7 @@ export async function prepareTurn(input: PrepareTurnInput): Promise<TurnHandle> 
         approvalMode: input.approvalMode,
         updatedAt: timestamp,
       }
-      if (!current.title) patch.title = autoTitle(input.message, refs.length > 0)
+      if (!current.title) patch.title = autoTitle(titleHint, refs.length > 0)
       tx.update(aiChatSessions).set(patch).where(eq(aiChatSessions.id, input.sessionId)).run()
     }
 
@@ -400,13 +513,16 @@ export async function prepareTurn(input: PrepareTurnInput): Promise<TurnHandle> 
 
     tx.insert(aiChatMessages)
       .values({
-        id: newSessionId(),
+        id: userId,
         sessionId: input.sessionId,
         seq: userSeq,
         role: 'user',
         content: input.message,
         images: refs as unknown as Dict[],
-        blocks: [],
+        blocks: [
+          ...referenceBlocks(input.references ?? []),
+          ...(input.skill ? [{ type: 'skill', ...input.skill }] : []),
+        ],
         status: 'done',
         error: '',
         modelId: input.modelId,
@@ -443,7 +559,12 @@ export async function prepareTurn(input: PrepareTurnInput): Promise<TurnHandle> 
       .run()
   })
 
-  return { sessionId: input.sessionId, assistantMessageId: assistantId, needsTitle }
+  return {
+    sessionId: input.sessionId,
+    userMessageId: userId,
+    assistantMessageId: assistantId,
+    needsTitle,
+  }
 }
 
 export interface AssistantPatch {
@@ -517,24 +638,71 @@ export function finishTurn(input: FinishTurnInput): void {
   })
 }
 
-/** 读取会话历史（不含本轮），用户图片按需从磁盘读回 data URL。 */
-export function loadHistory(sessionId: string, limit = MAX_HISTORY): HistoryItem[] {
+export function sessionExists(sessionId: string): boolean {
+  return Boolean(findSessionRow(sessionId))
+}
+
+/** 读取会话摘要与所属模型，供上下文组装与压缩使用；新会话尚未落库时返回空状态。 */
+export function getSessionContext(sessionId: string): {
+  summary: string
+  summarySeq: number
+  modelId: string
+} {
+  const row = findSessionRow(sessionId)
+  if (!row) return { summary: '', summarySeq: 0, modelId: '' }
+  return {
+    summary: row.contextSummary || '',
+    summarySeq: row.contextSummarySeq || 0,
+    modelId: row.modelId || '',
+  }
+}
+
+/** 保存滚动摘要及覆盖到的消息序号，后续上下文从该序号之后读取原文。 */
+export function saveSessionSummary(
+  sessionId: string,
+  summary: string,
+  summarySeq: number,
+  summaryTokens: number
+): void {
+  const row = findSessionRow(sessionId)
+  if (!row) throw new HttpError(404, '会话不存在')
+  db.update(aiChatSessions)
+    .set({
+      contextSummary: summary,
+      contextSummarySeq: summarySeq,
+      contextSummaryTokens: summaryTokens,
+      contextCompressedAt: nowIso(),
+    })
+    .where(eq(aiChatSessions.id, sessionId))
+    .run()
+}
+
+/** 读取会话历史（不含本轮），支持从摘要边界之后读取，用户图片按需从磁盘读回 data URL。 */
+export function loadHistory(sessionId: string, afterSeq = 0): HistoryItem[] {
   if (!findSessionRow(sessionId)) return []
+  const conditions = [
+    eq(aiChatMessages.sessionId, sessionId),
+    ne(aiChatMessages.status, 'streaming'),
+  ]
+  if (afterSeq > 0) conditions.push(gt(aiChatMessages.seq, afterSeq))
   const rows = db
     .select()
     .from(aiChatMessages)
-    .where(
-      and(eq(aiChatMessages.sessionId, sessionId), ne(aiChatMessages.status, 'streaming'))
-    )
-    .orderBy(desc(aiChatMessages.seq))
-    .limit(limit)
+    .where(and(...conditions))
+    .orderBy(asc(aiChatMessages.seq))
     .all()
 
   const items: HistoryItem[] = []
-  for (const row of rows.reverse()) {
+  for (const row of rows) {
     if (row.role !== 'user' && row.role !== 'assistant') continue
-    const content = row.content.trim()
-    if (!content) continue
+    let content =
+      row.role === 'user'
+        ? formatMessageWithReferences(row.content.trim(), collectReferences(row.blocks)).trim()
+        : row.content.trim()
+    if (row.role === 'user') {
+      const skill = collectSkill(row.blocks)
+      if (skill) content = content ? `【技能：${skill.name}】\n${content}` : `【技能：${skill.name}】`
+    }
 
     const images: string[] = []
     if (row.role === 'user' && Array.isArray(row.images)) {
@@ -544,7 +712,8 @@ export function loadHistory(sessionId: string, limit = MAX_HISTORY): HistoryItem
         if (dataUrl) images.push(dataUrl)
       }
     }
-    items.push({ role: row.role, content, images })
+    if (!content && images.length === 0) continue
+    items.push({ seq: row.seq, role: row.role, content, images })
   }
   return items
 }
@@ -589,6 +758,9 @@ export function forkSession(sessionId: string, messageId = ''): ChatSessionDto {
   const nextIndex = prefix ? Number(prefix[1]) + 1 : 1
   const baseTitle = (prefix ? prefix[2] : sourceTitle) || '未命名对话'
   const sessionTitle = `(${nextIndex})${baseTitle}`.slice(0, 120)
+  const keepSummary =
+    source.contextSummarySeq > 0 &&
+    (cutoff === Number.POSITIVE_INFINITY || source.contextSummarySeq <= cutoff)
   const nextSession: SessionRow = {
     id: newId,
     projectId: source.projectId,
@@ -598,10 +770,16 @@ export function forkSession(sessionId: string, messageId = ''): ChatSessionDto {
     approvalMode: source.approvalMode,
     tokensIn,
     tokensOut,
+    pinned: false,
+    contextSummary: keepSummary ? source.contextSummary : '',
+    contextSummarySeq: keepSummary ? source.contextSummarySeq : 0,
+    contextSummaryTokens: keepSummary ? source.contextSummaryTokens : 0,
+    contextCompressedAt: keepSummary ? source.contextCompressedAt : '',
     createdAt: timestamp,
     updatedAt: timestamp,
   }
 
+  const messageIdPairs: Array<{ oldId: string; newId: string; role: string }> = []
   db.transaction((tx) => {
     tx.insert(aiChatSessions).values(nextSession).run()
 
@@ -615,9 +793,11 @@ export function forkSession(sessionId: string, messageId = ''): ChatSessionDto {
         const to = path.join(settings.chatAttachmentDir, newId, file)
         if (existsSync(from)) copyFileSync(from, to)
       }
+      const newMessageId = newSessionId()
+      messageIdPairs.push({ oldId: row.id, newId: newMessageId, role: row.role })
       tx.insert(aiChatMessages)
         .values({
-          id: newSessionId(),
+          id: newMessageId,
           sessionId: newId,
           seq: row.seq,
           role: row.role,
@@ -639,16 +819,24 @@ export function forkSession(sessionId: string, messageId = ''): ChatSessionDto {
     }
   })
 
+  for (const pair of messageIdPairs) {
+    if (pair.role !== 'user') continue
+    copyTurnCheckpoint(sessionId, pair.oldId, newId, pair.newId)
+  }
+
   return sessionToDto(nextSession)
 }
 
 export interface RetryTarget {
+  userSeq: number
   message: string
   images: string[]
+  references: ChatReference[]
+  skill: ChatSkillRef | null
 }
 
-/** 重试某轮回答：截断该轮用户消息及其后的所有记录，返回原提问内容与图片。 */
-export function prepareRetry(sessionId: string, assistantMessageId: string): RetryTarget {
+/** 读取重试目标（不改动数据），先完成校验再截断，避免重试失败时丢失原对话。 */
+export function getRetryTarget(sessionId: string, assistantMessageId: string): RetryTarget {
   const row = db
     .select()
     .from(aiChatMessages)
@@ -680,13 +868,75 @@ export function prepareRetry(sessionId: string, assistantMessageId: string): Ret
     }
   }
 
+  const references = collectReferences(userRow.blocks)
+  const skill = collectSkill(userRow.blocks)
+  return { userSeq: userRow.seq, message: userRow.content, images, references, skill }
+}
+
+/** 截断某轮用户消息及其后的所有记录，供重试重新生成。 */
+export function truncateFromUserMessage(sessionId: string, userSeq: number): void {
   db.delete(aiChatMessages)
-    .where(
-      and(eq(aiChatMessages.sessionId, sessionId), gte(aiChatMessages.seq, userRow.seq))
-    )
+    .where(and(eq(aiChatMessages.sessionId, sessionId), gte(aiChatMessages.seq, userSeq)))
     .run()
 
-  return { message: userRow.content, images }
+  // 摘要覆盖了被删除的消息时，摘要失效需要清空
+  const session = findSessionRow(sessionId)
+  if (session && session.contextSummarySeq >= userSeq) {
+    db.update(aiChatSessions)
+      .set({
+        contextSummary: '',
+        contextSummarySeq: 0,
+        contextSummaryTokens: 0,
+        contextCompressedAt: '',
+      })
+      .where(eq(aiChatSessions.id, sessionId))
+      .run()
+  }
+}
+
+/** 查询会话所属项目，供回退时定位项目工作区。 */
+export function getSessionProjectId(sessionId: string): string {
+  const row = findSessionRow(sessionId)
+  if (!row) throw new HttpError(404, '会话不存在')
+  return row.projectId
+}
+
+/** 返回指定用户消息的序号，用于重试、编辑和回退定位。 */
+export function getUserMessageSeq(sessionId: string, messageId: string): number {
+  const row = db
+    .select({ seq: aiChatMessages.seq, role: aiChatMessages.role })
+    .from(aiChatMessages)
+    .where(and(eq(aiChatMessages.id, messageId), eq(aiChatMessages.sessionId, sessionId)))
+    .get()
+  if (!row || row.role !== 'user') throw new HttpError(404, '消息不存在')
+  return row.seq
+}
+
+/** 列出指定序号之后的全部用户消息 ID（按时间顺序）。 */
+export function listUserMessageIdsFrom(sessionId: string, fromSeq: number): string[] {
+  return db
+    .select({ id: aiChatMessages.id })
+    .from(aiChatMessages)
+    .where(
+      and(
+        eq(aiChatMessages.sessionId, sessionId),
+        eq(aiChatMessages.role, 'user'),
+        gte(aiChatMessages.seq, fromSeq)
+      )
+    )
+    .orderBy(asc(aiChatMessages.seq))
+    .all()
+    .map((row) => row.id)
+}
+
+/** 统计指定序号之后的全部消息数量。 */
+export function countMessagesFrom(sessionId: string, fromSeq: number): number {
+  const row = db
+    .select({ value: count() })
+    .from(aiChatMessages)
+    .where(and(eq(aiChatMessages.sessionId, sessionId), gte(aiChatMessages.seq, fromSeq)))
+    .get()
+  return Number(row?.value ?? 0)
 }
 
 /** 服务重启时把遗留的 streaming 消息收尾为 stopped。 */

@@ -19,6 +19,10 @@ export interface ModelOptions {
   top_p?: number | null
   max_tokens?: number | null
   context_window?: number | null
+  /** 自动压缩触发比例（占上下文窗口，0.3 ~ 0.95） */
+  compact_ratio?: number | null
+  /** 自动压缩触发的绝对 token 上限，填写后优先于比例 */
+  compact_tokens?: number | null
   thinking?: string
   reasoning_effort?: string
 }
@@ -48,6 +52,10 @@ function toDict(row: Row, apiKey?: string): Dict {
     top_p: row.topP ?? null,
     max_tokens: row.maxTokens ?? null,
     context_window: row.contextWindow ?? null,
+    compact_ratio: row.compactRatio ?? null,
+    compact_tokens: row.compactTokens ?? null,
+    /** 实际生效的上下文窗口：模型未填时回退服务端默认值 */
+    effective_context_window: row.contextWindow ?? settings.chatContextWindow,
     thinking: row.thinking || '',
     reasoning_effort: row.reasoningEffort || '',
     created_at: row.createdAt,
@@ -80,7 +88,14 @@ function normalizeEffort(value: string | undefined, fallback: string): string {
 
 /** 校验生成参数范围，越界直接 400。 */
 function validateOptions(options: ModelOptions): void {
-  const { temperature, top_p: topP, max_tokens: maxTokens, context_window: contextWindow } = options
+  const {
+    temperature,
+    top_p: topP,
+    max_tokens: maxTokens,
+    context_window: contextWindow,
+    compact_ratio: compactRatio,
+    compact_tokens: compactTokens,
+  } = options
   if (temperature !== undefined && temperature !== null && (temperature < 0 || temperature > 2)) {
     throw new HttpError(400, '温度需在 0 到 2 之间')
   }
@@ -96,6 +111,16 @@ function validateOptions(options: ModelOptions): void {
     (contextWindow < 1000 || contextWindow > 2_000_000)
   ) {
     throw new HttpError(400, '上下文长度需在 1000 到 2000000 之间')
+  }
+  if (compactRatio !== undefined && compactRatio !== null && (compactRatio < 0.3 || compactRatio > 0.95)) {
+    throw new HttpError(400, '压缩阈值比例需在 30% 到 95% 之间')
+  }
+  if (
+    compactTokens !== undefined &&
+    compactTokens !== null &&
+    (compactTokens < 1000 || compactTokens > 2_000_000)
+  ) {
+    throw new HttpError(400, '压缩阈值上限需在 1000 到 2000000 之间')
   }
   if (options.thinking !== undefined && !THINKING_VALUES.has(options.thinking)) {
     throw new HttpError(400, '不支持的思考模式')
@@ -133,6 +158,8 @@ export function createModel(
     topP: numberOrNull(options.top_p, null),
     maxTokens: intOrNull(options.max_tokens, null),
     contextWindow: intOrNull(options.context_window, null),
+    compactRatio: numberOrNull(options.compact_ratio, null),
+    compactTokens: intOrNull(options.compact_tokens, null),
     thinking: normalizeThinking(options.thinking, ''),
     reasoningEffort: normalizeEffort(options.reasoning_effort, ''),
     createdAt: timestamp,
@@ -170,6 +197,8 @@ export function updateModel(modelId: string, patch: ModelPatch): Dict {
   next.topP = numberOrNull(patch.top_p, row.topP ?? null)
   next.maxTokens = intOrNull(patch.max_tokens, row.maxTokens ?? null)
   next.contextWindow = intOrNull(patch.context_window, row.contextWindow ?? null)
+  next.compactRatio = numberOrNull(patch.compact_ratio, row.compactRatio ?? null)
+  next.compactTokens = intOrNull(patch.compact_tokens, row.compactTokens ?? null)
   next.thinking = normalizeThinking(patch.thinking, row.thinking || '')
   next.reasoningEffort = normalizeEffort(patch.reasoning_effort, row.reasoningEffort || '')
 
@@ -194,6 +223,8 @@ function toRuntimeConfig(row: Row): Dict {
     top_p: row.topP,
     max_tokens: row.maxTokens,
     context_window: row.contextWindow,
+    compact_ratio: row.compactRatio,
+    compact_tokens: row.compactTokens,
     thinking: row.thinking || '',
     reasoning_effort: row.reasoningEffort || '',
   }
@@ -295,6 +326,8 @@ export function effectiveModel(modelId = ''): Dict {
       top_p: null,
       max_tokens: null,
       context_window: null,
+      compact_ratio: null,
+      compact_tokens: null,
       thinking: '',
       reasoning_effort: '',
     }

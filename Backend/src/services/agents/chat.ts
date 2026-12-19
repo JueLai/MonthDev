@@ -9,24 +9,56 @@ import * as aiModels from '../aiModels.js'
 import { createExecution, type ProcessRunner } from '../execution/index.js'
 import { getProject, projectPath } from '../projects.js'
 import * as chatSessions from './chatSessions.js'
-import { buildChatPrompt } from './prompts.js'
+import {
+  buildModelMessages,
+  compactHistory,
+  createUserContent,
+  emergencyShrinkMessages,
+  estimateMessagesTokens,
+  historyToMessages,
+  isContextOverflowError,
+  microCompactToolResults,
+  pruneInTurnHistory,
+  resolveBudget,
+  trimHistoryToFit,
+  trimToolResult,
+  type CompactionStats,
+  type HistoryCompactionResult,
+} from './contextCompress.js'
+import { removeTurnCheckpoints } from './checkpoints.js'
+import { buildChatPrompt, buildSkillPromptSection } from './prompts.js'
 import { OpenAICompatibleProvider } from './providers.js'
 import { TOOL_DEFS, TOOL_META, createToolContext, executeTool } from './tools.js'
-import { type Dict, type ToolCall, type ToolOutcome } from './types.js'
+import { type Dict, type ProviderResult, type ToolCall, type ToolOutcome } from './types.js'
+import { buildSkillContext } from '../skills/context.js'
+import { getSkill } from '../skills/loader.js'
+import type { SkillDef } from '../skills/types.js'
 
 const APPROVAL_TIMEOUT = 600
 const PERSIST_INTERVAL = 1000
 const TITLE_TIMEOUT_MS = 10_000
 const TITLE_WAIT_MS = 2500
 const TITLE_MAX_LENGTH = 20
+/** 自动摘要失败后的冷却时间，避免每轮都重复失败请求。 */
+const SUMMARY_RETRY_COOLDOWN = 60_000
 
 const CHAT_TOOLS = new Set(['list_files', 'read_file', 'search_code', 'git_status', 'git_diff'])
 const AGENT_TOOLS = new Set([...CHAT_TOOLS, 'write_file', 'apply_patch', 'delete_file', 'run_command'])
 const APPROVAL_TOOLS = new Set(['write_file', 'apply_patch', 'delete_file', 'run_command'])
 
-function toolDefs(mode: string): Dict[] {
-  const allowed = mode === 'agent' ? AGENT_TOOLS : CHAT_TOOLS
+function toolDefs(mode: string, skill: SkillDef | null = null): Dict[] {
+  const base = mode === 'agent' ? AGENT_TOOLS : CHAT_TOOLS
+  const allowed =
+    skill && skill.tools.length > 0
+      ? new Set([...base].filter((name) => skill.tools.includes(name)))
+      : base
   return TOOL_DEFS.filter((item) => allowed.has(String((item.function as Dict).name)))
+}
+
+function resolveSkill(root: string, key: string): SkillDef {
+  const skill = getSkill(root, key)
+  if (!skill) throw new HttpError(400, '技能不存在或已停用')
+  return skill
 }
 
 interface PendingApproval {
@@ -36,6 +68,8 @@ interface PendingApproval {
 const _pending = new Map<string, PendingApproval>()
 /** 正在回复中的会话，避免同一会话并发写入消息。 */
 const _busySessions = new Set<string>()
+/** 会话摘要失败后的冷却截止时间，仅用于自动压缩。 */
+const _summaryFailures = new Map<string, number>()
 const _runner: ProcessRunner = createExecution().runner
 
 export function resolveApproval(approvalId: string, approved: boolean): void {
@@ -94,32 +128,6 @@ function imageList(value: unknown): string[] {
   return value
     .map((item) => (typeof item === 'string' ? item.trim() : ''))
     .filter((item) => /^data:image\/[a-z0-9.+-]+;base64,/i.test(item))
-}
-
-/** 构造用户消息内容：无图片时保持纯文本，有图片时使用 OpenAI 兼容的多模态分段格式。 */
-function userContent(text: string, images: string[]): unknown {
-  if (images.length === 0) return text
-  const parts: Dict[] = []
-  if (text) parts.push({ type: 'text', text })
-  for (const url of images) parts.push({ type: 'image_url', image_url: { url } })
-  return parts
-}
-
-/** 把落库历史转成模型消息，沿用原有 8000 字符截断与图片处理规则。 */
-function contextMessages(history: chatSessions.HistoryItem[]): Dict[] {
-  const items: Dict[] = []
-  for (const item of history) {
-    const content = item.content.slice(0, 8000)
-    if (item.role === 'user') {
-      const images = imageList(item.images)
-      if (content || images.length) {
-        items.push({ role: 'user', content: userContent(content, images) })
-      }
-    } else if (content) {
-      items.push({ role: 'assistant', content })
-    }
-  }
-  return items
 }
 
 function appendTextBlock(blocks: Dict[], text: string): void {
@@ -189,6 +197,16 @@ function applyAssistantEvent(blocks: Dict[], event: Dict): void {
         approval.state = event.approved ? 'approved' : 'rejected'
       }
     }
+    return
+  }
+  if (event.type === 'context_compacted') {
+    blocks.push({
+      type: 'compaction',
+      scope: event.scope === 'turn' ? 'turn' : 'history',
+      compacted_messages: Number(event.compacted_messages ?? 0) || 0,
+      tokens_before: Number(event.tokens_before ?? 0) || 0,
+      tokens_after: Number(event.tokens_after ?? 0) || 0,
+    })
   }
 }
 
@@ -329,26 +347,122 @@ interface TurnOptions {
   sessionId: string
   message: string
   images: string[]
+  references: chatSessions.ChatReference[]
   payload: Dict
   emit: (event: Dict) => void
   signal: AbortSignal
 }
 
 async function runChat(options: TurnOptions): Promise<Dict> {
-  const { projectId, sessionId, message, images, payload, emit, signal } = options
+  const { projectId, sessionId, message, images, references, payload, emit, signal } = options
   const root = projectPath(projectId)
   getProject(projectId)
 
-  const mode = String(payload.mode ?? 'agent')
+  const requestedMode = String(payload.mode ?? 'agent')
   const approvalMode = String(payload.approval_mode ?? 'ask')
   const modelId = String(payload.model_id ?? '')
   const model = resolveModel(modelId)
+  const budget = resolveBudget(model)
 
-  const provider = new OpenAICompatibleProvider(toolDefs(mode), model)
+  const skillId = String(payload.skill_id ?? '').trim()
+  const skill = skillId ? resolveSkill(root, skillId) : null
+  const mode = skill ? skill.mode : requestedMode
+  const activeFile = String(payload.active_file ?? '').trim()
+
+  // 编辑历史消息：先截断该消息及其后的记录，再按新内容重新生成
+  const editMessageId = String(payload.edit_message_id ?? '').trim()
+  if (editMessageId) {
+    const userSeq = chatSessions.getUserMessageSeq(sessionId, editMessageId)
+    const removedTurns = chatSessions.listUserMessageIdsFrom(sessionId, userSeq)
+    chatSessions.truncateFromUserMessage(sessionId, userSeq)
+    removeTurnCheckpoints(sessionId, removedTurns)
+  }
+
+  const provider = new OpenAICompatibleProvider(toolDefs(mode, skill), model)
   const environment = _runner.describe()
+  const basePrompt = buildChatPrompt(mode, environment, root, await gitSummary(root))
+  const systemText = skill ? `${basePrompt}\n\n${buildSkillPromptSection(skill)}` : basePrompt
+  /** 单条工具结果的 token 上限，随模型触发阈值收紧 */
+  const toolResultTokenLimit = Math.min(
+    settings.chatContextToolResultTokens,
+    Math.max(500, Math.floor(budget.triggerTokens * 0.3))
+  )
 
   // 历史在写入本轮消息之前读取，避免把当前提问重复带入上下文
-  const history = contextMessages(chatSessions.loadHistory(sessionId))
+  const sessionContext = chatSessions.getSessionContext(sessionId)
+  let summary = sessionContext.summary
+  let summarySeq = sessionContext.summarySeq
+  let history = chatSessions.loadHistory(sessionId, summarySeq)
+  const messageWithRefs = chatSessions.formatMessageWithReferences(message, references)
+  const skillContext = skill
+    ? await buildSkillContext({ skill, root, activeFile, runner: _runner })
+    : ''
+  const promptMessage = skillContext
+    ? messageWithRefs
+      ? `${messageWithRefs}\n\n${skillContext}`
+      : skillContext
+    : messageWithRefs || (skill ? '请开始执行当前技能。' : '')
+  const currentContent = createUserContent(promptMessage, images)
+
+  // 跨轮历史压缩：上下文达到触发阈值时，将较早消息增量摘要并持久化
+  let compactionStats: CompactionStats | null = null
+  const estimatedBefore = estimateMessagesTokens(
+    buildModelMessages(systemText, summary, historyToMessages(history), currentContent)
+  )
+  if (estimatedBefore >= budget.triggerTokens && history.length > 0) {
+    const cooldownUntil = _summaryFailures.get(sessionId) ?? 0
+    if (Date.now() >= cooldownUntil) {
+      try {
+        const compacted = await compactHistory({
+          model,
+          budget,
+          systemText,
+          summary,
+          history,
+          currentContent,
+          mode: 'auto',
+          signal,
+        })
+        if (compacted) {
+          summary = compacted.summary
+          summarySeq = compacted.summarySeq
+          history = compacted.remaining
+          compactionStats = compacted.stats
+          chatSessions.saveSessionSummary(
+            sessionId,
+            compacted.summary,
+            compacted.summarySeq,
+            compacted.stats.summary_tokens
+          )
+          _summaryFailures.delete(sessionId)
+        }
+      } catch {
+        // 摘要失败不阻塞对话：记录冷却时间，后续用确定性裁剪兜底
+        if (!signal.aborted) _summaryFailures.set(sessionId, Date.now() + SUMMARY_RETRY_COOLDOWN)
+      }
+    }
+  }
+
+  // 压缩后仍超出预算时，从最旧历史开始确定性裁剪，保证本轮请求能够发送
+  let historyMessages = historyToMessages(history)
+  const currentEstimate = (): number =>
+    estimateMessagesTokens(buildModelMessages(systemText, summary, historyMessages, currentContent))
+  if (currentEstimate() >= budget.triggerTokens && history.length > 1) {
+    const overhead = estimateMessagesTokens(
+      buildModelMessages(systemText, summary, [], currentContent)
+    )
+    const trimmed = trimHistoryToFit(history, overhead, budget.triggerTokens)
+    if (trimmed.length !== history.length) historyMessages = historyToMessages(trimmed)
+  }
+
+  const skillRef = skill
+    ? {
+        id: skill.id,
+        name: skill.name,
+        slash: skill.slash,
+        ...(activeFile && skill.context.includes('active_file') ? { active_file: activeFile } : {}),
+      }
+    : null
   const turn = await chatSessions.prepareTurn({
     sessionId,
     projectId,
@@ -357,23 +471,26 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     modelId,
     mode,
     approvalMode,
+    references,
+    skill: skillRef,
   })
   const created = !String(payload.session_id ?? '').trim()
   if (created) emit({ type: 'session', session_id: sessionId })
+  // 通知前端本轮落库后的真实消息 ID，供重试、分叉等后续操作使用
+  emit({
+    type: 'turn',
+    user_message_id: turn.userMessageId,
+    assistant_message_id: turn.assistantMessageId,
+  })
 
   const hasImages = images.length > 0
-  const fallbackTitle = chatSessions.autoTitle(message, hasImages)
+  const titleHint = message || skill?.name || ''
+  const fallbackTitle = chatSessions.autoTitle(titleHint, hasImages)
   // 新会话的默认标题由 AI 生成，与对话流并行执行
-  const titleTask = turn.needsTitle ? generateTitle(model, message, hasImages) : null
+  const titleTask = turn.needsTitle ? generateTitle(model, titleHint, hasImages) : null
 
-  const messages: Dict[] = [
-    {
-      role: 'system',
-      content: buildChatPrompt(mode, environment, root, await gitSummary(root)),
-    },
-    ...history,
-    { role: 'user', content: userContent(message, images) },
-  ]
+  const messages: Dict[] = buildModelMessages(systemText, summary, historyMessages, currentContent)
+  let currentUserIndex = messages.length - 1
 
   const blocks: Dict[] = []
   let lastFlush = 0
@@ -395,6 +512,10 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     } else {
       flush()
     }
+  }
+
+  if (compactionStats) {
+    emitEvent({ type: 'context_compacted', ...compactionStats })
   }
 
   let tokensIn = 0
@@ -420,6 +541,35 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   try {
     let finished = false
     const maxSteps = settings.chatMaxSteps
+    // 用上一次请求的真实输入 token 作为锚点，叠加之后新增消息的估算增量
+    let anchorTokens = 0
+    let anchorIndex = messages.length
+    let turnCompacted = false
+    let overflowRetried = false
+
+    const pressureTokens = (): number => {
+      if (anchorTokens > 0 && anchorIndex <= messages.length) {
+        return anchorTokens + estimateMessagesTokens(messages.slice(anchorIndex))
+      }
+      return estimateMessagesTokens(messages)
+    }
+
+    const emitTurnCompaction = (before: number, compactedMessages: number): void => {
+      anchorTokens = 0
+      anchorIndex = messages.length
+      if (turnCompacted) return
+      turnCompacted = true
+      emitEvent({
+        type: 'context_compacted',
+        scope: 'turn',
+        compacted_messages: compactedMessages,
+        tokens_before: before,
+        tokens_after: estimateMessagesTokens(messages),
+        summary_tokens: 0,
+        summary_seq: 0,
+      })
+    }
+
     for (let step = 0; step < maxSteps; step += 1) {
       if (signal.aborted) {
         status = 'stopped'
@@ -433,7 +583,30 @@ async function runChat(options: TurnOptions): Promise<Dict> {
         break
       }
 
-      const result = await provider.streamComplete(messages, emitDelta, signal, emitThinkDelta)
+      // 轮内微压缩：接近阈值时丢弃旧工具轮次并压缩较早的工具输出
+      if (pressureTokens() >= budget.triggerTokens) {
+        const before = pressureTokens()
+        let compactedCount = 0
+        if (pruneInTurnHistory(messages, currentUserIndex, 1)) compactedCount += 1
+        compactedCount += microCompactToolResults(messages)
+        if (compactedCount > 0) emitTurnCompaction(before, compactedCount)
+      }
+
+      let result: ProviderResult
+      try {
+        result = await provider.streamComplete(messages, emitDelta, signal, emitThinkDelta)
+      } catch (caught) {
+        if (!signal.aborted && !overflowRetried && isContextOverflowError(caught)) {
+          overflowRetried = true
+          const before = pressureTokens()
+          currentUserIndex = emergencyShrinkMessages(messages, currentUserIndex)
+          emitTurnCompaction(before, 0)
+          result = await provider.streamComplete(messages, emitDelta, signal, emitThinkDelta)
+        } else {
+          throw caught
+        }
+      }
+
       tokensIn += result.input_tokens
       tokensOut += result.output_tokens
       cacheHitTokens += result.cache_hit_tokens
@@ -441,6 +614,8 @@ async function runChat(options: TurnOptions): Promise<Dict> {
       // 上下文占用取最后一次模型调用的输入 token 数
       if (result.input_tokens > 0) contextTokens = result.input_tokens
       if (result.content) reply = result.content
+      anchorTokens = result.input_tokens
+      anchorIndex = messages.length
       messages.push(result.raw_message)
 
       if (result.tool_calls.length === 0) {
@@ -493,6 +668,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
               task: {},
               runner: _runner,
               signal,
+              checkpoint: { sessionId, messageId: turn.userMessageId },
             })
             outcome = await executeTool(call.name, call.arguments, context)
           }
@@ -516,7 +692,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
-          content: JSON.stringify(outcome.result),
+          content: trimToolResult(outcome.result, toolResultTokenLimit),
         })
       }
 
@@ -580,6 +756,49 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   }
 }
 
+/** 手动压缩会话上下文：把全部尚未压缩的历史消息合并成一份新摘要。 */
+export async function compactSession(sessionId: string, modelId = ''): Promise<Dict> {
+  if (!chatSessions.sessionExists(sessionId)) throw new HttpError(404, '会话不存在')
+  assertSessionIdle(sessionId)
+  const sessionContext = chatSessions.getSessionContext(sessionId)
+  const model = resolveModel(modelId || sessionContext.modelId)
+  const budget = resolveBudget(model)
+  const history = chatSessions.loadHistory(sessionId, sessionContext.summarySeq)
+  if (history.length === 0) throw new HttpError(400, '当前没有可压缩的历史消息')
+
+  let result: HistoryCompactionResult | null
+  try {
+    result = await compactHistory({
+      model,
+      budget,
+      systemText: '',
+      summary: sessionContext.summary,
+      history,
+      currentContent: '',
+      mode: 'manual',
+    })
+  } catch (error) {
+    throw new HttpError(502, `上下文压缩失败：${(error as Error).message}`)
+  }
+  if (!result) throw new HttpError(400, '当前没有可压缩的历史消息')
+
+  chatSessions.saveSessionSummary(
+    sessionId,
+    result.summary,
+    result.summarySeq,
+    result.stats.summary_tokens
+  )
+  _summaryFailures.delete(sessionId)
+  return {
+    compacted: true,
+    compacted_messages: result.stats.compacted_messages,
+    tokens_before: result.stats.tokens_before,
+    tokens_after: result.stats.tokens_after,
+    summary_tokens: result.stats.summary_tokens,
+    summary_seq: result.stats.summary_seq,
+  }
+}
+
 /** 校验会话当前没有正在进行的回复，避免重试等操作与流式写入冲突。 */
 export function assertSessionIdle(sessionId: string): void {
   if (_busySessions.has(sessionId)) throw new HttpError(409, '该会话正在回复中')
@@ -590,6 +809,26 @@ export function assertModelReady(modelId: string): void {
   resolveModel(modelId)
 }
 
+function referenceList(raw: unknown): chatSessions.ChatReference[] {
+  if (!Array.isArray(raw)) return []
+  const result: chatSessions.ChatReference[] = []
+  for (const item of raw.slice(0, 20)) {
+    if (!item || typeof item !== 'object') continue
+    const value = item as Dict
+    const type = value.type === 'selection' ? 'selection' : value.type === 'file' ? 'file' : ''
+    const refPath = String(value.path ?? '').trim()
+    if (!type || !refPath) continue
+    const ref: chatSessions.ChatReference = { type, path: refPath.slice(0, 500) }
+    if (typeof value.start_line === 'number') ref.start_line = Math.max(1, Math.floor(value.start_line))
+    if (typeof value.end_line === 'number') ref.end_line = Math.max(1, Math.floor(value.end_line))
+    if (type === 'selection' && typeof value.content === 'string') {
+      ref.content = value.content.slice(0, 20_000)
+    }
+    result.push(ref)
+  }
+  return result
+}
+
 /** 校验参数后返回 SSE 事件流；校验失败直接抛 HttpError。 */
 export function startStream(
   projectId: string,
@@ -598,7 +837,9 @@ export function startStream(
 ): AsyncGenerator<string> {
   const message = String(payload.message ?? '').trim()
   const images = imageList(payload.images)
-  if (!message && images.length === 0) {
+  const references = referenceList(payload.references)
+  const skillId = String(payload.skill_id ?? '').trim()
+  if (!message && images.length === 0 && references.length === 0 && !skillId) {
     throw new HttpError(400, '请输入内容或上传图片')
   }
 
@@ -610,7 +851,8 @@ export function startStream(
     throw new HttpError(400, '不支持的审批模式')
   }
 
-  projectPath(projectId)
+  const root = projectPath(projectId)
+  if (skillId) resolveSkill(root, skillId)
   resolveModel(String(payload.model_id ?? ''))
 
   const requested = String(payload.session_id ?? '').trim()
@@ -618,10 +860,15 @@ export function startStream(
     chatSessions.assertSessionProject(requested, projectId)
     if (_busySessions.has(requested)) throw new HttpError(409, '该会话正在回复中')
   }
+  const editMessageId = String(payload.edit_message_id ?? '').trim()
+  if (editMessageId) {
+    if (!requested) throw new HttpError(400, '编辑消息缺少会话')
+    chatSessions.getUserMessageSeq(requested, editMessageId)
+  }
   const sessionId = requested || chatSessions.newSessionId()
   _busySessions.add(sessionId)
 
-  return stream(projectId, sessionId, message, images, payload, signal)
+  return stream(projectId, sessionId, message, images, references, payload, signal)
 }
 
 async function* stream(
@@ -629,6 +876,7 @@ async function* stream(
   sessionId: string,
   message: string,
   images: string[],
+  references: chatSessions.ChatReference[],
   payload: Dict,
   external?: AbortSignal
 ): AsyncGenerator<string> {
@@ -649,6 +897,7 @@ async function* stream(
         sessionId,
         message,
         images,
+        references,
         payload,
         emit,
         signal: controller.signal,
