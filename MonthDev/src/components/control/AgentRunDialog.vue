@@ -396,7 +396,7 @@ onMounted(() => {
 <template>
   <UiDialog
     v-model:visible="visibleModel"
-    title="执行任务"
+    title="执行决策"
     :icon="ListTodo"
     :width="760"
     :close-on-mask="!isActive"

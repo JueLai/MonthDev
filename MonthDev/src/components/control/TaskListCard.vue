@@ -154,7 +154,7 @@ async function generate() {
     tasks.value = [...tasks.value, ...created]
     aiGoal.value = ''
     aiOpen.value = false
-    toast.success(`已生成 ${created.length} 个任务`)
+    toast.success(`已生成 ${created.length} 个决策`)
   } catch (error) {
     toast.error(getErrorMessage(error))
   } finally {
@@ -171,7 +171,7 @@ watch(
 
 <template>
   <ControlCard
-    title="任务"
+    title="决策"
     :icon="ListTodo"
     :count="tasks.length"
     body-height="300px"
@@ -191,7 +191,7 @@ watch(
 
     <div class="tasks">
       <div class="tasks__add">
-        <UiInput v-model="title" placeholder="新建任务" @keydown="handleTitleEnter" />
+        <UiInput v-model="title" placeholder="新建决策" @keydown="handleTitleEnter" />
         <UiButton
           variant="secondary"
           size="sm"
@@ -204,7 +204,7 @@ watch(
       </div>
 
       <div v-if="aiOpen" class="tasks__ai">
-        <UiTextarea v-model="aiGoal" :rows="3" placeholder="描述目标，AI 会拆成可执行任务" />
+        <UiTextarea v-model="aiGoal" :rows="3" placeholder="描述目标，AI 会拆成可执行决策" />
         <div class="tasks__ai-actions">
           <UiButton
             variant="primary"
@@ -213,13 +213,13 @@ watch(
             :disabled="!aiGoal.trim()"
             @click="generate"
           >
-            生成任务
+            生成决策
           </UiButton>
         </div>
       </div>
 
       <div v-if="loading && !tasks.length" class="tasks__state">加载中…</div>
-      <div v-else-if="!tasks.length" class="tasks__state">暂无任务</div>
+      <div v-else-if="!tasks.length" class="tasks__state">暂无决策</div>
       <div v-else class="tasks__list">
         <div
           v-for="task in orderedTasks"
@@ -244,10 +244,10 @@ watch(
             {{ PRIORITY_LABELS[task.priority] }}
           </span>
           <span v-if="task.source === 'ai'" class="task__source">AI</span>
-          <button type="button" class="task__run" title="执行任务" @click="openRun(task)">
+          <button type="button" class="task__run" title="执行决策" @click="openRun(task)">
             <Play :size="12" />
           </button>
-          <button type="button" class="task__delete" title="删除任务" @click="askDelete(task)">
+          <button type="button" class="task__delete" title="删除决策" @click="askDelete(task)">
             <Trash2 :size="12" />
           </button>
         </div>
@@ -263,7 +263,7 @@ watch(
 
     <UiConfirmDialog
       v-model:visible="deleteVisible"
-      title="删除任务"
+      title="删除决策"
       confirm-text="删除"
       danger
       :loading="deleting"
