@@ -1,6 +1,18 @@
 import { api, postStream } from './client'
 
-export interface AiModelConfig {
+export type AiThinkingMode = '' | 'enabled' | 'disabled'
+export type AiReasoningEffort = '' | 'high' | 'max'
+
+export interface AiModelOptions {
+  temperature: number | null
+  top_p: number | null
+  max_tokens: number | null
+  context_window: number | null
+  thinking: AiThinkingMode
+  reasoning_effort: AiReasoningEffort
+}
+
+export interface AiModelConfig extends AiModelOptions {
   id: string
   name: string
   base_url: string
@@ -9,11 +21,18 @@ export interface AiModelConfig {
   created_at: string
 }
 
-export interface CreateAiModelInput {
+export type CreateAiModelInput = Partial<AiModelOptions> & {
   name: string
   base_url: string
   model: string
   api_key: string
+}
+
+export type UpdateAiModelInput = Partial<AiModelOptions> & {
+  name?: string
+  base_url?: string
+  model?: string
+  api_key?: string
 }
 
 export type AiChatMode = 'agent' | 'chat'
@@ -22,6 +41,7 @@ export type AiApprovalMode = 'auto' | 'ask'
 export interface AiChatHistoryItem {
   role: 'user' | 'assistant'
   content: string
+  images?: string[]
 }
 
 export interface AiDiffLine {
@@ -74,6 +94,7 @@ export type AiChatEvent =
 
 export interface AiChatRequest {
   message: string
+  images?: string[]
   mode: AiChatMode
   approval_mode: AiApprovalMode
   model_id: string
@@ -89,8 +110,28 @@ export function createAiModel(input: CreateAiModelInput): Promise<AiModelConfig>
   return api.post<AiModelConfig>('/ai/models', input)
 }
 
+export function updateAiModel(modelId: string, input: UpdateAiModelInput): Promise<AiModelConfig> {
+  return api.patch<AiModelConfig>(`/ai/models/${encodeURIComponent(modelId)}`, input)
+}
+
 export function deleteAiModel(modelId: string): Promise<void> {
   return api.delete<void>(`/ai/models/${encodeURIComponent(modelId)}`)
+}
+
+export interface AiModelTestResult {
+  ok: boolean
+  model: string
+  latency_ms: number
+}
+
+/** 用最小对话请求测试模型接口是否可用。 */
+export function testAiModel(input: {
+  base_url?: string
+  model?: string
+  api_key?: string
+  model_id?: string
+}): Promise<AiModelTestResult> {
+  return api.post<AiModelTestResult>('/ai/models/test', input)
 }
 
 export function streamAiChat(

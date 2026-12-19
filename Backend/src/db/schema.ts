@@ -5,7 +5,7 @@
  * 不要对这份 schema 执行 drizzle-kit push，否则会改动线上表。
  */
 
-import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 
 export const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
@@ -96,6 +96,12 @@ export const aiModels = sqliteTable('ai_models', {
   baseUrl: text('base_url').notNull(),
   model: text('model').notNull(),
   apiKey: text('api_key').notNull(),
+  temperature: real('temperature'),
+  topP: real('top_p'),
+  maxTokens: integer('max_tokens'),
+  contextWindow: integer('context_window'),
+  thinking: text('thinking').notNull().default(''),
+  reasoningEffort: text('reasoning_effort').notNull().default(''),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 })

@@ -99,6 +99,16 @@ export class OpenAICompatibleProvider {
       payload.tools = this.tools
       payload.tool_choice = 'auto'
     }
+    const topP = this.config.top_p
+    if (typeof topP === 'number' && topP >= 0 && topP <= 1) payload.top_p = topP
+    const maxTokens = this.config.max_tokens
+    if (typeof maxTokens === 'number' && maxTokens > 0) payload.max_tokens = maxTokens
+    const thinking = String(this.config.thinking ?? '')
+    if (thinking === 'enabled' || thinking === 'disabled') {
+      payload.thinking = { type: thinking }
+    }
+    const effort = String(this.config.reasoning_effort ?? '')
+    if (effort === 'high' || effort === 'max') payload.reasoning_effort = effort
     return payload
   }
 

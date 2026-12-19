@@ -82,6 +82,23 @@ function resolveModel(modelId: string): Dict {
   return model
 }
 
+/** 过滤出合法的图片 data URL。 */
+function imageList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((item) => (typeof item === 'string' ? item.trim() : ''))
+    .filter((item) => /^data:image\/[a-z0-9.+-]+;base64,/i.test(item))
+}
+
+/** 构造用户消息内容：无图片时保持纯文本，有图片时使用 OpenAI 兼容的多模态分段格式。 */
+function userContent(text: string, images: string[]): unknown {
+  if (images.length === 0) return text
+  const parts: Dict[] = []
+  if (text) parts.push({ type: 'text', text })
+  for (const url of images) parts.push({ type: 'image_url', image_url: { url } })
+  return parts
+}
+
 function historyOf(payload: Dict): Dict[] {
   const raw = payload.history
   if (!Array.isArray(raw)) return []
@@ -91,7 +108,10 @@ function historyOf(payload: Dict): Dict[] {
     const entry = item as Dict
     const role = String(entry.role ?? '')
     const content = String(entry.content ?? '').trim()
-    if ((role === 'user' || role === 'assistant') && content) {
+    const images = role === 'user' ? imageList(entry.images) : []
+    if (role === 'user' && (content || images.length)) {
+      items.push({ role, content: userContent(content.slice(0, 8000), images) })
+    } else if (role === 'assistant' && content) {
       items.push({ role, content: content.slice(0, 8000) })
     }
   }
@@ -165,6 +185,7 @@ async function runChat(
   const mode = String(payload.mode ?? 'agent')
   const approvalMode = String(payload.approval_mode ?? 'ask')
   const message = String(payload.message ?? '').trim()
+  const images = imageList(payload.images)
   const model = resolveModel(String(payload.model_id ?? ''))
 
   const provider = new OpenAICompatibleProvider(toolDefs(mode), model)
@@ -175,7 +196,7 @@ async function runChat(
       content: buildChatPrompt(mode, environment, root, await gitSummary(root)),
     },
     ...historyOf(payload),
-    { role: 'user', content: message },
+    { role: 'user', content: userContent(message, images) },
   ]
 
   let tokensIn = 0
@@ -325,7 +346,9 @@ export function startStream(
   signal?: AbortSignal
 ): AsyncGenerator<string> {
   const message = String(payload.message ?? '').trim()
-  if (!message) throw new HttpError(400, '请输入内容')
+  if (!message && imageList(payload.images).length === 0) {
+    throw new HttpError(400, '请输入内容或上传图片')
+  }
 
   const mode = String(payload.mode ?? 'agent')
   if (mode !== 'agent' && mode !== 'chat') throw new HttpError(400, '不支持的对话模式')

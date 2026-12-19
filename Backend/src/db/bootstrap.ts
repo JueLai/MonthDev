@@ -167,7 +167,29 @@ function ensureProjectColumns(): void {
   }
 }
 
+/** ai_models 的生成参数列是后加的，历史库在这里补齐。 */
+function ensureAiModelColumns(): void {
+  const table = sqlite
+    .prepare("select name from sqlite_master where type = 'table' and name = 'ai_models'")
+    .get()
+  if (!table) return
+
+  const columns = sqlite.prepare('pragma table_info(ai_models)').all() as Array<{ name: string }>
+  const has = (name: string) => columns.some((column) => column.name === name)
+  if (!has('temperature')) sqlite.exec('alter table ai_models add column temperature real')
+  if (!has('top_p')) sqlite.exec('alter table ai_models add column top_p real')
+  if (!has('max_tokens')) sqlite.exec('alter table ai_models add column max_tokens integer')
+  if (!has('context_window')) sqlite.exec('alter table ai_models add column context_window integer')
+  if (!has('thinking')) {
+    sqlite.exec("alter table ai_models add column thinking text not null default ''")
+  }
+  if (!has('reasoning_effort')) {
+    sqlite.exec("alter table ai_models add column reasoning_effort text not null default ''")
+  }
+}
+
 export function ensureSchema(): void {
   for (const statement of STATEMENTS) sqlite.exec(statement)
   ensureProjectColumns()
+  ensureAiModelColumns()
 }

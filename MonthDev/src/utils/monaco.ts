@@ -18,6 +18,16 @@ import { isDark } from './theme'
   },
 }
 
+// 编辑器里的模型是单文件内存文本，不参与项目级 tsconfig / 依赖解析：
+// 语义检查会把 .vue 导入、路径别名、node_modules 等报成误报，这里只保留语法检查。
+const tsDiagnostics = {
+  noSemanticValidation: true,
+  noSyntaxValidation: false,
+  noSuggestionDiagnostics: true,
+}
+monaco.typescript.typescriptDefaults.setDiagnosticsOptions(tsDiagnostics)
+monaco.typescript.javascriptDefaults.setDiagnosticsOptions(tsDiagnostics)
+
 export const MONACO_THEME = 'monthdev-light'
 export const MONACO_DARK_THEME = 'monthdev-dark'
 

@@ -5,6 +5,7 @@ import {
   Check,
   FileText,
   LoaderCircle,
+  Plus,
   Search,
   Sparkles,
   Square,
@@ -105,13 +106,13 @@ function renderText(text: string) {
 }
 
 const MODE_OPTIONS = [
-  { label: 'Chat', value: 'chat' },
   { label: 'Agent', value: 'agent' },
+  { label: 'Chat', value: 'chat' },
 ] as const
 
 const APPROVAL_OPTIONS = [
   { label: '需审批', value: 'ask' },
-  { label: '自动执行', value: 'auto' },
+  { label: '自动审批', value: 'auto' },
 ] as const
 
 const messages = computed(() => store.messages(props.projectId))
@@ -140,6 +141,14 @@ const approvalValue = computed({
   set: (value: string) => store.setApprovalMode(props.projectId, value as 'auto' | 'ask'),
 })
 
+const modeValue = computed({
+  get: () => currentMode.value,
+  set: (value: string) => {
+    if (busy.value) return
+    store.setMode(props.projectId, value as 'agent' | 'chat')
+  },
+})
+
 const contentLength = computed(() =>
   messages.value.reduce(
     (total, message) =>
@@ -152,23 +161,135 @@ const contentLength = computed(() =>
   ),
 )
 
-const canSend = computed(() => Boolean(draft.value.trim()) && !busy.value)
+const MAX_IMAGES = 6
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const MAX_IMAGE_SIDE = 1600
+
+const attachments = ref<string[]>([])
+const dragging = ref(false)
+const fileInput = ref<HTMLInputElement | null>(null)
+
+const canSend = computed(
+  () => (Boolean(draft.value.trim()) || attachments.value.length > 0) && !busy.value,
+)
 
 async function scrollToBottom() {
   await nextTick()
   if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
 }
 
-function switchMode(value: string) {
-  if (busy.value || currentMode.value === value) return
-  store.setMode(props.projectId, value as 'agent' | 'chat')
+function pickImages() {
+  if (busy.value) return
+  fileInput.value?.click()
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image()
+    image.onload = () => resolve(image)
+    image.onerror = () => reject(new Error('图片解析失败'))
+    image.src = src
+  })
+}
+
+/** 读取图片并压缩到适合模型请求的大小，避免 base64 过大。 */
+async function prepareImage(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) throw new Error('仅支持图片文件')
+  if (file.size > MAX_IMAGE_BYTES) throw new Error('单张图片不能超过 20MB')
+  const dataUrl = await readFileAsDataUrl(file)
+  if (file.type === 'image/gif') return dataUrl
+
+  const image = await loadImageElement(dataUrl)
+  const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(image.width, image.height))
+  if (scale === 1 && file.size <= 1.5 * 1024 * 1024) return dataUrl
+
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(image.width * scale))
+  canvas.height = Math.max(1, Math.round(image.height * scale))
+  const context = canvas.getContext('2d')
+  if (!context) return dataUrl
+  context.fillStyle = '#ffffff'
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  context.drawImage(image, 0, 0, canvas.width, canvas.height)
+  return canvas.toDataURL('image/jpeg', 0.85)
+}
+
+async function addFiles(files: File[]) {
+  const images = files.filter((file) => file.type.startsWith('image/'))
+  if (!images.length) return
+  const remain = MAX_IMAGES - attachments.value.length
+  if (remain <= 0) {
+    toast.error(`最多添加 ${MAX_IMAGES} 张图片`)
+    return
+  }
+  for (const file of images.slice(0, remain)) {
+    try {
+      const url = await prepareImage(file)
+      if (attachments.value.length >= MAX_IMAGES) break
+      attachments.value = [...attachments.value, url]
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '图片处理失败')
+    }
+  }
+}
+
+function handleFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  void addFiles(files)
+}
+
+function removeAttachment(index: number) {
+  attachments.value = attachments.value.filter((_, itemIndex) => itemIndex !== index)
+}
+
+function handlePaste(event: ClipboardEvent) {
+  if (busy.value) return
+  const files = Array.from(event.clipboardData?.items ?? [])
+    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => Boolean(file))
+  if (!files.length) return
+  event.preventDefault()
+  void addFiles(files)
+}
+
+function handleDragOver(event: DragEvent) {
+  if (busy.value) return
+  event.preventDefault()
+  dragging.value = true
+}
+
+function handleDragLeave(event: DragEvent) {
+  const current = event.currentTarget as HTMLElement | null
+  const next = event.relatedTarget as Node | null
+  if (current && next && current.contains(next)) return
+  dragging.value = false
+}
+
+function handleDrop(event: DragEvent) {
+  dragging.value = false
+  if (busy.value) return
+  void addFiles(Array.from(event.dataTransfer?.files ?? []))
 }
 
 function submit() {
   if (!canSend.value) return
   const text = draft.value
+  const images = [...attachments.value]
   draft.value = ''
-  void store.send(props.projectId, text)
+  attachments.value = []
+  void store.send(props.projectId, text, images)
   void scrollToBottom()
 }
 
@@ -254,20 +375,7 @@ onMounted(async () => {
         <span class="ai-chat__badge">
           <Sparkles :size="13" />
         </span>
-        <span class="ai-chat__name">AI 助手</span>
-        <div class="ai-chat__modes" role="group" aria-label="对话模式">
-          <button
-            v-for="item in MODE_OPTIONS"
-            :key="item.value"
-            type="button"
-            class="ai-chat__mode"
-            :class="{ 'is-active': currentMode === item.value }"
-            :disabled="busy"
-            @click="switchMode(item.value)"
-          >
-            {{ item.label }}
-          </button>
-        </div>
+        <span class="ai-chat__name">July</span>
         <button
           type="button"
           class="ai-chat__icon"
@@ -281,16 +389,6 @@ onMounted(async () => {
           <X :size="14" />
         </button>
       </div>
-
-      <div class="ai-chat__settings">
-        <UiSelect v-model="modelValue" :options="modelOptions" placeholder="默认模型" />
-        <UiSelect
-          v-if="currentMode === 'agent'"
-          v-model="approvalValue"
-          :options="[...APPROVAL_OPTIONS]"
-          :disabled="busy"
-        />
-      </div>
     </header>
 
     <div ref="scroller" class="ai-chat__body">
@@ -303,7 +401,18 @@ onMounted(async () => {
       </p>
 
       <template v-for="message in messages" :key="message.id">
-        <div v-if="message.role === 'user'" class="ai-chat__user">{{ message.text }}</div>
+        <div v-if="message.role === 'user'" class="ai-chat__user">
+          <div v-if="message.images?.length" class="ai-chat__user-images">
+            <img
+              v-for="(src, imageIndex) in message.images"
+              :key="imageIndex"
+              class="ai-chat__user-image"
+              :src="src"
+              alt="上传的图片"
+            />
+          </div>
+          <span v-if="message.text" class="ai-chat__user-text">{{ message.text }}</span>
+        </div>
 
         <div v-else class="ai-chat__answer">
           <template v-for="(block, index) in message.blocks" :key="`${message.id}-${index}`">
@@ -380,30 +489,85 @@ onMounted(async () => {
     </div>
 
     <footer class="ai-chat__foot">
-      <form class="ai-chat__composer" @submit.prevent="submit()">
+      <form
+        class="ai-chat__composer"
+        :class="{ 'is-dragging': dragging }"
+        @submit.prevent="submit()"
+        @paste="handlePaste"
+        @dragover="handleDragOver"
+        @dragleave="handleDragLeave"
+        @drop.prevent="handleDrop"
+      >
+        <input
+          ref="fileInput"
+          class="ai-chat__file"
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          @change="handleFileChange"
+        />
+
+        <div v-if="attachments.length" class="ai-chat__attachments">
+          <div v-for="(src, index) in attachments" :key="index" class="ai-chat__attachment">
+            <img :src="src" alt="待发送图片" />
+            <button
+              type="button"
+              class="ai-chat__attachment-remove"
+              title="移除图片"
+              :disabled="busy"
+              @click="removeAttachment(index)"
+            >
+              <X :size="10" />
+            </button>
+          </div>
+        </div>
+
         <textarea
           v-model="draft"
           class="ai-chat__input"
-          rows="3"
+          rows="2"
           :placeholder="
-            currentMode === 'agent'
-              ? '描述要实现的功能或要修复的问题…'
-              : '询问项目里的代码或实现…'
+            dragging
+              ? '松开以上传图片'
+              : currentMode === 'agent'
+                ? '描述要实现的功能或要修复的问题…'
+                : '询问项目里的代码或实现…'
           "
           @keydown="handleKeydown"
         />
-        <div class="ai-chat__actions">
-          <span class="ai-chat__hint">
-            {{
-              !store.models.length
-                ? '使用默认模型'
-                : currentMode === 'chat'
-                  ? '只读问答'
-                  : currentApproval === 'ask'
-                    ? '写操作与命令需审批'
-                    : '命令自动执行'
-            }}
-          </span>
+
+        <div class="ai-chat__toolbar">
+          <div class="ai-chat__tools">
+            <button
+              type="button"
+              class="ai-chat__tool-btn"
+              title="上传图片（支持粘贴、拖拽）"
+              :disabled="busy"
+              @click="pickImages"
+            >
+              <Plus :size="16" />
+            </button>
+            <UiSelect
+              v-if="currentMode === 'agent'"
+              v-model="approvalValue"
+              class="ai-chat__tool-select"
+              :options="[...APPROVAL_OPTIONS]"
+              :disabled="busy"
+            />
+            <UiSelect
+              v-model="modeValue"
+              class="ai-chat__tool-select"
+              :options="[...MODE_OPTIONS]"
+              :disabled="busy"
+            />
+            <UiSelect
+              v-model="modelValue"
+              class="ai-chat__tool-select is-model"
+              :options="modelOptions"
+              placeholder="默认模型"
+            />
+          </div>
+
           <UiButton
             v-if="busy"
             variant="secondary"
@@ -414,10 +578,15 @@ onMounted(async () => {
             <Square :size="11" />
             停止
           </UiButton>
-          <UiButton v-else variant="primary" size="sm" type="submit" :disabled="!canSend">
-            <ArrowUp :size="12" />
-            发送
-          </UiButton>
+          <button
+            v-else
+            type="submit"
+            class="ai-chat__send"
+            title="发送"
+            :disabled="!canSend"
+          >
+            <ArrowUp :size="15" />
+          </button>
         </div>
       </form>
     </footer>
@@ -479,8 +648,9 @@ onMounted(async () => {
   display: flex;
   flex-shrink: 0;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px 10px 10px;
+  justify-content: center;
+  height: 34px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
 }
@@ -514,40 +684,6 @@ onMounted(async () => {
   white-space: nowrap;
 }
 
-.ai-chat__modes {
-  display: flex;
-  flex-shrink: 0;
-  padding: 2px;
-  border-radius: 4px;
-  background: var(--surface-hover);
-}
-
-.ai-chat__mode {
-  height: 20px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 11px;
-  cursor: pointer;
-  transition:
-    background-color 150ms ease,
-    color 150ms ease;
-}
-
-.ai-chat__mode.is-active {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--border);
-}
-
-.ai-chat__mode:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
 .ai-chat__icon {
   display: flex;
   flex-shrink: 0;
@@ -576,21 +712,6 @@ onMounted(async () => {
   cursor: default;
 }
 
-.ai-chat__settings {
-  display: flex;
-  gap: 6px;
-}
-
-.ai-chat__settings :deep(.ui-select) {
-  flex: 1;
-  min-width: 0;
-}
-
-.ai-chat__settings :deep(.ui-select__trigger) {
-  height: 26px;
-  font-size: 12px;
-}
-
 .ai-chat__body {
   display: flex;
   flex: 1;
@@ -610,16 +731,38 @@ onMounted(async () => {
 }
 
 .ai-chat__user {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   align-self: flex-end;
   max-width: 88%;
   padding: 7px 10px;
-  border-radius: 4px;
+  border-radius: 8px;
   background: var(--solid-bg);
   color: var(--solid-text);
   font-size: 12.5px;
   line-height: 1.6;
+}
+
+.ai-chat__user-text {
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.ai-chat__user-images {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ai-chat__user-image {
+  display: block;
+  max-width: 140px;
+  max-height: 140px;
+  border-radius: 6px;
+  background: var(--surface);
+  object-fit: cover;
 }
 
 .ai-chat__answer {
@@ -880,28 +1023,91 @@ onMounted(async () => {
 
 .ai-chat__foot {
   flex-shrink: 0;
-  padding: 10px 12px 12px;
+  padding: 8px 10px 10px;
   border-top: 1px solid var(--border);
 }
 
 .ai-chat__composer {
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  transition: border-color 150ms ease;
+  border-radius: 10px;
+  background: var(--bg);
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .ai-chat__composer:focus-within {
+  border-color: var(--border-strong);
+}
+
+.ai-chat__composer.is-dragging {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.ai-chat__file {
+  display: none;
+}
+
+.ai-chat__attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 10px 0;
+}
+
+.ai-chat__attachment {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.ai-chat__attachment img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ai-chat__attachment-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  cursor: pointer;
+}
+
+.ai-chat__attachment-remove:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.75);
+}
+
+.ai-chat__attachment-remove:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .ai-chat__input {
   display: block;
   width: 100%;
   box-sizing: border-box;
-  min-height: 58px;
-  max-height: 130px;
-  padding: 8px 10px 0;
+  min-height: 40px;
+  max-height: 140px;
+  padding: 10px 10px 4px;
   border: none;
   background: transparent;
   color: var(--text);
@@ -916,26 +1122,139 @@ onMounted(async () => {
   color: var(--text-subtle);
 }
 
-.ai-chat__actions {
+.ai-chat__toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 4px 7px 7px 10px;
+  gap: 6px;
+  padding: 4px 8px 8px;
 }
 
-.ai-chat__hint {
+.ai-chat__tools {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
   overflow: hidden;
+}
+
+.ai-chat__tool-btn {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.ai-chat__tool-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.ai-chat__tool-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* 工具栏下拉框：沿用 UiSelect，但压缩成无边框的紧凑样式 */
+.ai-chat__composer :deep(.ai-chat__tool-select.ui-select) {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.ai-chat__composer :deep(.ai-chat__tool-select .ui-select__trigger) {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: auto;
+  height: 26px;
+  padding: 0 4px;
+  border-color: transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  /* 不能用 line-height: 1，否则 g / p 等带下伸部的字符会被裁掉 */
+  line-height: normal;
+}
+
+.ai-chat__composer :deep(.ai-chat__tool-select .ui-select__label) {
+  display: block;
+  line-height: normal;
+  overflow: visible;
+}
+
+.ai-chat__composer :deep(.ai-chat__tool-select .ui-select__trigger:hover:not(:disabled)) {
+  border-color: transparent;
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.ai-chat__composer :deep(.ai-chat__tool-select .ui-select__trigger:focus-visible) {
+  border-color: transparent;
+  background: var(--surface-hover);
+}
+
+.ai-chat__composer :deep(.ai-chat__tool-select .ui-select__chevron) {
+  display: block;
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+}
+
+.ai-chat__composer :deep(.ai-chat__tool-select.is-model .ui-select__label) {
+  max-width: 110px;
+}
+
+.ai-chat__send {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    opacity 150ms ease;
+}
+
+.ai-chat__send:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.ai-chat__send:disabled {
+  background: var(--surface-active);
   color: var(--text-disabled);
-  font-size: 10.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  cursor: default;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .ai-chat__spin,
   .ai-chat__caret {
     animation: none;
+  }
+
+  .ai-chat__composer,
+  .ai-chat__tool-btn,
+  .ai-chat__send {
+    transition: none;
   }
 }
 </style>

@@ -64,7 +64,7 @@
   --shadow-1: 0 1px 2px rgba(15, 15, 15, 0.06);
   --shadow-2: 0 8px 24px rgba(15, 15, 15, 0.12);
   --shadow-bar: 0 6px 16px -12px rgba(15, 15, 15, 0.45);
-  --mask: rgba(15, 15, 15, 0.32);
+  --mask: rgba(15, 15, 15, 0.12);
 
   /* 其它 */
   --code-bg: #f2f4f6;

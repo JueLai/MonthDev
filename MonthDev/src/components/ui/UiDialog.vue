@@ -10,10 +10,13 @@ const props = withDefaults(
     icon?: Component
     width?: number
     closeOnMask?: boolean
+    /** 透明无内边距容器：不渲染默认头部与底部操作区，由内容自行布局 */
+    plain?: boolean
   }>(),
   {
     width: 440,
     closeOnMask: true,
+    plain: false,
   },
 )
 
@@ -103,12 +106,13 @@ onBeforeUnmount(() => {
       <div
         ref="panel"
         class="ui-dialog"
+        :class="{ 'is-plain': plain }"
         role="dialog"
         aria-modal="true"
         :aria-label="title"
         :style="{ width: `${width}px` }"
       >
-        <div class="ui-dialog__header">
+        <div v-if="!plain" class="ui-dialog__header">
           <div class="ui-dialog__heading">
             <span v-if="icon" class="ui-dialog__icon">
               <component :is="icon" :size="16" />
@@ -126,7 +130,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <slot />
-        <div class="ui-dialog__actions">
+        <div v-if="!plain" class="ui-dialog__actions">
           <slot name="actions" />
         </div>
       </div>
@@ -143,6 +147,8 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   background: var(--mask);
+  -webkit-backdrop-filter: blur(1px);
+  backdrop-filter: blur(2px);
   animation: ui-dialog-mask-in 120ms ease-out;
 }
 
@@ -158,6 +164,14 @@ onBeforeUnmount(() => {
   color: var(--text);
   font-family: 'Inter', -apple-system, 'Segoe UI', 'PingFang SC', sans-serif;
   animation: ui-dialog-in 120ms ease-out;
+}
+
+.ui-dialog.is-plain {
+  overflow: visible;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .ui-dialog__header {

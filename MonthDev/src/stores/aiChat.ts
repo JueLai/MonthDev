@@ -6,6 +6,7 @@ import {
   listAiModels,
   resolveAiApproval,
   streamAiChat,
+  updateAiModel,
   type AiApprovalMode,
   type AiChatEvent,
   type AiChatHistoryItem,
@@ -13,6 +14,7 @@ import {
   type AiModelConfig,
   type AiToolDetail,
   type CreateAiModelInput,
+  type UpdateAiModelInput,
 } from '../api/aiChat'
 
 export interface AiToolApproval {
@@ -37,12 +39,15 @@ export interface AiChatMessage {
   id: string
   role: 'user' | 'assistant'
   text: string
+  images: string[]
   blocks: AiChatBlock[]
   error: string
   streaming: boolean
 }
 
 const MODEL_KEY = 'monthdev.ai.model'
+const MODES_KEY = 'monthdev.ai.modes'
+const APPROVAL_MODES_KEY = 'monthdev.ai.approvalModes'
 
 let seq = 0
 
@@ -59,13 +64,39 @@ function readModel(): string {
   }
 }
 
+function readRecord<T extends string>(key: string, allowed: readonly T[]): Record<string, T> {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(key) || '{}')
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const result: Record<string, T> = {}
+    for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof value === 'string' && (allowed as readonly string[]).includes(value)) {
+        result[id] = value as T
+      }
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+function writeRecord(key: string, value: Record<string, string>) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value))
+  } catch {
+    // 本地存储不可用时忽略
+  }
+}
+
 export const useAiChatStore = defineStore('aiChat', () => {
   const models = ref<AiModelConfig[]>([])
   const selectedModelId = ref(readModel())
   const chats = ref<Record<string, AiChatMessage[]>>({})
   const busy = ref<Record<string, boolean>>({})
-  const modes = ref<Record<string, AiChatMode>>({})
-  const approvalModes = ref<Record<string, AiApprovalMode>>({})
+  const modes = ref<Record<string, AiChatMode>>(readRecord(MODES_KEY, ['agent', 'chat']))
+  const approvalModes = ref<Record<string, AiApprovalMode>>(
+    readRecord(APPROVAL_MODES_KEY, ['auto', 'ask']),
+  )
   const chatIds: Record<string, string> = {}
   const controllers: Record<string, AbortController> = {}
 
@@ -93,6 +124,12 @@ export const useAiChatStore = defineStore('aiChat', () => {
     return model
   }
 
+  async function editModel(modelId: string, input: UpdateAiModelInput) {
+    const model = await updateAiModel(modelId, input)
+    models.value = models.value.map((item) => (item.id === model.id ? model : item))
+    return model
+  }
+
   async function removeModel(modelId: string) {
     await deleteAiModel(modelId)
     models.value = models.value.filter((item) => item.id !== modelId)
@@ -107,6 +144,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   function setMode(projectId: string, value: AiChatMode) {
     modes.value = { ...modes.value, [projectId]: value }
+    writeRecord(MODES_KEY, modes.value)
   }
 
   function approvalMode(projectId: string): AiApprovalMode {
@@ -115,6 +153,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   function setApprovalMode(projectId: string, value: AiApprovalMode) {
     approvalModes.value = { ...approvalModes.value, [projectId]: value }
+    writeRecord(APPROVAL_MODES_KEY, approvalModes.value)
   }
 
   function messages(projectId: string) {
@@ -172,7 +211,15 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const items: AiChatHistoryItem[] = []
     for (const message of messages(projectId)) {
       if (message.role === 'user') {
-        if (message.text.trim()) items.push({ role: 'user', content: message.text })
+        const text = message.text.trim()
+        const images = message.images ?? []
+        if (text || images.length) {
+          items.push({
+            role: 'user',
+            content: text,
+            ...(images.length ? { images: [...images] } : {}),
+          })
+        }
         continue
       }
       const text = message.blocks
@@ -251,9 +298,10 @@ export const useAiChatStore = defineStore('aiChat', () => {
     })
   }
 
-  async function send(projectId: string, text: string) {
+  async function send(projectId: string, text: string, images: string[] = []) {
     const content = text.trim()
-    if (!content || busy.value[projectId]) return
+    const attachments = images.filter(Boolean)
+    if ((!content && attachments.length === 0) || busy.value[projectId]) return
 
     const history = historyFor(projectId)
     const chatId = chatIds[projectId] ?? uid('chat')
@@ -268,6 +316,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
           id: uid('msg'),
           role: 'user',
           text: content,
+          images: [...attachments],
           blocks: [],
           error: '',
           streaming: false,
@@ -276,6 +325,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
           id: assistantId,
           role: 'assistant',
           text: '',
+          images: [],
           blocks: [],
           error: '',
           streaming: true,
@@ -291,6 +341,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
         projectId,
         {
           message: content,
+          images: attachments,
           mode: mode(projectId),
           approval_mode: approvalMode(projectId),
           model_id: selectedModelId.value,
@@ -363,6 +414,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     selectModel,
     loadModels,
     addModel,
+    editModel,
     removeModel,
     mode,
     setMode,

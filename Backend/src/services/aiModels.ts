@@ -1,4 +1,4 @@
-/** AI 模型接入配置：保存 OpenAI 兼容接口的 base_url / model / api_key。 */
+/** AI 模型接入配置：保存 OpenAI 兼容接口的 base_url / model / api_key 与生成参数。 */
 
 import { randomUUID } from 'node:crypto'
 
@@ -13,6 +13,26 @@ import { decryptSecret, encryptSecret } from '../lib/fernet.js'
 type Row = typeof aiModels.$inferSelect
 type Dict = Record<string, unknown>
 
+/** DeepSeek 等兼容接口的常用生成参数。 */
+export interface ModelOptions {
+  temperature?: number | null
+  top_p?: number | null
+  max_tokens?: number | null
+  context_window?: number | null
+  thinking?: string
+  reasoning_effort?: string
+}
+
+export interface ModelPatch extends ModelOptions {
+  name?: string
+  base_url?: string
+  model?: string
+  api_key?: string
+}
+
+const THINKING_VALUES = new Set(['', 'enabled', 'disabled'])
+const EFFORT_VALUES = new Set(['', 'high', 'max'])
+
 function nowIso(): string {
   return new Date().toISOString()
 }
@@ -24,10 +44,65 @@ function toDict(row: Row, apiKey?: string): Dict {
     base_url: row.baseUrl || '',
     model: row.model,
     has_api_key: Boolean(row.apiKey),
+    temperature: row.temperature ?? null,
+    top_p: row.topP ?? null,
+    max_tokens: row.maxTokens ?? null,
+    context_window: row.contextWindow ?? null,
+    thinking: row.thinking || '',
+    reasoning_effort: row.reasoningEffort || '',
     created_at: row.createdAt,
   }
   if (apiKey !== undefined) data.api_key = apiKey
   return data
+}
+
+function numberOrNull(value: number | null | undefined, fallback: number | null): number | null {
+  if (value === undefined) return fallback
+  if (value === null) return null
+  return Number.isFinite(value) ? value : fallback
+}
+
+function intOrNull(value: number | null | undefined, fallback: number | null): number | null {
+  if (value === undefined) return fallback
+  if (value === null) return null
+  return Number.isFinite(value) ? Math.round(value) : fallback
+}
+
+function normalizeThinking(value: string | undefined, fallback: string): string {
+  if (value === undefined) return fallback
+  return THINKING_VALUES.has(value) ? value : fallback
+}
+
+function normalizeEffort(value: string | undefined, fallback: string): string {
+  if (value === undefined) return fallback
+  return EFFORT_VALUES.has(value) ? value : fallback
+}
+
+/** 校验生成参数范围，越界直接 400。 */
+function validateOptions(options: ModelOptions): void {
+  const { temperature, top_p: topP, max_tokens: maxTokens, context_window: contextWindow } = options
+  if (temperature !== undefined && temperature !== null && (temperature < 0 || temperature > 2)) {
+    throw new HttpError(400, '温度需在 0 到 2 之间')
+  }
+  if (topP !== undefined && topP !== null && (topP < 0 || topP > 1)) {
+    throw new HttpError(400, 'top_p 需在 0 到 1 之间')
+  }
+  if (maxTokens !== undefined && maxTokens !== null && (maxTokens < 1 || maxTokens > 200_000)) {
+    throw new HttpError(400, '最大输出 token 需在 1 到 200000 之间')
+  }
+  if (
+    contextWindow !== undefined &&
+    contextWindow !== null &&
+    (contextWindow < 1000 || contextWindow > 2_000_000)
+  ) {
+    throw new HttpError(400, '上下文长度需在 1000 到 2000000 之间')
+  }
+  if (options.thinking !== undefined && !THINKING_VALUES.has(options.thinking)) {
+    throw new HttpError(400, '不支持的思考模式')
+  }
+  if (options.reasoning_effort !== undefined && !EFFORT_VALUES.has(options.reasoning_effort)) {
+    throw new HttpError(400, '不支持的推理强度')
+  }
 }
 
 export function listModels(): Dict[] {
@@ -38,12 +113,14 @@ export function createModel(
   name: string,
   baseUrl: string,
   model: string,
-  apiKey: string
+  apiKey: string,
+  options: ModelOptions = {}
 ): Dict {
   const trimmedName = (name ?? '').trim()
   const trimmedModel = (model ?? '').trim()
   if (!trimmedName) throw new HttpError(400, '请填写模型名称')
   if (!trimmedModel) throw new HttpError(400, '请填写模型 ID')
+  validateOptions(options)
 
   const timestamp = nowIso()
   const row: Row = {
@@ -52,11 +129,52 @@ export function createModel(
     baseUrl: (baseUrl ?? '').trim(),
     model: trimmedModel,
     apiKey: encryptSecret((apiKey ?? '').trim()),
+    temperature: numberOrNull(options.temperature, null),
+    topP: numberOrNull(options.top_p, null),
+    maxTokens: intOrNull(options.max_tokens, null),
+    contextWindow: intOrNull(options.context_window, null),
+    thinking: normalizeThinking(options.thinking, ''),
+    reasoningEffort: normalizeEffort(options.reasoning_effort, ''),
     createdAt: timestamp,
     updatedAt: timestamp,
   }
   db.insert(aiModels).values(row).run()
   return toDict(row)
+}
+
+/** 更新模型配置：api_key 留空表示保持原值不变。 */
+export function updateModel(modelId: string, patch: ModelPatch): Dict {
+  const row = db.select().from(aiModels).where(eq(aiModels.id, modelId)).get()
+  if (!row) throw new HttpError(404, '模型不存在')
+  validateOptions(patch)
+
+  const next: Row = { ...row, updatedAt: nowIso() }
+
+  if (patch.name !== undefined) {
+    const name = patch.name.trim()
+    if (!name) throw new HttpError(400, '请填写模型名称')
+    next.name = name
+  }
+  if (patch.base_url !== undefined) next.baseUrl = patch.base_url.trim()
+  if (patch.model !== undefined) {
+    const model = patch.model.trim()
+    if (!model) throw new HttpError(400, '请填写模型 ID')
+    next.model = model
+  }
+  if (patch.api_key !== undefined) {
+    const apiKey = patch.api_key.trim()
+    if (apiKey) next.apiKey = encryptSecret(apiKey)
+  }
+
+  next.temperature = numberOrNull(patch.temperature, row.temperature ?? null)
+  next.topP = numberOrNull(patch.top_p, row.topP ?? null)
+  next.maxTokens = intOrNull(patch.max_tokens, row.maxTokens ?? null)
+  next.contextWindow = intOrNull(patch.context_window, row.contextWindow ?? null)
+  next.thinking = normalizeThinking(patch.thinking, row.thinking || '')
+  next.reasoningEffort = normalizeEffort(patch.reasoning_effort, row.reasoningEffort || '')
+
+  db.update(aiModels).set(next).where(eq(aiModels.id, modelId)).run()
+  return toDict(next)
 }
 
 export function deleteModel(modelId: string): void {
@@ -65,20 +183,101 @@ export function deleteModel(modelId: string): void {
   db.delete(aiModels).where(eq(aiModels.id, modelId)).run()
 }
 
-/** 按 ID 取模型配置；未指定时取最早接入的一个；返回空对象表示没有配置。 */
-export function resolveModel(modelId = ''): Dict {
-  const row = modelId
-    ? db.select().from(aiModels).where(eq(aiModels.id, modelId)).get()
-    : db.select().from(aiModels).orderBy(asc(aiModels.createdAt)).limit(1).get()
-  if (!row) return {}
+function toRuntimeConfig(row: Row): Dict {
   return {
     id: row.id,
     name: row.name,
     base_url: row.baseUrl || '',
     model: row.model,
     api_key: decryptSecret(row.apiKey),
-    temperature: settings.agentTemperature,
+    temperature: row.temperature,
+    top_p: row.topP,
+    max_tokens: row.maxTokens,
+    context_window: row.contextWindow,
+    thinking: row.thinking || '',
+    reasoning_effort: row.reasoningEffort || '',
   }
+}
+
+/** 按 ID 取模型配置；未指定时取最早接入的一个；返回空对象表示没有配置。 */
+export function resolveModel(modelId = ''): Dict {
+  const row = modelId
+    ? db.select().from(aiModels).where(eq(aiModels.id, modelId)).get()
+    : db.select().from(aiModels).orderBy(asc(aiModels.createdAt)).limit(1).get()
+  if (!row) return {}
+  return toRuntimeConfig(row)
+}
+
+/** 用最小的一次对话请求验证 Base URL / 模型 ID / API Key 是否可用；编辑已有模型时可复用已保存的 Key。 */
+export async function testConnection(input: {
+  baseUrl: string
+  model: string
+  apiKey: string
+  modelId?: string
+}): Promise<Dict> {
+  let baseRow: Row | undefined
+  if (input.modelId) {
+    baseRow = db.select().from(aiModels).where(eq(aiModels.id, input.modelId)).get()
+  }
+  const model = (input.model.trim() || baseRow?.model || '').trim()
+  if (!model) throw new HttpError(400, '请填写模型 ID')
+
+  const base = (
+    input.baseUrl.trim() ||
+    baseRow?.baseUrl.trim() ||
+    settings.agentBaseUrl.trim() ||
+    'https://api.openai.com/v1'
+  ).replace(/\/+$/, '')
+  const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`
+  const apiKey =
+    input.apiKey.trim() ||
+    (baseRow ? decryptSecret(baseRow.apiKey) : '') ||
+    settings.agentApiKey.trim()
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`
+
+  const started = Date.now()
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'user', content: 'ping' }],
+        stream: false,
+      }),
+      signal: AbortSignal.timeout(20_000),
+    })
+  } catch (error) {
+    const failure = error as Error
+    if (failure.name === 'TimeoutError' || failure.name === 'AbortError') {
+      throw new HttpError(504, '连接超时，请检查 Base URL 或网络')
+    }
+    throw new HttpError(502, `连接失败：${failure.message}`)
+  }
+
+  if (!response.ok) {
+    const raw = (await response.text()).slice(0, 400)
+    let detail = raw
+    try {
+      const data = JSON.parse(raw) as Dict
+      const nested = data.error as Dict | undefined
+      detail = String(nested?.message ?? data.message ?? raw)
+    } catch {
+      // 非 JSON 错误直接使用原始文本
+    }
+    throw new HttpError(502, `连接失败（${response.status}）：${detail || '服务返回错误'}`)
+  }
+
+  try {
+    await response.json()
+  } catch {
+    throw new HttpError(502, '连接失败：服务返回内容不是合法 JSON')
+  }
+
+  return { ok: true, model, latency_ms: Date.now() - started }
 }
 
 /** 优先使用界面接入的模型，其次回退到 .env 中的默认模型。 */
@@ -93,6 +292,11 @@ export function effectiveModel(modelId = ''): Dict {
       model: settings.agentModel,
       api_key: settings.agentApiKey,
       temperature: settings.agentTemperature,
+      top_p: null,
+      max_tokens: null,
+      context_window: null,
+      thinking: '',
+      reasoning_effort: '',
     }
   }
   return {}

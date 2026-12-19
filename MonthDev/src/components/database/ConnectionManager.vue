@@ -254,6 +254,8 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   background: var(--mask);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
 }
 
 .manager {
