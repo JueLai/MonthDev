@@ -61,6 +61,10 @@ markdown.renderer.rules.code_inline = (tokens, index, options, env, self) => {
   return rawCodeInline(tokens, index, options, env, self)
 }
 
+/** 表格外包一层滚动容器，窄面板下宽表格横向滚动而不撑破布局 */
+markdown.renderer.rules.table_open = () => '<div class="ai-chat__table-wrap"><table>\n'
+markdown.renderer.rules.table_close = () => '</table></div>\n'
+
 function renderText(text: string) {
   return markdown.render(text)
 }
@@ -397,6 +401,39 @@ watch(
 
 .ai-chat__text :deep(a) {
   color: var(--accent);
+}
+
+.ai-chat__text :deep(.ai-chat__table-wrap) {
+  margin: 6px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.ai-chat__text :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.ai-chat__text :deep(th),
+.ai-chat__text :deep(td) {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.ai-chat__text :deep(th) {
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.ai-chat__text :deep(tbody tr:last-child td) {
+  border-bottom: none;
 }
 
 .ai-chat__think {
