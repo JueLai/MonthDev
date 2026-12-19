@@ -901,7 +901,7 @@ function openChange(change: GitChange) {
 .versions__splitter:hover::after,
 .versions__splitter:focus-visible::after,
 body.is-resizing .versions__splitter::after {
-  background: var(--border-strong);
+  background: var(--accent);
 }
 
 .versions__splitter:focus-visible {

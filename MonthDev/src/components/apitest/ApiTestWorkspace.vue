@@ -957,7 +957,13 @@ onBeforeUnmount(() => {
 
 .api-test__split:hover,
 .api-test__split.is-dragging {
-  background: var(--surface-hover);
+  background: var(--accent-soft);
+}
+
+.api-test__split:hover::after,
+.api-test__split.is-dragging::after,
+.api-test__split:focus-visible::after {
+  background: var(--accent);
 }
 
 .api-test__split:focus-visible {

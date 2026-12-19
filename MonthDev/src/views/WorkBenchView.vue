@@ -713,7 +713,7 @@ onBeforeUnmount(() => {
 
 .editor-splitter:hover::after,
 .editor-splitter:focus-visible::after {
-  background: var(--border-strong);
+  background: var(--accent);
 }
 
 .editor-splitter:focus-visible {

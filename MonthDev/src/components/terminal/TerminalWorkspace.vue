@@ -486,16 +486,28 @@ watch(
 }
 
 .terminal__splitter {
+  position: relative;
   flex-shrink: 0;
   width: 5px;
   cursor: col-resize;
-  background: transparent;
-  transition: background-color 150ms ease;
+  touch-action: none;
 }
 
-.terminal__splitter:hover,
-.terminal__splitter.is-active {
-  background: var(--border-strong);
+.terminal__splitter::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: transparent;
+  transition: background-color 150ms ease;
+  pointer-events: none;
+}
+
+.terminal__splitter:hover::after,
+.terminal__splitter.is-active::after {
+  background: var(--accent);
 }
 
 .terminal__hint {
