@@ -1,15 +1,38 @@
 # 月台 MonthDev
 
-> 面向本地开发的个人工作台
+> 一站式、本地优先、可自由魔改的开发工作台
 
-月台（MonthDev）是一个面向个人与小团队的本地开发工作台：在一个界面里完成代码浏览编辑、终端、文档、Git 版本管理、接口测试、数据库管理和 AI Agent 协作。
+月台（MonthDev）把 Web 服务开发中真正常用的工具收进同一个界面：代码编辑、终端、Git、接口测试、数据库、文档、Gitea 和 AI 助手。所有数据保存在本机 SQLite，不依赖任何云服务，也没有账号和托管。
 
-后端数据全部保存在本机 SQLite，不依赖任何云服务。
+它不是又一个要和 VS Code 拼编辑器内核的 IDE，而是一个**为个人与小团队打造的本地研发交付台**——减少工具切换、让 AI 贯穿各个环节，同时保持代码简单、协议清晰，方便任何人 fork 后改成自己的样子。
+
+[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+![Node](https://img.shields.io/badge/Node.js-20%2B-brightgreen)
+![Vue](https://img.shields.io/badge/Vue-3-42b883)
+![Fastify](https://img.shields.io/badge/Fastify-5-000000)
+
+## 为什么是 MonthDev
+
+- **一站式**：写完代码要开终端、提 Git、调接口、看数据库、查文档、处理 Gitea Issue——在月台里这些都是同一个项目下的相邻面板，共享同一份项目上下文。
+- **有特色的控制面板**：进入项目先看到全局概览——项目信息、常用脚本、代码规模、终端列表，以及可交给 AI 拆解的「决策」清单，项目当前是什么状态一目了然。
+- **AI 是原生模块，不是外挂插件**：代码页、文档、终端都内置 AI 助手；Agent 支持工具注入、提示词调试、运行记录、步骤与摘要、用量统计、重试与分叉。默认适配 DeepSeek，接口走 OpenAI 兼容格式，方便扩展其他模型。
+- **本地安全，数据自有**：后端与前端都跑在本机，数据全部落在本地 SQLite；SSH / 数据库密码等凭据加密保存，不上传、不托管、不经过第三方云。
+- **简单可魔改**：MIT 协议，Vue 3 + Fastify + SQLite 的组合没有重型抽象，前后端分离、模块按业务划分，适合直接阅读、修改和二次开发。
+
+## 当前定位与边界
+
+我们把一件事先做扎实：**面向 Web 系列服务开发的本地一站式工作台**。
+
+- 功能本身是通用的（文件、终端、Git、数据库、接口测试并不绑定语言），但目前的体验和默认配置优先服务 Web 后端 / 全栈项目。
+- AI 能力当前默认适配 **DeepSeek**（`https://api.deepseek.com/v1`），底层是 OpenAI 兼容协议；其他模型、桌面壳、插件体系等都留给社区按需扩展。
+- 编辑器使用 Monaco，强项是浏览、查看、轻量修改与 AI 协作，不追求替代 VS Code 的完整语言服务与调试生态。
+
+如果你认同「工具整合 + 本地数据主权 + 可观测的 AI 协作」这个方向，欢迎直接 fork 改成你自己的版本，也欢迎把通用改进提回上游。
 
 ## 功能特性
 
 - **代码工作台**：文件树、Monaco 编辑器、Markdown 预览、图片预览、多标签页与差异对比
-- **项目控制面板**：项目信息、常用脚本、项目规模统计、终端列表与任务管理（支持 AI 拆解任务）
+- **控制面板**：项目信息、常用脚本、项目规模统计、终端列表、决策清单（支持 AI 拆解并能直接执行）
 - **终端**：本地终端、SSH 远程终端、文件浏览与终端内 AI 助手
 - **文档库**：文档分类管理、Markdown 预览与文档 AI 对话
 - **版本管理**：Git 状态、分支、提交、推送、历史与补丁查看
@@ -17,7 +40,7 @@
 - **数据库工作台**：PostgreSQL / MySQL / SQLite 连接管理、表结构与数据浏览、关系图、SQL 控制台（只读保护）
 - **Gitea 集成**：仓库、Issue、Pull Request、成员与提交
 - **Agent 管理**：自定义 Agent、工具注入、提示词调试、运行记录、步骤与摘要
-- **AI 对话**：OpenAI 兼容接口（如 DeepSeek），支持代码页与文档、终端助手
+- **AI 对话**：默认对接 DeepSeek，支持会话历史、上下文压缩、图片输入、模型高级参数、用量统计与分叉重试
 
 ## 技术栈
 
@@ -25,62 +48,50 @@
 | --- | --- |
 | 前端 | Vue 3、TypeScript、Vite、Pinia、Monaco Editor、xterm.js、Vue Flow |
 | 后端 | Node.js、TypeScript、Fastify、Drizzle ORM、better-sqlite3、tsx |
-| 存储 | SQLite（本地文件） |
-
-## 目录结构
-
-```
-.
-├── Backend/            # Node.js 后端（Fastify + SQLite）
-│   └── src/
-│       ├── routes/     # HTTP 路由
-│       ├── services/   # 业务模块（Git、终端、接口测试、数据库工作台、Agent 等）
-│       └── db/         # SQLite 连接、表结构与初始化
-├── MonthDev/           # Vue 3 前端
-│   └── src/
-│       ├── components/ # 页面组件
-│       ├── views/      # 页面视图
-│       ├── stores/     # Pinia 状态
-│       └── api/        # 接口封装
-├── .env.example        # 环境变量示例
-└── start.bat           # Windows 一键启动前后端（开发模式）
-```
+| 存储 | SQLite（本地文件，零外部依赖） |
 
 ## 快速开始
 
-环境要求：Node.js 20+（推荐 24），npm。
-
-### 1. 安装依赖
+环境要求：Node.js 20+（推荐 24），npm，Git。
 
 ```bash
+git clone https://github.com/JueLai/MonthDev.git
+cd MonthDev
+
+# 安装依赖
 cd Backend && npm install
 cd ../MonthDev && npm install
 ```
 
-### 2. 配置环境变量（可选）
+配置环境变量（可选）：在仓库根目录复制 `.env.example` 为 `.env`，按需填写。全部留空也可以启动并使用默认值；接入 AI 能力时配置 DeepSeek 的 Key 即可：
 
-在仓库根目录复制 `.env.example` 为 `.env`，按需填写。全部留空也可以直接启动并使用默认值；接入 AI 能力时需要配置 `AGENT_BASE_URL` / `AGENT_API_KEY` / `AGENT_MODEL`。
+```bash
+AGENT_BASE_URL=https://api.deepseek.com/v1
+AGENT_API_KEY=你的 DeepSeek API Key
+AGENT_MODEL=deepseek-chat
+```
 
 > `.env`、本地数据目录 `data/`、项目工作区 `WorkSpace/` 已在 `.gitignore` 中忽略，不要提交到仓库。
 
-### 3. 启动
+启动方式二选一：
 
-Windows 下可直接双击 `start.bat`，会分别打开前后端窗口：
-
-- 后端：<http://127.0.0.1:8100>（`tsx watch` 热更新）
-- 前端：<http://localhost:5173>（Vite，`/api` 代理到 8100）
-
-或手动分别启动：
+- Windows 下直接双击 `start.bat`，会分别打开前后端窗口；
+- 或手动分别启动：
 
 ```bash
 # 后端（开发模式，修改源码自动重启）
 cd Backend
 npm run dev
 
-# 前端
-cd MonthDev
+# 前端（Vite，/api 代理到 8100）
+cd ../MonthDev
 npm run dev
 ```
+
+访问地址：
+
+- 前端：<http://localhost:5173>
+- 后端：<http://127.0.0.1:8100>
 
 ### 常用脚本
 
@@ -93,14 +104,60 @@ npm run dev
 | MonthDev | `npm run dev` | Vite 开发服务器 |
 | MonthDev | `npm run build` | 类型检查并构建生产包 |
 
+## 目录结构
+
+```
+.
+├── Backend/            # Node.js 后端（Fastify + SQLite）
+│   └── src/
+│       ├── routes/     # HTTP 路由，按业务模块拆分
+│       ├── services/   # 业务模块（Git、终端、接口测试、数据库工作台、Agent 等）
+│       └── db/         # SQLite 连接、表结构与初始化
+├── MonthDev/           # Vue 3 前端
+│   └── src/
+│       ├── components/ # 页面组件，按功能域分目录
+│       ├── views/      # 页面视图与工作区布局
+│       ├── stores/     # Pinia 状态
+│       └── api/        # 后端接口封装
+├── .env.example        # 环境变量示例
+└── start.bat           # Windows 一键启动前后端（开发模式）
+```
+
 ## 配置说明
 
 常用环境变量见 [.env.example](.env.example)，主要配置项：
 
 - `DATA_DIR`：数据目录，相对路径以仓库根目录为基准；留空则使用系统用户数据目录
 - `PORT` / `HOST`：后端监听地址，默认 `127.0.0.1:8100`
+- `DATABASE_URL`：后端仅支持本地 SQLite（数据文件固定为 `DATA_DIR/monthdev.db`），不再支持 PostgreSQL 等外部数据库；从旧版迁移时请留空或注释掉该变量
 - `CREDENTIAL_KEY`：用于加密保存 SSH / 数据库密码等凭据的 Fernet Key，建议自定义
-- `AGENT_BASE_URL` / `AGENT_API_KEY` / `AGENT_MODEL`：OpenAI 兼容的大模型接口配置
+- `AGENT_BASE_URL` / `AGENT_API_KEY` / `AGENT_MODEL`：AI 接口配置，默认指向 DeepSeek
+- `WORKSPACE_ROOT`：项目工作区根目录，默认仓库下的 `WorkSpace/`
+
+## 参与贡献与二次开发
+
+月台目前由个人维护，但架构刻意保持了低门槛：
+
+- **后端按业务分模块**：一个能力通常对应 `Backend/src/services/<领域>/` + `Backend/src/routes/` 下的一组路由，不依赖外部中间件，SQLite 即开即用。
+- **前端按领域分组件**：`MonthDev/src/components/<功能域>/` 与 `views/` 对应，接口统一封装在 `src/api/`，状态用 Pinia。
+- **无重型框架约束**：没有微服务、没有消息队列、没有云 SDK，读懂一个模块就能动手改另一个。
+
+**欢迎参与的方向**（包括但不限于）：
+
+- 接入更多模型提供方与本地模型（当前默认适配 DeepSeek）
+- 新的工作台面板：Redis、Docker、消息队列、部署发布、日志查看等
+- 插件 / 扩展机制与主题系统，让魔改不必直接改源码
+- 编辑器体验、交互细节与性能优化
+- 文档完善、Bug 修复、测试补充
+
+**贡献流程**：
+
+1. Fork 仓库并基于主分支创建特性分支，例如 `feat/model-provider-x`、`fix/terminal-resize`；
+2. 保持改动聚焦，提交信息说明「做了什么、为什么这么做」，涉及多块功能时拆成多次提交；
+3. 提交前在对应目录运行 `npm run typecheck`（后端）或 `npm run build`（前端）确认通过；
+4. 发起 Pull Request，描述改动内容与验证方式。
+
+也欢迎直接 fork 后按自己的业务场景魔改——如果改动足够通用，欢迎回馈上游。
 
 ## 许可证
 
