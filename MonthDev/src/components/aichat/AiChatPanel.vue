@@ -1440,6 +1440,8 @@ onBeforeUnmount(() => {
   stopInputResize?.()
   stopPanelResize?.()
   stopSessionsResize?.()
+  // 面板关闭后不再需要会话级订阅，重新挂载时由 store 自动恢复
+  store.stopSessionWatch(props.projectId)
 })
 
 /** 本轮执行耗时：结束后取记录值，流式过程中按当前时间实时计算 */

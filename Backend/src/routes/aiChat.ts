@@ -288,6 +288,23 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     return chatService.liveTurn(sessionId)
   })
 
+  /**
+   * 会话级事件流：后端自己发起新一轮（如自举重启后的自动续接）时通知已经打开的页面。
+   * 连接建立后先收到一帧 state（当前是否有进行中的回答 + 数据库最后一条消息 ID）。
+   */
+  app.get('/chat/sessions/:sessionId/events', async (request, reply) => {
+    const { sessionId } = request.params as { sessionId: string }
+    if (!chatSessions.sessionExists(sessionId)) throw new HttpError(404, '会话不存在')
+    const controller = new AbortController()
+    const frames = chatService.subscribeSession(sessionId, controller.signal)
+    beginSse(reply, controller)
+    try {
+      await pipeSse(reply, frames)
+    } catch (error) {
+      request.log.error(error)
+    }
+  })
+
   /** 续接一轮仍在进行的回答：从头发送回全部事件，再实时跟随到结束。 */
   app.get('/chat/turns/:turnId/stream', async (request, reply) => {
     const { turnId } = request.params as { turnId: string }

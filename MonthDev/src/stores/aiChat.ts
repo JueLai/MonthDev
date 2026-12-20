@@ -1,5 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import {
   compactAiChatSession,
   createAiModel,
@@ -19,6 +19,7 @@ import {
   retryAiChat,
   stopAiChatTurn,
   streamAiChat,
+  streamAiChatSessionEvents,
   streamAiChatTurn,
   updateAiModel,
   type AiApprovalMode,
@@ -31,6 +32,7 @@ import {
   type AiChatReference,
   type AiChatRewindResult,
   type AiChatSession,
+  type AiChatSessionEvent,
   type AiChatSkill,
   type AiChatSkillRef,
   type AiModelConfig,
@@ -403,6 +405,15 @@ export const useAiChatStore = defineStore('aiChat', () => {
   const controllers: Record<string, AbortController> =
     (import.meta.hot?.data.aiChatControllers as Record<string, AbortController> | undefined) ?? {}
   if (import.meta.hot) import.meta.hot.data.aiChatControllers = controllers
+
+  // 会话级事件订阅表：热更新后旧连接作废并重新订阅（见下方 syncSessionWatches）
+  const sessionWatches: Record<string, { sessionId: string; controller: AbortController }> =
+    (import.meta.hot?.data.aiChatSessionWatches as
+      | Record<string, { sessionId: string; controller: AbortController }>
+      | undefined) ?? {}
+  for (const entry of Object.values(sessionWatches)) entry.controller.abort()
+  for (const key of Object.keys(sessionWatches)) delete sessionWatches[key]
+  if (import.meta.hot) import.meta.hot.data.aiChatSessionWatches = sessionWatches
 
   function selectModel(modelId: string) {
     selectedModelId.value = modelId
@@ -881,6 +892,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
     if (!sessionId) return false
     let settled = 0
     for (let attempt = 0; attempt < attempts; attempt += 1) {
+      // 已经有别的路径（会话事件订阅）接上了这一轮，不必继续等
+      if (busy.value[projectId]) return true
       const live = await getLiveAiChatTurn(sessionId).catch(() => null)
       if (live?.active) {
         settled = 0
@@ -964,6 +977,90 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
     return true
   }
+
+  /** 会话事件订阅的重连间隔：后端重启重建期间会一直连不上，重试到恢复为止。 */
+  const SESSION_WATCH_RETRY_MS = 3000
+
+  function stopSessionWatch(projectId: string) {
+    const current = sessionWatches[projectId]
+    if (!current) return
+    delete sessionWatches[projectId]
+    current.controller.abort()
+  }
+
+  /**
+   * 订阅会话级事件：后端自己发起新一轮（如自举重启后的自动续接）时，已经打开的页面
+   * 也能立刻跟上。连接断开视为后端重启，稍后自动重连。
+   */
+  function startSessionWatch(projectId: string, sessionId: string) {
+    stopSessionWatch(projectId)
+    if (!sessionId) return
+    const controller = new AbortController()
+    const entry = { sessionId, controller }
+    sessionWatches[projectId] = entry
+    const retry = () => {
+      // 已被主动停止或切换了会话就不再重连
+      if (sessionWatches[projectId] !== entry) return
+      delete sessionWatches[projectId]
+      window.setTimeout(() => {
+        if (sessionWatches[projectId]) return
+        if (activeSessionId(projectId) !== sessionId) return
+        startSessionWatch(projectId, sessionId)
+      }, SESSION_WATCH_RETRY_MS)
+    }
+    void streamAiChatSessionEvents(
+      sessionId,
+      (event) => {
+        if (sessionWatches[projectId] !== entry) return
+        handleSessionEvent(projectId, sessionId, event)
+      },
+      controller.signal,
+    ).then(retry, retry)
+  }
+
+  /** 以数据库内容为准刷新会话：用于后端跑完一轮但页面没跟着渲染的情形。 */
+  async function reloadSession(projectId: string, sessionId: string) {
+    if (activeSessionId(projectId) !== sessionId || busy.value[projectId]) return
+    const detail = await getAiChatSession(sessionId).catch(() => null)
+    if (!detail || busy.value[projectId]) return
+    chats.value = { ...chats.value, [sessionId]: detail.messages.map(messageFromDto) }
+    void refreshSessions(projectId).catch(() => undefined)
+  }
+
+  function handleSessionEvent(projectId: string, sessionId: string, event: AiChatSessionEvent) {
+    if (event.type === 'turn_finished') {
+      // 本地正在跟着流式渲染时由流自己收尾，这里只处理漏掉的那一轮
+      void reloadSession(projectId, sessionId)
+      return
+    }
+    if (event.type === 'state') {
+      if (event.active) {
+        void resumeLiveTurn(projectId, sessionId).catch(() => undefined)
+        return
+      }
+      // 断线期间后端已经跑完一轮：本地最后一条消息落后就整段刷新
+      const local = chats.value[sessionId] ?? []
+      const last = [...local].reverse().find((item) => item.serverId)?.serverId ?? ''
+      if (last !== (event.last_message_id ?? '')) void reloadSession(projectId, sessionId)
+      return
+    }
+    void resumeLiveTurn(projectId, sessionId).catch(() => undefined)
+  }
+
+  /** 只给已经打开过会话列表的项目保持订阅，并把订阅跟到当前会话上。 */
+  function syncSessionWatches() {
+    const loaded = new Set(Object.keys(sessions.value))
+    for (const projectId of Object.keys(sessionWatches)) {
+      if (!loaded.has(projectId)) stopSessionWatch(projectId)
+    }
+    for (const projectId of loaded) {
+      const sessionId = activeSessionId(projectId)
+      if (sessionWatches[projectId]?.sessionId === sessionId) continue
+      startSessionWatch(projectId, sessionId)
+    }
+  }
+
+  watch([activeSessionIds, sessions], syncSessionWatches, { immediate: true })
 
   /**
    * 前端热更新后重新接上仍在进行的回答。
@@ -1326,6 +1423,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     approve,
     answerQuestion,
     reconnectAfterHmr,
+    stopSessionWatch,
   }
 })
 

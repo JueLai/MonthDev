@@ -656,6 +656,18 @@ export function sessionExists(sessionId: string): boolean {
   return Boolean(findSessionRow(sessionId))
 }
 
+/** 会话最后一条消息的 ID，供前端判断本地视图是否落后于数据库。 */
+export function lastMessageId(sessionId: string): string {
+  const row = db
+    .select({ id: aiChatMessages.id })
+    .from(aiChatMessages)
+    .where(eq(aiChatMessages.sessionId, sessionId))
+    .orderBy(desc(aiChatMessages.seq))
+    .limit(1)
+    .get()
+  return row?.id ?? ''
+}
+
 /** 读取会话摘要与所属模型，供上下文组装与压缩使用；新会话尚未落库时返回空状态。 */
 export function getSessionContext(sessionId: string): {
   summary: string

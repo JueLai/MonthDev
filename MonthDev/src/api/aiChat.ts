@@ -461,6 +461,32 @@ export function streamAiChatTurn(
   )
 }
 
+/**
+ * 会话级事件：后端自己发起新一轮（如自举重启后的自动续接）时，推给已经打开的页面。
+ * state 是订阅时的一帧快照，带当前是否有进行中的回答与数据库最后一条消息 ID。
+ */
+export interface AiChatSessionEvent {
+  type: 'state' | 'turn_started' | 'turn_finished'
+  active?: boolean
+  turn_id?: string
+  user_message_id?: string
+  assistant_message_id?: string
+  last_message_id?: string
+}
+
+/** 订阅会话级事件流；连接断开即视为后端重启，由调用方负责重连。 */
+export function streamAiChatSessionEvents(
+  sessionId: string,
+  onEvent: (event: AiChatSessionEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return getStream(
+    `/chat/sessions/${encodeURIComponent(sessionId)}/events`,
+    (data) => onEvent(data as AiChatSessionEvent),
+    signal,
+  )
+}
+
 /** 主动停止会话当前正在进行的回答（由后端中断，不依赖断开连接）。 */
 export function stopAiChatTurn(sessionId: string): Promise<void> {
   return api.post<void>(`/chat/sessions/${encodeURIComponent(sessionId)}/stop`, {})
