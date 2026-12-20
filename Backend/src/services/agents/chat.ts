@@ -474,6 +474,23 @@ function blocksText(blocks: Dict[]): string {
     .trim()
 }
 
+/**
+ * 本轮工具调用统计，写在落库 content 的头部，让后续轮次知道上一轮动过什么。
+ * 只在轮次结束时写入一次、之后不再变化，所以不会破坏多轮前缀缓存。
+ */
+function toolDigestText(blocks: Dict[]): string {
+  const counts = new Map<string, number>()
+  for (const block of blocks) {
+    if (block.type !== 'tool') continue
+    const name = String(block.tool ?? '').trim()
+    if (!name) continue
+    counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  if (counts.size === 0) return ''
+  const parts = [...counts.entries()].map(([name, count]) => `${name}×${count}`)
+  return `[本轮工具调用] ${parts.join('、')}`
+}
+
 /** 清理模型返回的标题文本，异常时回退到用户消息前缀。 */
 function cleanTitle(raw: string, message: string, hasImages: boolean): string {
   const line =
@@ -552,17 +569,23 @@ function errorOutcome(message: string): ToolOutcome {
   }
 }
 
-async function gitSummary(root: string): Promise<string> {
+/**
+ * Git 信息拆成两部分：stable 进系统提示词（跨轮稳定，保证前缀缓存命中），
+ * detail 随本轮用户消息注入（每轮可变也不影响已缓存的前缀）。
+ */
+async function gitPromptInfo(root: string): Promise<{ stable: string; detail: string }> {
   try {
     const status = await _runner.run('git status --short', root, 15)
     const branch = await _runner.run('git branch --show-current', root, 10)
-    if (status.exit_code !== 0) return '不是 Git 仓库或 git 不可用'
+    if (status.exit_code !== 0) return { stable: '不是 Git 仓库或 git 不可用', detail: '' }
     const branchName = (branch.stdout || '').trim() || '-'
     const changes = (status.stdout || '').trim()
-    if (!changes) return `分支 ${branchName}，工作区干净`
-    return `分支 ${branchName}，未提交改动：\n${changes.slice(0, 1200)}`
+    const detail = changes
+      ? `分支 ${branchName}，未提交改动：\n${changes.slice(0, 1200)}`
+      : `分支 ${branchName}，工作区干净`
+    return { stable: `分支 ${branchName}（每轮最新改动状态见用户消息末尾）`, detail }
   } catch {
-    return 'Git 状态未知'
+    return { stable: 'Git 状态未知', detail: '' }
   }
 }
 
@@ -630,16 +653,12 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   const provider = new OpenAICompatibleProvider(defs, model)
   const toolDefTokens = estimateTextTokens(JSON.stringify(defs))
   const environment = _runner.describe()
-  const basePrompt = buildChatPrompt(mode, environment, root, await gitSummary(root), selfProject)
-  // 当前打开文件只给轻量路径提示；技能声明 active_file 时已注入全文，不重复
-  const openFileHint =
-    activeFile && !(skill && skill.context.includes('active_file'))
-      ? `\n\n用户当前在编辑器中打开的文件：${activeFile}（仅路径提示；需要内容时用 read_file 读取，不要假设其内容）。`
-      : ''
+  const git = await gitPromptInfo(root)
+  // 系统提示词只放跨轮稳定的内容：Git 改动、当前打开文件这类每轮都会变的信息移到本轮用户消息，
+  // 否则前缀每轮都变，整段历史上下文的多轮前缀缓存会全部失效。
+  const basePrompt = buildChatPrompt(mode, environment, root, git.stable, selfProject)
   const rulesSection = buildRulesPromptSection(root)
-  const promptWithRules = rulesSection
-    ? `${basePrompt}${openFileHint}\n\n${rulesSection}`
-    : `${basePrompt}${openFileHint}`
+  const promptWithRules = rulesSection ? `${basePrompt}\n\n${rulesSection}` : basePrompt
   const systemText = skill ? `${promptWithRules}\n\n${buildSkillPromptSection(skill)}` : promptWithRules
   /** 单条工具结果的 token 上限，随模型触发阈值收紧 */
   const toolResultTokenLimit = Math.min(
@@ -661,7 +680,19 @@ async function runChat(options: TurnOptions): Promise<Dict> {
       ? `${messageWithRefs}\n\n${skillContext}`
       : skillContext
     : messageWithRefs || (skill ? '请开始执行当前技能。' : '')
-  const currentContent = createUserContent(promptMessage, images)
+  // 当前打开文件只给轻量路径提示；技能声明 active_file 时已注入全文，不重复
+  const openFileHint =
+    activeFile && !(skill && skill.context.includes('active_file'))
+      ? `用户当前在编辑器中打开的文件：${activeFile}（仅路径提示；需要内容时用 read_file 读取，不要假设其内容）。`
+      : ''
+  const roundNotes = [
+    openFileHint,
+    git.detail ? `当前工作区 Git 状态：\n${git.detail}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  const turnMessage = roundNotes ? `${promptMessage}\n\n${roundNotes}`.trim() : promptMessage
+  const currentContent = createUserContent(turnMessage, images)
 
   // 跨轮历史压缩：上下文达到触发阈值时，将较早消息增量摘要并持久化
   let compactionStats: CompactionStats | null = null
@@ -1080,12 +1111,14 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   settleBlocks(blocks)
   if (status === 'done' && !blocksText(blocks)) appendTextBlock(blocks, reply)
   const finalError = status === 'stopped' ? error || '已停止' : error
+  const digest = toolDigestText(blocks)
+  const contentText = digest ? `${digest}\n\n${blocksText(blocks)}` : blocksText(blocks)
 
   chatSessions.finishTurn({
     sessionId,
     messageId: turn.assistantMessageId,
     blocks,
-    content: blocksText(blocks),
+    content: contentText,
     status,
     error: finalError,
     tokensIn,
