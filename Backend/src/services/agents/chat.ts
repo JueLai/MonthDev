@@ -118,13 +118,14 @@ function toolDefs(mode: string, skill: SkillDef | null = null, selfProject = fal
   return TOOL_DEFS.filter((item) => allowed.has(String((item.function as Dict).name)))
 }
 
-/** 估算一次模型请求的上下文构成：系统提示词 / 工具调用 / 对话内容 */
-function estimateContextBreakdown(
-  messages: Dict[],
-  toolDefTokens: number
-): { system: number; tool: number; dialog: number } {
+/** 估算 messages 数组的构成：系统提示词 / 历史中的工具调用与结果 / 对话内容（不含请求参数 tools 里的函数定义） */
+function estimateContextBreakdown(messages: Dict[]): {
+  system: number
+  tool: number
+  dialog: number
+} {
   let system = 0
-  let tool = toolDefTokens
+  let tool = 0
   let dialog = 0
   for (const message of messages) {
     const tokens = estimateMessageTokens(message)
@@ -873,16 +874,19 @@ async function runChat(options: TurnOptions): Promise<Dict> {
       cacheHitTokens += result.cache_hit_tokens
       cacheMissTokens += result.cache_miss_tokens
       apiDurationMs += result.duration_ms
-      // 上下文占有率取最后一次模型调用的输入 token 数（真实上下文占用，不做跨步累加）
-      if (result.input_tokens > 0) contextTokens = result.input_tokens
-      // 按估算构成把本次真实输入 token 分摊到系统提示词 / 工具调用，其余归对话内容
-      // 同样只保留最后一次模型调用的快照，避免多步累加导致使用率虚高
-      const breakdown = estimateContextBreakdown(messages, toolDefTokens)
-      const estimatedTotal = breakdown.system + breakdown.tool + breakdown.dialog
+      // 上下文分子只算本次请求 messages 数组（system + 历史 + 本轮）的真实 token 数：
+      // prompt_tokens 里还含随请求发送的 tools 函数定义（请求参数，不属于消息），这部分按估算比例扣除。
+      // 仍取最后一次模型调用的快照，不跨步累加。
+      const breakdown = estimateContextBreakdown(messages)
+      const estimatedTotal = breakdown.system + breakdown.tool + breakdown.dialog + toolDefTokens
       if (result.input_tokens > 0 && estimatedTotal > 0) {
         const ratio = result.input_tokens / estimatedTotal
+        const schemaTokens = Math.min(Math.round(toolDefTokens * ratio), result.input_tokens)
+        contextTokens = result.input_tokens - schemaTokens
         contextSystemTokens = Math.round(breakdown.system * ratio)
         contextToolTokens = Math.round(breakdown.tool * ratio)
+      } else if (result.input_tokens > 0) {
+        contextTokens = result.input_tokens
       }
       // 每次模型响应后立刻上报当前上下文占用，运行中界面也能看到实时增长
       if (result.input_tokens > 0) {
