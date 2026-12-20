@@ -118,6 +118,8 @@ export const useEditorStore = defineStore('editor', () => {
   const activePath = ref<string | null>(null)
   const contents = ref<Record<string, string>>({})
   const savedContents = ref<Record<string, string>>({})
+  /** 文件是否带 UTF-8 BOM，用于状态栏展示编码 */
+  const boms = ref<Record<string, boolean>>({})
   const loadingFiles = ref<Set<string>>(new Set())
   // 文档页独立的打开状态，避免和代码编辑器共用 activePath 而互相切换
   const docsActivePath = ref<string | null>(null)
@@ -155,6 +157,9 @@ export const useEditorStore = defineStore('editor', () => {
   const activeTab = computed(() => tabs.value.find((tab) => tab.path === activePath.value) ?? null)
   const activeContent = computed(() =>
     activePath.value ? (contents.value[activePath.value] ?? '') : '',
+  )
+  const activeHasBom = computed(() =>
+    activePath.value ? Boolean(boms.value[activePath.value]) : false,
   )
   const activeFileLoading = computed(
     () => activePath.value !== null && loadingFiles.value.has(activePath.value),
@@ -353,6 +358,7 @@ export const useEditorStore = defineStore('editor', () => {
     activePath.value = null
     contents.value = {}
     savedContents.value = {}
+    boms.value = {}
     loadingFiles.value = new Set()
     docsActivePath.value = null
     docsContents.value = {}
@@ -523,6 +529,7 @@ export const useEditorStore = defineStore('editor', () => {
       const file = await filesApi.readFile(projectId.value, path)
       contents.value[path] = file.content
       savedContents.value[path] = file.content
+      boms.value[path] = file.has_bom
     } catch (err) {
       fail(err)
       closeTab(path)
@@ -618,6 +625,7 @@ export const useEditorStore = defineStore('editor', () => {
       const file = await filesApi.readFile(projectId.value, path)
       docsContents.value[path] = file.content
       docsSavedContents.value[path] = file.content
+      boms.value[path] = file.has_bom
     } catch (err) {
       fail(err)
       if (docsActivePath.value === path) docsActivePath.value = null
@@ -701,8 +709,8 @@ export const useEditorStore = defineStore('editor', () => {
     return createNode(target, type, name, 'docs')
   }
 
-  function remapRecord(record: Record<string, string>, remap: (path: string) => string) {
-    const next: Record<string, string> = {}
+  function remapRecord<T>(record: Record<string, T>, remap: (path: string) => string) {
+    const next: Record<string, T> = {}
     Object.entries(record).forEach(([path, value]) => {
       next[remap(path)] = value
     })
@@ -717,6 +725,7 @@ export const useEditorStore = defineStore('editor', () => {
 
     contents.value = remapRecord(contents.value, remap)
     savedContents.value = remapRecord(savedContents.value, remap)
+    boms.value = remapRecord(boms.value, remap)
     docsContents.value = remapRecord(docsContents.value, remap)
     docsSavedContents.value = remapRecord(docsSavedContents.value, remap)
     tabs.value = tabs.value.map((tab) => {
@@ -777,6 +786,7 @@ export const useEditorStore = defineStore('editor', () => {
       paths.forEach((item) => {
         delete contents.value[item]
         delete savedContents.value[item]
+        delete boms.value[item]
         delete docsContents.value[item]
         delete docsSavedContents.value[item]
       })
@@ -985,6 +995,7 @@ export const useEditorStore = defineStore('editor', () => {
         const file = await filesApi.readFile(projectId.value, tab.path)
         contents.value[tab.path] = file.content
         savedContents.value[tab.path] = file.content
+        boms.value[tab.path] = file.has_bom
         tab.dirty = false
       } catch {
         // 回退可能删除了回退前新建的文件，读取失败时关闭对应标签
@@ -1005,6 +1016,7 @@ export const useEditorStore = defineStore('editor', () => {
     activePath,
     activeTab,
     activeContent,
+    activeHasBom,
     activeFileLoading,
     docsActivePath,
     docsActiveContent,

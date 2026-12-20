@@ -74,6 +74,24 @@ export interface ChangeStatus {
   deletions: number
 }
 
+export interface GitBlameCommit {
+  sha: string
+  short_sha: string
+  author_name: string
+  author_email: string
+  authored_at: string
+  message: string
+}
+
+export interface GitBlame {
+  /** 文件所属仓库，空串表示项目根仓库，null 表示不在任何 Git 仓库内 */
+  repo: string | null
+  path: string
+  line: number
+  uncommitted: boolean
+  commit: GitBlameCommit | null
+}
+
 export interface CommitResult {
   sha: string
   short_sha: string
@@ -262,6 +280,18 @@ export function fetchCommitDiff(
 
 export function fetchStatus(projectId: string, repo = ''): Promise<ChangeStatus> {
   return api.get<ChangeStatus>(`${base(projectId)}/status${query(repo)}`)
+}
+
+/** 查询文件指定行的最后一次提交；不传 repo 时由后端自动定位所属仓库。 */
+export function fetchFileBlame(
+  projectId: string,
+  path: string,
+  line: number,
+  repo?: string,
+): Promise<GitBlame> {
+  const params = new URLSearchParams({ path, line: String(line) })
+  if (repo !== undefined) params.set('repo', repo)
+  return api.get<GitBlame>(`${base(projectId)}/blame?${params.toString()}`)
 }
 
 export function fetchWorkDiff(

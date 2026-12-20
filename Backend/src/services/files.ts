@@ -154,7 +154,7 @@ export async function buildTree(projectId: string): Promise<TreeNode[]> {
 export async function readFile(
   projectId: string,
   relative: string
-): Promise<{ path: string; content: string }> {
+): Promise<{ path: string; content: string; has_bom: boolean }> {
   const root = projectPath(projectId)
   const target = resolvePath(projectId, relative)
   const info = statSync(target, { throwIfNoEntry: false })
@@ -177,7 +177,9 @@ export async function readFile(
     throw new HttpError(415, '文件编码不是 UTF-8，暂不支持预览')
   }
 
-  return { path: relativeTo(root, target), content }
+  const hasBom =
+    data.length >= 3 && data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf
+  return { path: relativeTo(root, target), content, has_bom: hasBom }
 }
 
 export function previewPath(projectId: string, relative: string): string {

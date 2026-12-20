@@ -44,6 +44,57 @@ export function detectLanguage(fileName: string): string {
   return languageByExtension[extension] ?? 'plaintext'
 }
 
+/** 状态栏展示用的语言名称，与 Monaco 语法高亮标识解耦（如 .vue 在 Monaco 中按 html 高亮）。 */
+const languageLabels: Record<string, string> = {
+  vue: 'Vue',
+  ts: 'TypeScript',
+  tsx: 'TypeScript',
+  js: 'JavaScript',
+  jsx: 'JavaScript',
+  mjs: 'JavaScript',
+  cjs: 'JavaScript',
+  json: 'JSON',
+  jsonc: 'JSONC',
+  md: 'Markdown',
+  markdown: 'Markdown',
+  html: 'HTML',
+  htm: 'HTML',
+  css: 'CSS',
+  scss: 'SCSS',
+  less: 'Less',
+  py: 'Python',
+  java: 'Java',
+  go: 'Go',
+  rs: 'Rust',
+  rb: 'Ruby',
+  php: 'PHP',
+  c: 'C',
+  h: 'C',
+  cpp: 'C++',
+  cc: 'C++',
+  hpp: 'C++',
+  cs: 'C#',
+  sql: 'SQL',
+  sh: 'Shell 脚本',
+  bash: 'Shell 脚本',
+  ps1: 'PowerShell',
+  yml: 'YAML',
+  yaml: 'YAML',
+  xml: 'XML',
+  toml: 'TOML',
+  ini: 'INI',
+  txt: '纯文本',
+}
+
+export function languageLabel(fileName: string): string {
+  const name = fileName.split('/').pop()?.toLowerCase() ?? ''
+  if (name === 'dockerfile') return 'Dockerfile'
+  const dot = name.lastIndexOf('.')
+  if (dot < 0) return '纯文本'
+  const extension = name.slice(dot + 1)
+  return languageLabels[extension] ?? extension.toUpperCase()
+}
+
 /** 常见语言在语言占比条中的配色，取值与 Gitea / GitHub Linguist 保持一致。 */
 const languageColors: Record<string, string> = {
   vue: '#41b883',

@@ -20,6 +20,7 @@ interface Query {
   day?: string
   page?: string
   page_size?: string
+  line?: string
 }
 
 const PathsSchema = z.object({
@@ -135,6 +136,12 @@ export async function gitRoutes(app: FastifyInstance): Promise<void> {
     const { projectId, sha } = request.params as { projectId: string; sha: string }
     const query = request.query as Query
     return read.commitDiff(projectId, sha, query.path ?? '', query.repo ?? '')
+  })
+
+  app.get('/projects/:projectId/git/blame', async (request) => {
+    const { projectId } = request.params as { projectId: string }
+    const query = request.query as Query
+    return read.blame(projectId, query.path ?? '', toNumber(query.line) ?? 1, query.repo)
   })
 
   app.get('/projects/:projectId/git/status', async (request) => {

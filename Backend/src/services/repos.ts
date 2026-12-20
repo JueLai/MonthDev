@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -25,6 +25,23 @@ export function repoDir(projectId: string, repo = ''): string {
     throw new HttpError(404, '仓库目录不存在')
   }
   return target
+}
+
+/** 查找文件所属的最近 Git 仓库（相对项目根，空串表示项目根仓库）；不属于任何仓库时返回 null。 */
+export function findRepoForFile(projectId: string, relative: string): string | null {
+  const root = resolveWithin(projectPath(projectId), '')
+  const target = resolveWithin(root, relative)
+  let dir = path.dirname(target)
+
+  while (true) {
+    if (existsSync(path.join(dir, '.git'))) {
+      return path.relative(root, dir).split(path.sep).join('/')
+    }
+    if (dir === root) return null
+    const parent = path.dirname(dir)
+    if (parent === dir) return null
+    dir = parent
+  }
 }
 
 /** 扫描项目内的所有 Git 仓库与 .gitignore，路径相对项目根。 */

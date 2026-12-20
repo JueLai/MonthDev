@@ -5,7 +5,7 @@ import { HttpError } from '../../lib/errors.js'
 import { normalizeRelative } from '../../lib/paths.js'
 import { getProject, projectPath } from '../projects.js'
 import { findInstanceByRemote, userAvatars } from '../gitea/index.js'
-import { repoDir, scanProject } from '../repos.js'
+import { findRepoForFile, repoDir, scanProject } from '../repos.js'
 import { credentialMap, recordedActive, repoRun, requireRepo, validateRev } from './base.js'
 
 const COMMIT_FORMAT = '--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%D%x1f%P'
@@ -410,6 +410,84 @@ export async function workDiff(
     staged,
     patch,
     binary: Boolean(patch) && !patch.split(/\r?\n/).some((line) => line.startsWith('@@')),
+  }
+}
+
+// ------------------------------------------------------------ 行归属
+
+const BLAME_ZERO_SHA = /^0+$/
+
+function emptyBlame(
+  repo: string | null,
+  filePath: string,
+  line: number
+): Record<string, unknown> {
+  return { repo, path: filePath, line, uncommitted: false, commit: null }
+}
+
+/** 查询指定文件某一行的最后一次提交；未纳入版本控制或仓库不存在时 commit 为 null。 */
+export async function blame(
+  projectId: string,
+  relative: string,
+  line: number,
+  repo?: string
+): Promise<Record<string, unknown>> {
+  const clean = normalizeRelative(relative)
+  if (!clean) throw new HttpError(400, '文件路径无效')
+  if (!Number.isInteger(line) || line < 1) throw new HttpError(400, '行号无效')
+
+  const repoPath = repo === undefined ? findRepoForFile(projectId, clean) : normalizeRelative(repo)
+  if (repoPath === null) return emptyBlame(null, clean, line)
+
+  const repoPrefix = repoPath ? `${repoPath}/` : ''
+  if (repoPath && !clean.startsWith(repoPrefix)) {
+    throw new HttpError(400, '文件不在指定仓库内')
+  }
+  const fileInRepo = repoPath ? clean.slice(repoPrefix.length) : clean
+
+  const result = await repoRun(
+    projectId,
+    repoPath,
+    ['blame', '--line-porcelain', '-L', `${line},${line}`, '--', fileInRepo],
+    { timeoutMs: 20_000 }
+  )
+  if (result.code !== 0) return emptyBlame(repoPath, clean, line)
+
+  const rows = result.stdout.split(/\r?\n/)
+  const sha = (rows[0] ?? '').split(' ')[0]?.replace(/^\^/, '') ?? ''
+  if (!/^[0-9a-f]{4,40}$/i.test(sha)) return emptyBlame(repoPath, clean, line)
+  if (BLAME_ZERO_SHA.test(sha)) {
+    return { repo: repoPath, path: clean, line, uncommitted: true, commit: null }
+  }
+
+  const meta: Record<string, string> = {}
+  for (let index = 1; index < rows.length; index += 1) {
+    const row = rows[index] ?? ''
+    if (row.startsWith('\t')) break
+    const space = row.indexOf(' ')
+    if (space <= 0) continue
+    meta[row.slice(0, space)] = row.slice(space + 1)
+  }
+
+  const authorTime = Number(meta['author-time'])
+  const authoredAt =
+    Number.isFinite(authorTime) && authorTime > 0
+      ? new Date(authorTime * 1000).toISOString()
+      : ''
+
+  return {
+    repo: repoPath,
+    path: clean,
+    line,
+    uncommitted: false,
+    commit: {
+      sha,
+      short_sha: sha.slice(0, 7),
+      author_name: meta['author'] ?? '',
+      author_email: (meta['author-mail'] ?? '').replace(/^<|>$/g, ''),
+      authored_at: authoredAt,
+      message: meta['summary'] ?? '',
+    },
   }
 }
 

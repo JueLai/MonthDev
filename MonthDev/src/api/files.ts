@@ -8,6 +8,7 @@ export interface TreeWatchEvent {
 export interface FileContent {
   path: string
   content: string
+  has_bom: boolean
 }
 
 export function fetchTree(projectId: string): Promise<FileNode[]> {

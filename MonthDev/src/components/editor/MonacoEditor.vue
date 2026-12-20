@@ -13,6 +13,15 @@ interface SelectionPayload {
   content: string
 }
 
+interface CursorPayload {
+  line: number
+  column: number
+  tabSize: number
+  insertSpaces: boolean
+  selectionLines: number
+  selectedChars: number
+}
+
 const props = defineProps<{
   path: string
   language: string
@@ -32,6 +41,7 @@ const emit = defineEmits<{
   (e: 'reveal-in-explorer', path: string): void
   (e: 'quote-selection', payload: SelectionPayload): void
   (e: 'add-reference', path: string): void
+  (e: 'cursor-change', payload: CursorPayload): void
 }>()
 
 const container = ref<HTMLDivElement | null>(null)
@@ -132,6 +142,28 @@ function quoteSelection() {
   if (payload) emit('quote-selection', payload)
 }
 
+function emitCursor() {
+  const position = editor?.getPosition()
+  const model = editor?.getModel()
+  if (!position || !model) return
+  const options = model.getOptions()
+  const selection = editor?.getSelection()
+  let selectionLines = 0
+  let selectedChars = 0
+  if (selection && !selection.isEmpty()) {
+    selectionLines = selection.endLineNumber - selection.startLineNumber + 1
+    selectedChars = model.getValueInRange(selection).length
+  }
+  emit('cursor-change', {
+    line: position.lineNumber,
+    column: position.column,
+    tabSize: options.tabSize,
+    insertSpaces: options.insertSpaces,
+    selectionLines,
+    selectedChars,
+  })
+}
+
 function resolveModel(path: string, value: string, language: string) {
   const cached = models.get(path)
   if (cached) return cached
@@ -202,8 +234,13 @@ onMounted(() => {
     if (value !== props.modelValue) emit('update:modelValue', value)
   })
 
+  emitCursor()
+
   editorSubs = [
-    editor.onDidChangeCursorSelection(() => scheduleQuoteButton()),
+    editor.onDidChangeCursorSelection(() => {
+      emitCursor()
+      scheduleQuoteButton()
+    }),
     editor.onMouseDown(() => {
       pointerDown = true
       hideQuoteButton()
@@ -229,6 +266,7 @@ watch(
     hideQuoteButton()
     htmlPreviewKey?.set(isHtmlFile(path))
     editor.setModel(resolveModel(path, props.modelValue, props.language))
+    emitCursor()
   },
 )
 
