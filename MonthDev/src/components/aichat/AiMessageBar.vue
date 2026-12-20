@@ -20,6 +20,8 @@ const props = defineProps<{
   busy: boolean
   /** 是否正在压缩上下文 */
   compacting?: boolean
+  /** 是否显示重试按钮：只有最后一轮回答可以重试（会截断其后的对话） */
+  canRetry?: boolean
   /** 整个对话累计的上下文统计（截至该条消息） */
   totals?: AiChatContextTotals
 }>()
@@ -51,11 +53,25 @@ const answerText = computed(() => {
     .trim()
 })
 
+/** 全部文本块的内容：本轮被中断、没有最终汇报时用它兜底，保证复制始终可用 */
+const allText = computed(() =>
+  props.message.blocks
+    .filter((block): block is Extract<AiChatMessage['blocks'][number], { type: 'text' }> =>
+      block.type === 'text',
+    )
+    .map((block) => block.text)
+    .join('\n\n')
+    .trim(),
+)
+
+/** 复制的文本：优先取最终汇报，没有汇报时退回本轮所有文本 */
+const copyText = computed(() => answerText.value || allText.value)
+
 const copied = ref(false)
 let copiedTimer: number | undefined
 
 async function copyAnswer() {
-  const text = answerText.value
+  const text = copyText.value
   if (!text) return
   try {
     await navigator.clipboard.writeText(text)
@@ -210,13 +226,14 @@ const throughputText = computed(() => {
           type="button"
           class="ai-chat__msg-action"
           title="复制这次对话"
-          :disabled="!answerText"
+          :disabled="!copyText"
           @click="copyAnswer"
         >
           <Check v-if="copied" :size="12" />
           <Copy v-else :size="12" />
         </button>
         <button
+          v-if="canRetry !== false"
           type="button"
           class="ai-chat__msg-action"
           title="重试"
@@ -229,7 +246,6 @@ const throughputText = computed(() => {
           type="button"
           class="ai-chat__msg-action"
           title="Fork 新对话"
-          :disabled="busy"
           @click="emit('fork')"
         >
           <Split :size="13" class="ai-chat__fork-icon" />
