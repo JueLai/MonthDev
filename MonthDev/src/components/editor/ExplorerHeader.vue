@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { ChevronsDownUp, FilePlus, FolderPlus, RefreshCw } from 'lucide-vue-next'
+import { ChevronsDownUp, FilePlus, FolderPlus, PanelLeftClose, RefreshCw } from 'lucide-vue-next'
 import { useEditorStore } from '../../stores/editor'
+
+const emit = defineEmits<{
+  (e: 'collapse'): void
+}>()
 
 const store = useEditorStore()
 
@@ -52,6 +56,15 @@ async function refresh() {
         @click="store.collapseAll()"
       >
         <ChevronsDownUp :size="15" />
+      </button>
+      <button
+        type="button"
+        class="explorer-header__action"
+        title="收起文件树"
+        aria-label="收起文件树"
+        @click="emit('collapse')"
+      >
+        <PanelLeftClose :size="15" />
       </button>
     </div>
   </div>

@@ -3,12 +3,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
+  ChevronRight,
   Code2,
   Database,
   FileText,
   FlaskConical,
   GitBranch,
-  Sparkles,
   Terminal,
   X,
 } from 'lucide-vue-next'
@@ -18,6 +18,8 @@ import ExplorerHeader from '../components/editor/ExplorerHeader.vue'
 import EditorTabs from '../components/editor/EditorTabs.vue'
 import ControlPanel from '../components/control/ControlPanel.vue'
 import MonacoEditor from '../components/editor/MonacoEditor.vue'
+import EditorStatusBar from '../components/editor/EditorStatusBar.vue'
+import LayoutToggles from '../components/editor/LayoutToggles.vue'
 import DiffEditor from '../components/editor/DiffEditor.vue'
 import TreeContextMenu from '../components/editor/TreeContextMenu.vue'
 import DeleteEntryDialog from '../components/editor/DeleteEntryDialog.vue'
@@ -25,6 +27,7 @@ import DocsWorkspace from '../components/docs/DocsWorkspace.vue'
 import DocPreview from '../components/docs/DocPreview.vue'
 import GitWorkspace from '../components/versions/GitWorkspace.vue'
 import TerminalWorkspace from '../components/terminal/TerminalWorkspace.vue'
+import TerminalPanel from '../components/terminal/TerminalPanel.vue'
 import DatabaseWorkspace from '../components/database/DatabaseWorkspace.vue'
 import ApiTestWorkspace from '../components/apitest/ApiTestWorkspace.vue'
 import AiChatPanel from '../components/aichat/AiChatPanel.vue'
@@ -34,7 +37,14 @@ import { useEditorStore } from '../stores/editor'
 import { useTerminalStore } from '../stores/terminal'
 import { useWorkspaceStore } from '../stores/workspace'
 import { useVersionStore } from '../stores/version'
-import { detectLanguage, isHtmlFile, isImageFile, isMarkdownFile } from '../utils/language'
+import {
+  detectLanguage,
+  isHtmlFile,
+  isImageFile,
+  isMarkdownFile,
+  languageLabel,
+} from '../utils/language'
+import { collapseHeight, collapseWidth } from '../utils/collapse'
 import { previewUrl, revealInExplorer } from '../api/files'
 import { getErrorMessage } from '../api/client'
 import { useToastStore } from '../stores/toast'
@@ -94,6 +104,62 @@ watch(chatExpanded, (expanded) => {
   }
 })
 
+const TERMINAL_OPEN_KEY = 'monthdev.terminal.open'
+const TERMINAL_HEIGHT_KEY = 'monthdev.terminal.height'
+const TERMINAL_MIN_HEIGHT = 140
+const TERMINAL_DEFAULT_HEIGHT = 220
+
+function readTerminalOpen(): boolean {
+  try {
+    return localStorage.getItem(TERMINAL_OPEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function readTerminalHeight(): number {
+  try {
+    const value = Number(localStorage.getItem(TERMINAL_HEIGHT_KEY))
+    return Number.isFinite(value) && value >= TERMINAL_MIN_HEIGHT
+      ? value
+      : TERMINAL_DEFAULT_HEIGHT
+  } catch {
+    return TERMINAL_DEFAULT_HEIGHT
+  }
+}
+
+const terminalPanelOpen = ref(readTerminalOpen())
+const terminalPanelHeight = ref(readTerminalHeight())
+
+watch(terminalPanelOpen, (open) => {
+  try {
+    localStorage.setItem(TERMINAL_OPEN_KEY, open ? '1' : '0')
+  } catch {
+    // 本地存储不可用时忽略
+  }
+})
+
+watch(terminalPanelHeight, (height) => {
+  try {
+    localStorage.setItem(TERMINAL_HEIGHT_KEY, String(height))
+  } catch {
+    // 本地存储不可用时忽略
+  }
+})
+
+function toggleAiPanel() {
+  chatOpen.value = !chatOpen.value
+}
+
+function toggleTerminalPanel() {
+  if (!terminalPanelOpen.value) restoreChatSplit()
+  terminalPanelOpen.value = !terminalPanelOpen.value
+}
+
+function expandTerminalPanel() {
+  selectSection('terminal')
+}
+
 const currentProject = computed(() => workspace.projectById(projectId.value) ?? null)
 
 const sections = [
@@ -118,17 +184,12 @@ const activeSectionTitle = computed(
 )
 const gitMounted = ref(activeSection.value === 'versions')
 const docsMounted = ref(activeSection.value === 'docs')
-const terminalMounted = ref(activeSection.value === 'terminal')
 const databaseMounted = ref(activeSection.value === 'database')
 const apiTestMounted = ref(activeSection.value === 'tests')
 
 watch(activeSection, (value) => {
   if (value === 'docs') {
     docsMounted.value = true
-    return
-  }
-  if (value === 'terminal') {
-    terminalMounted.value = true
     return
   }
   if (value === 'database') {
@@ -175,9 +236,25 @@ async function enterProject(id: string) {
   await store.loadProject(id)
 }
 
-/** 从控制面板打开终端：切到终端模块并选中目标会话。 */
+/** 从控制面板打开终端：本地会话优先在底部面板打开，SSH 会话进入终端模块。 */
 function openTerminal(sessionId: string) {
+  const session = terminalStore.sessions.find((item) => item.id === sessionId)
   if (sessionId) terminalStore.setActive(sessionId)
+  if (session?.kind === 'ssh') {
+    selectSection('terminal')
+    return
+  }
+  restoreChatSplit()
+  terminalPanelOpen.value = true
+}
+
+/** 状态栏终端入口：代码页展开底部面板，其他模块进入终端模块。 */
+function openTerminalFromStatus() {
+  if (activeSection.value === 'code') {
+    restoreChatSplit()
+    terminalPanelOpen.value = true
+    return
+  }
   selectSection('terminal')
 }
 
@@ -236,6 +313,55 @@ const isControlPanel = computed(() => store.activePath === CONTROL_PANEL_PATH)
 const isMarkdown = computed(() => Boolean(store.activePath && isMarkdownFile(store.activePath)))
 const isImage = computed(() => Boolean(store.activePath && isImageFile(store.activePath)))
 
+interface EditorCursorState {
+  line: number
+  column: number
+  tabSize: number
+  insertSpaces: boolean
+  selectionLines: number
+  selectedChars: number
+}
+
+const editorCursor = ref<EditorCursorState>({
+  line: 1,
+  column: 1,
+  tabSize: 2,
+  insertSpaces: true,
+  selectionLines: 0,
+  selectedChars: 0,
+})
+
+function handleCursorChange(payload: EditorCursorState) {
+  editorCursor.value = payload
+}
+
+watch(
+  () => store.activePath,
+  () => {
+    editorCursor.value = {
+      ...editorCursor.value,
+      line: 1,
+      column: 1,
+      selectionLines: 0,
+      selectedChars: 0,
+    }
+  },
+)
+
+/** 状态栏右侧的文件信息仅在代码编辑区可见且有文本文件时展示 */
+const showEditorStatus = computed(
+  () =>
+    activeSection.value === 'code' &&
+    !(chatOpen.value && chatExpanded.value) &&
+    !store.diffPath &&
+    Boolean(store.activePath) &&
+    !isControlPanel.value &&
+    !isImage.value,
+)
+const activeLanguageLabel = computed(() =>
+  store.activePath ? languageLabel(store.activePath) : '',
+)
+
 function handleUpdate(value: string) {
   if (store.activePath) store.updateContent(store.activePath, value)
 }
@@ -256,26 +382,50 @@ async function revealInExplorerAt(path: string) {
   }
 }
 
-const MIN_SIDEBAR_WIDTH = 160
+const MIN_SIDEBAR_WIDTH = 200
 const MAX_SIDEBAR_WIDTH = 480
-const sidebarWidth = ref(240)
+/** 拖动缩窄到该宽度以下时自动收起文件树 */
+const SIDEBAR_COLLAPSE_THRESHOLD = 200
+const sidebarWidth = ref(200)
+const sidebarCollapsed = ref(false)
+const isResizing = ref(false)
+
+function collapseSidebar() {
+  sidebarCollapsed.value = true
+}
+
+function expandSidebar() {
+  sidebarCollapsed.value = false
+}
+
+function toggleSidebar() {
+  if (sidebarCollapsed.value) expandSidebar()
+  else collapseSidebar()
+}
 
 function startResize(event: PointerEvent) {
   if (event.button !== 0) return
 
   const startX = event.clientX
   const startWidth = sidebarWidth.value
+  isResizing.value = true
   document.body.classList.add('is-resizing')
-
-  function handleMove(moveEvent: PointerEvent) {
-    const next = startWidth + moveEvent.clientX - startX
-    sidebarWidth.value = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, next))
-  }
 
   function stopResize() {
     window.removeEventListener('pointermove', handleMove)
     window.removeEventListener('pointerup', stopResize)
+    isResizing.value = false
     document.body.classList.remove('is-resizing')
+  }
+
+  function handleMove(moveEvent: PointerEvent) {
+    const next = startWidth + moveEvent.clientX - startX
+    if (next < SIDEBAR_COLLAPSE_THRESHOLD) {
+      collapseSidebar()
+      stopResize()
+      return
+    }
+    sidebarWidth.value = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, next))
   }
 
   window.addEventListener('pointermove', handleMove)
@@ -333,17 +483,15 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="editor-header__right">
-        <button
+        <LayoutToggles
           v-if="activeSection === 'code'"
-          type="button"
-          class="editor-header__ai"
-          :class="{ 'is-active': chatOpen }"
-          :aria-pressed="chatOpen"
-          @click="chatOpen = !chatOpen"
-        >
-          <Sparkles :size="14" />
-          Agent
-        </button>
+          :sidebar-open="!sidebarCollapsed"
+          :terminal-open="terminalPanelOpen"
+          :ai-open="chatOpen"
+          @toggle-sidebar="toggleSidebar"
+          @toggle-terminal="toggleTerminalPanel"
+          @toggle-ai="toggleAiPanel"
+        />
         <ThemeToggle />
         <RouterLink to="/" class="editor-header__back" title="退出项目">
           <ArrowLeft :size="14" />
@@ -357,27 +505,49 @@ onBeforeUnmount(() => {
       :class="{ 'is-chat-expanded': activeSection === 'code' && chatOpen && chatExpanded }"
     >
       <template v-if="activeSection === 'code'">
-        <aside class="editor-sidebar" :style="{ width: `${sidebarWidth}px` }">
-          <ExplorerHeader />
-          <div
-            class="editor-sidebar__tree"
-            @contextmenu.prevent="store.openTreeMenu($event, null)"
-          >
-            <FileTree :nodes="store.tree" @open-file="restoreChatSplit" />
+        <aside
+          class="editor-sidebar"
+          :class="{ 'is-collapsed': sidebarCollapsed, 'is-resizing': isResizing }"
+          :style="{ width: sidebarCollapsed ? '0px' : `${sidebarWidth}px` }"
+          :aria-hidden="sidebarCollapsed"
+        >
+          <div class="editor-sidebar__content" :style="{ width: `${sidebarWidth}px` }">
+            <ExplorerHeader @collapse="collapseSidebar" />
+            <div
+              class="editor-sidebar__tree"
+              @contextmenu.prevent="store.openTreeMenu($event, null)"
+            >
+              <FileTree :nodes="store.tree" @open-file="restoreChatSplit" />
+            </div>
           </div>
         </aside>
 
         <div
           class="editor-splitter"
+          :class="{ 'is-collapsed': sidebarCollapsed }"
           role="separator"
           aria-orientation="vertical"
           :aria-valuemin="MIN_SIDEBAR_WIDTH"
           :aria-valuemax="MAX_SIDEBAR_WIDTH"
           :aria-valuenow="sidebarWidth"
-          tabindex="0"
+          :aria-hidden="sidebarCollapsed"
+          :tabindex="sidebarCollapsed ? -1 : 0"
           @pointerdown.prevent="startResize"
           @keydown="handleResizeKey"
         />
+
+        <Transition name="sidebar-capsule">
+          <button
+            v-if="sidebarCollapsed"
+            type="button"
+            class="editor-sidebar-capsule"
+            title="展开文件树"
+            aria-label="展开文件树"
+            @click="expandSidebar"
+          >
+            <ChevronRight :size="12" />
+          </button>
+        </Transition>
       </template>
 
       <main class="editor-main">
@@ -462,9 +632,21 @@ onBeforeUnmount(() => {
               @reveal-in-explorer="revealInExplorerAt"
               @quote-selection="handleQuoteSelection"
               @add-reference="handleAddReference"
+              @cursor-change="handleCursorChange"
             />
           </template>
           <div v-else class="editor-empty">从左侧选择文件</div>
+          <Transition v-bind="collapseHeight">
+            <div v-if="terminalPanelOpen" class="terminal-dock">
+              <TerminalPanel
+                :project-id="projectId"
+                :height="terminalPanelHeight"
+                @update:height="terminalPanelHeight = $event"
+                @close="terminalPanelOpen = false"
+                @expand="expandTerminalPanel"
+              />
+            </div>
+          </Transition>
         </template>
         <GitWorkspace
           v-if="gitMounted"
@@ -477,8 +659,7 @@ onBeforeUnmount(() => {
           :project-id="projectId"
         />
         <TerminalWorkspace
-          v-if="terminalMounted"
-          v-show="activeSection === 'terminal'"
+          v-if="activeSection === 'terminal'"
           :project-id="projectId"
         />
         <DatabaseWorkspace
@@ -505,18 +686,39 @@ onBeforeUnmount(() => {
         </div>
       </main>
 
-      <AiChatPanel
-        v-if="activeSection === 'code' && chatOpen"
-        ref="chatRef"
-        :project-id="projectId"
-        :expanded="chatExpanded"
-        @expand="chatExpanded = true"
-        @restore="chatExpanded = false"
-        @close="chatOpen = false"
-        @open-file="openScriptFile"
-        @open-diff="openAiDiff"
-      />
+      <Transition v-bind="collapseWidth">
+        <AiChatPanel
+          v-if="activeSection === 'code' && chatOpen"
+          ref="chatRef"
+          :project-id="projectId"
+          :expanded="chatExpanded"
+          @expand="chatExpanded = true"
+          @restore="chatExpanded = false"
+          @close="chatOpen = false"
+          @open-file="openScriptFile"
+          @open-diff="openAiDiff"
+        />
+      </Transition>
     </div>
+
+    <EditorStatusBar
+      :project-id="projectId"
+      :section="activeSection"
+      :path="store.activePath"
+      :show-file-info="showEditorStatus"
+      :diff-mode="Boolean(store.diffPath)"
+      :line="editorCursor.line"
+      :column="editorCursor.column"
+      :tab-size="editorCursor.tabSize"
+      :insert-spaces="editorCursor.insertSpaces"
+      :selection-lines="editorCursor.selectionLines"
+      :selected-chars="editorCursor.selectedChars"
+      :has-bom="store.activeHasBom"
+      :content="store.activeContent"
+      :language="activeLanguageLabel"
+      @open-versions="selectSection('versions')"
+      @open-terminal="openTerminalFromStatus"
+    />
 
     <TreeContextMenu
       :mode="activeSection === 'docs' ? 'docs' : 'code'"
@@ -592,45 +794,6 @@ onBeforeUnmount(() => {
 }
 
 .editor-header__back:focus-visible {
-  outline: 1px solid var(--banner-focus);
-  outline-offset: -1px;
-}
-
-.editor-header__ai {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--banner-text-muted);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background-color 150ms ease,
-    color 150ms ease,
-    border-color 150ms ease,
-    box-shadow 150ms ease;
-}
-
-.editor-header__ai:hover {
-  background: var(--banner-surface);
-  color: var(--banner-text);
-}
-
-.editor-header__ai.is-active {
-  border-color: var(--banner-surface-strong-border);
-  background: var(--banner-surface-strong);
-  color: var(--banner-surface-strong-text);
-  box-shadow: var(--banner-surface-strong-shadow);
-}
-
-.editor-header__ai:focus-visible {
   outline: 1px solid var(--banner-focus);
   outline-offset: -1px;
 }
@@ -738,6 +901,20 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   overflow: hidden;
   text-align: left;
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.editor-sidebar__content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  transition: opacity 180ms ease;
+}
+
+.editor-sidebar.is-collapsed .editor-sidebar__content {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .editor-sidebar__tree {
@@ -745,6 +922,81 @@ onBeforeUnmount(() => {
   min-height: 0;
   padding: 2px 0 8px;
   overflow-y: auto;
+}
+
+/* 拖动调整宽度时关闭宽度过渡，仅在收起/展开时播放动画 */
+.editor-sidebar.is-resizing {
+  transition: none;
+}
+
+.editor-splitter.is-collapsed {
+  pointer-events: none;
+}
+
+.editor-splitter.is-collapsed::after {
+  opacity: 0;
+}
+
+/* 收起文件树后的返回胶囊：固定在屏幕左侧，左半部分藏在屏幕外，仅露出带右箭头的右半部分 */
+.editor-sidebar-capsule {
+  position: fixed;
+  top: 50%;
+  left: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 45px;
+  height: 20px;
+  padding: 0 0 0 22px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 2px 0 4px rgb(0 0 0 / 18%);
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.editor-sidebar-capsule:hover {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+  color: #fff;
+  transform: translate(-35%, -50%);
+}
+
+.editor-sidebar-capsule:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sidebar-capsule-enter-active,
+.sidebar-capsule-leave-active {
+  transition:
+    opacity 180ms ease,
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar-capsule-enter-from,
+.sidebar-capsule-leave-to {
+  opacity: 0;
+  transform: translate(-90%, -50%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .editor-sidebar,
+  .editor-sidebar__content,
+  .editor-sidebar-capsule,
+  .sidebar-capsule-enter-active,
+  .sidebar-capsule-leave-active {
+    transition: none;
+  }
 }
 
 .editor-splitter {
@@ -774,7 +1026,9 @@ onBeforeUnmount(() => {
   left: -1px;
   width: 1px;
   background: var(--border);
-  transition: background-color 150ms ease;
+  transition:
+    background-color 150ms ease,
+    opacity 180ms ease;
   pointer-events: none;
 }
 
@@ -794,6 +1048,13 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   background: var(--surface);
+}
+
+.terminal-dock {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .editor-section {

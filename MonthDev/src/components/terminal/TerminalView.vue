@@ -80,10 +80,17 @@ const darkTheme = {
 
 const theme = computed(() => (isDark.value ? darkTheme : lightTheme))
 
+const BUSY_CLOSE_CODE = 4409
+const MAX_ATTACH_RETRIES = 8
+const ATTACH_RETRY_DELAY = 150
+
 let term: Terminal | null = null
 let fitAddon: FitAddon | null = null
 let socket: WebSocket | null = null
 let observer: ResizeObserver | null = null
+let retryTimer: number | undefined
+let retryCount = 0
+let disposed = false
 let frame = 0
 
 function send(payload: unknown) {
@@ -150,10 +157,12 @@ function registerLinks(instance: Terminal) {
 }
 
 function connect(instance: Terminal) {
+  if (disposed) return
   socket = new WebSocket(terminalStreamUrl(props.projectId ?? '', props.sessionId))
   socket.binaryType = 'arraybuffer'
 
   socket.onopen = () => {
+    retryCount = 0
     status.value = 'open'
     instance.options.disableStdin = props.locked
     scheduleFit()
@@ -177,9 +186,19 @@ function connect(instance: Terminal) {
     instance.write(new Uint8Array(event.data as ArrayBuffer))
   }
 
-  socket.onclose = () => {
+  socket.onclose = (event) => {
     socket = null
-    if (status.value === 'exited') return
+    if (disposed || status.value === 'exited') return
+    // 切换显示方式（底部面板 / 终端模块）时旧连接可能尚未释放，稍后重试
+    if (event.code === BUSY_CLOSE_CODE && retryCount < MAX_ATTACH_RETRIES) {
+      retryCount += 1
+      status.value = 'connecting'
+      retryTimer = window.setTimeout(() => {
+        retryTimer = undefined
+        if (!disposed && status.value === 'connecting') connect(instance)
+      }, ATTACH_RETRY_DELAY)
+      return
+    }
     status.value = 'closed'
     instance.options.disableStdin = true
   }
@@ -236,7 +255,12 @@ watch(theme, (value) => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   if (frame) cancelAnimationFrame(frame)
+  if (retryTimer !== undefined) {
+    window.clearTimeout(retryTimer)
+    retryTimer = undefined
+  }
   observer?.disconnect()
   observer = null
   if (socket) {

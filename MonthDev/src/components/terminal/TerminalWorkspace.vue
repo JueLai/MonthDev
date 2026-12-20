@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RotateCcw, Server, Sparkles, SquareTerminal, X } from 'lucide-vue-next'
-import TerminalView from './TerminalView.vue'
+import { RotateCcw, Server, Sparkles, SquareTerminal } from 'lucide-vue-next'
+import TerminalTabs from './TerminalTabs.vue'
+import TerminalSessionView from './TerminalSessionView.vue'
 import SshConnectDialog from './SshConnectDialog.vue'
 import SshFileTree from './SshFileTree.vue'
 import TerminalChatPanel from './TerminalChatPanel.vue'
 import { useTerminalStore } from '../../stores/terminal'
-import { useTerminalChatStore } from '../../stores/terminalChat'
 import { useToastStore } from '../../stores/toast'
 import { getErrorMessage } from '../../api/client'
+import { collapseWidth } from '../../utils/collapse'
 import { createSshHost, deleteSshHost, listSshHosts, updateSshHost, type SshHost, type SshHostInput } from '../../api/ssh'
 
 const props = defineProps<{
@@ -16,7 +17,6 @@ const props = defineProps<{
 }>()
 
 const store = useTerminalStore()
-const chatStore = useTerminalChatStore()
 const toast = useToastStore()
 
 const sshOpen = ref(false)
@@ -148,14 +148,6 @@ async function handleDeleteHost(id: string) {
   }
 }
 
-async function handleClose(sessionId: string) {
-  try {
-    await store.close(props.projectId, sessionId)
-  } catch (error) {
-    toast.error(getErrorMessage(error))
-  }
-}
-
 async function handleRestart(sessionId: string) {
   try {
     await store.restart(props.projectId, sessionId)
@@ -216,33 +208,7 @@ watch(
 
       <span class="terminal__divider" aria-hidden="true" />
 
-      <div class="terminal__tabs" role="tablist" aria-label="终端会话">
-        <div
-          v-for="tab in store.sessions"
-          :key="tab.id"
-          class="terminal__tab"
-          :class="{ 'is-active': tab.id === store.activeId, 'is-exited': tab.state === 'exited' }"
-          role="tab"
-          :aria-selected="tab.id === store.activeId"
-          :title="tab.kind === 'ssh' ? tab.title : `/${tab.cwd}`"
-          tabindex="0"
-          @click="store.setActive(tab.id)"
-          @keydown.enter.prevent="store.setActive(tab.id)"
-        >
-          <Server v-if="tab.kind === 'ssh'" :size="13" class="terminal__tab-icon" />
-          <SquareTerminal v-else :size="13" class="terminal__tab-icon" />
-          <span class="terminal__tab-title">{{ store.label(tab) }}</span>
-          <span v-if="tab.state === 'exited'" class="terminal__tab-dot" aria-hidden="true" />
-          <button
-            class="terminal__tab-close"
-            type="button"
-            title="关闭终端"
-            @click.stop="handleClose(tab.id)"
-          >
-            <X :size="12" />
-          </button>
-        </div>
-      </div>
+      <TerminalTabs :project-id="projectId" />
     </header>
 
     <div class="terminal__body">
@@ -277,35 +243,25 @@ watch(
           aria-orientation="vertical"
           @pointerdown="startResize('tree', $event)"
         />
-        <div class="terminal__panes">
-          <TerminalView
-            v-for="tab in store.sessions"
-            v-show="tab.id === store.activeId"
-            :key="tab.id"
-            :project-id="projectId"
-            :session-id="tab.id"
-            :active="tab.id === store.activeId"
-            :locked="chatStore.isBusy(tab.id)"
-            @exit="store.markExited(tab.id, $event)"
-            @restart="handleRestart(tab.id)"
-          />
-        </div>
-        <template v-if="chatOpen && activeSession">
-          <div
-            class="terminal__splitter"
-            :class="{ 'is-active': resizing === 'chat' }"
-            role="separator"
-            aria-orientation="vertical"
-            @pointerdown="startResize('chat', $event)"
-          />
-          <TerminalChatPanel
-            :key="activeSession.id"
-            :width="chatWidth"
-            :project-id="projectId"
-            :session-id="activeSession.id"
-            :state="activeSession.state"
-          />
-        </template>
+        <TerminalSessionView :project-id="projectId" />
+        <Transition v-bind="collapseWidth">
+          <div v-if="chatOpen && activeSession" class="terminal__chat-dock">
+            <div
+              class="terminal__splitter"
+              :class="{ 'is-active': resizing === 'chat' }"
+              role="separator"
+              aria-orientation="vertical"
+              @pointerdown="startResize('chat', $event)"
+            />
+            <TerminalChatPanel
+              :key="activeSession.id"
+              :width="chatWidth"
+              :project-id="projectId"
+              :session-id="activeSession.id"
+              :state="activeSession.state"
+            />
+          </div>
+        </Transition>
       </template>
     </div>
 
@@ -338,87 +294,6 @@ watch(
   padding: 0 8px;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
-}
-
-.terminal__tabs {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.terminal__tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.terminal__tab {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 4px 0 8px;
-  border-radius: 4px;
-  color: var(--text);
-  font-size: 13px;
-  cursor: pointer;
-  transition:
-    background-color 150ms ease,
-    color 150ms ease;
-}
-
-.terminal__tab:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.terminal__tab.is-active {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--border);
-}
-
-.terminal__tab.is-exited {
-  color: var(--text-subtle);
-}
-
-.terminal__tab.is-exited .terminal__tab-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-disabled);
-}
-
-.terminal__tab-icon {
-  flex-shrink: 0;
-}
-
-.terminal__tab-title {
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.terminal__tab-close {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 3px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-
-.terminal__tab-close:hover {
-  background: var(--surface-active);
 }
 
 .terminal__actions {
@@ -477,11 +352,9 @@ watch(
   min-height: 0;
 }
 
-.terminal__panes {
+.terminal__chat-dock {
   display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
+  flex-shrink: 0;
   min-height: 0;
 }
 
