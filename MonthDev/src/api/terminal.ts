@@ -3,6 +3,7 @@ import type { SshAuthType, SshHostInput } from './ssh'
 
 export type TerminalState = 'running' | 'exited'
 export type TerminalKind = 'local' | 'ssh'
+export type TerminalOwner = 'user' | 'agent'
 
 export interface SshTarget {
   name: string
@@ -19,6 +20,9 @@ export interface TerminalSession {
   id: string
   project_id: string
   kind: TerminalKind
+  owner: TerminalOwner
+  /** 创建该终端的 AI 对话会话 ID，仅 Agent 终端有值 */
+  agent_session_id?: string
   title: string
   cwd: string
   ssh: SshTarget | null
@@ -26,11 +30,14 @@ export interface TerminalSession {
   exit_code: number | null
   created_at: number
   attached: boolean
+  /** AI 正在该终端中执行命令，界面需要锁定输入 */
+  agent_busy?: boolean
   has_script?: boolean
 }
 
 export interface CreateTerminalInput {
   kind?: TerminalKind
+  owner?: TerminalOwner
   cwd?: string
   ssh?: SshHostInput
   script?: string

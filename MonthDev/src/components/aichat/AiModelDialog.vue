@@ -24,6 +24,8 @@ const THINKING_OPTIONS = [
 
 const EFFORT_OPTIONS = [
   { label: '默认（high）', value: '' },
+  { label: 'low · 低强度', value: 'low' },
+  { label: 'medium · 中强度', value: 'medium' },
   { label: 'high · 标准推理', value: 'high' },
   { label: 'max · 最大推理', value: 'max' },
 ]
@@ -117,7 +119,7 @@ function advancedPayload() {
     compact_ratio: ratioPercent === null ? null : Number((ratioPercent / 100).toFixed(4)),
     compact_tokens: tokens === null ? null : Math.round(tokens),
     thinking: thinking.value as '' | 'enabled' | 'disabled',
-    reasoning_effort: reasoningEffort.value as '' | 'high' | 'max',
+    reasoning_effort: reasoningEffort.value as '' | 'low' | 'medium' | 'high' | 'max',
   }
 }
 

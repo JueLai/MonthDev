@@ -117,6 +117,7 @@ watch(
             {{ session.kind === 'ssh' ? session.ssh?.host : `/${session.cwd || ''}` }}
           </span>
         </span>
+        <span v-if="session.owner === 'agent'" class="terminal-list__agent">Agent</span>
         <span v-if="session.attached" class="terminal-list__badge">已连接</span>
         <span class="terminal-list__time">{{ createdText(session) }}</span>
         <button
@@ -192,6 +193,17 @@ watch(
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.terminal-list__agent {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 16px;
 }
 
 .terminal-list__badge {

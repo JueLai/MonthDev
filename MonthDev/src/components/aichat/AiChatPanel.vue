@@ -23,6 +23,7 @@ import {
   Plus,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Square,
   SquarePen,
@@ -39,6 +40,7 @@ import AiChatBlockItem from './AiChatBlock.vue'
 import AiBrandWordmark from './AiBrandWordmark.vue'
 import AiMessageBar from './AiMessageBar.vue'
 import AiModelDialog from './AiModelDialog.vue'
+import AiChatSettingsDialog from './AiChatSettingsDialog.vue'
 import FileTypeIcon from '../editor/FileTypeIcon.vue'
 import { getErrorMessage } from '../../api/client'
 import { getAiChatSession, previewAiChatRewind } from '../../api/aiChat'
@@ -73,6 +75,7 @@ const emit = defineEmits<{
   (e: 'restore'): void
   (e: 'open-file', path: string): void
   (e: 'open-diff', payload: { path: string; original: string; modified: string }): void
+  (e: 'open-terminal', sessionId: string): void
 }>()
 
 const store = useAiChatStore()
@@ -82,6 +85,7 @@ const toast = useToastStore()
 const draft = ref('')
 const scroller = ref<HTMLElement | null>(null)
 const modelDialog = ref(false)
+const settingsDialog = ref(false)
 const composer = ref<HTMLFormElement | null>(null)
 const input = ref<HTMLTextAreaElement | null>(null)
 
@@ -224,6 +228,12 @@ function startResize(event: PointerEvent) {
       emit('expand')
       return
     }
+    // 拖到最小宽度以下时自动收起面板
+    if (next < MIN_WIDTH) {
+      stopResize()
+      emit('close')
+      return
+    }
     setWidth(next)
   }
 
@@ -247,6 +257,10 @@ function handleResizeKey(event: KeyboardEvent) {
   const next = width.value + (event.key === 'ArrowLeft' ? 16 : -16)
   if (next > splitLimit()) {
     emit('expand')
+    return
+  }
+  if (next < MIN_WIDTH) {
+    emit('close')
     return
   }
   setWidth(next)
@@ -1461,6 +1475,14 @@ onMounted(async () => {
             <UnfoldHorizontal v-else :size="13" />
           </button>
           <button
+            type="button"
+            class="ai-chat__icon"
+            title="AI 设置"
+            @click="settingsDialog = true"
+          >
+            <SlidersHorizontal :size="13" />
+          </button>
+          <button
             v-if="expanded"
             type="button"
             class="ai-chat__icon"
@@ -1589,6 +1611,7 @@ onMounted(async () => {
                       @approve="decide"
                       @open-file="emit('open-file', $event)"
                       @open-diff="emit('open-diff', $event)"
+                      @open-terminal="emit('open-terminal', $event)"
                     />
                   </template>
                 </div>
@@ -1604,6 +1627,7 @@ onMounted(async () => {
                 @approve="decide"
                 @open-file="emit('open-file', $event)"
                 @open-diff="emit('open-diff', $event)"
+                @open-terminal="emit('open-terminal', $event)"
               />
             </template>
 
@@ -1868,6 +1892,7 @@ onMounted(async () => {
       </footer>
 
       <AiModelDialog v-model:visible="modelDialog" />
+      <AiChatSettingsDialog v-model:visible="settingsDialog" :project-id="props.projectId" />
 
       <UiDialog
         :visible="Boolean(deleteTarget)"

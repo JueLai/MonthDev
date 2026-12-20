@@ -218,28 +218,7 @@ onBeforeUnmount(() => {
             :disabled="!store.sessions.length || store.creating"
             @click="runSplit('row')"
           >
-            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-              <rect
-                x="2"
-                y="3"
-                width="5"
-                height="10"
-                rx="1"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.25"
-              />
-              <rect
-                x="9"
-                y="3"
-                width="5"
-                height="10"
-                rx="1"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.25"
-              />
-            </svg>
+            <Columns2 :size="16" />
           </button>
           <button
             type="button"
@@ -249,7 +228,7 @@ onBeforeUnmount(() => {
             :disabled="!store.sessions.length || store.creating"
             @click.stop="openSplitMenu"
           >
-            <ChevronDown :size="11" />
+            <ChevronDown :size="13" />
           </button>
         </div>
         <button
@@ -260,7 +239,7 @@ onBeforeUnmount(() => {
           :disabled="store.creating"
           @click="handleCreate"
         >
-          <Plus :size="14" />
+          <Plus :size="16" />
         </button>
         <span class="terminal-panel__divider" aria-hidden="true" />
         <button
@@ -270,7 +249,7 @@ onBeforeUnmount(() => {
           aria-label="在终端模块中打开"
           @click="emit('expand')"
         >
-          <Maximize2 :size="14" />
+          <Maximize2 :size="16" />
         </button>
         <button
           type="button"
@@ -279,7 +258,7 @@ onBeforeUnmount(() => {
           aria-label="关闭终端面板"
           @click="emit('close')"
         >
-          <X :size="14" />
+          <X :size="16" />
         </button>
       </div>
     </header>
@@ -326,6 +305,7 @@ onBeforeUnmount(() => {
             <Server v-if="item.kind === 'ssh'" :size="13" class="terminal-panel__item-icon" />
             <SquareTerminal v-else :size="13" class="terminal-panel__item-icon" />
             <span class="terminal-panel__item-label">{{ store.label(item) }}</span>
+            <span v-if="item.owner === 'agent'" class="terminal-panel__agent">Agent</span>
             <button
               type="button"
               class="terminal-panel__item-close"
@@ -479,7 +459,7 @@ onBeforeUnmount(() => {
 }
 
 .terminal-panel__icon--caret {
-  width: 16px;
+  width: 18px;
 }
 
 .terminal-panel__icon:hover:not(:disabled) {
@@ -577,6 +557,17 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.terminal-panel__agent {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 500;
+  line-height: 14px;
 }
 
 .terminal-panel__item-close {

@@ -53,8 +53,7 @@ const router = createRouter({
         {
           path: 'settings',
           name: 'settings',
-          component: () => import('../views/SectionPlaceholder.vue'),
-          props: { title: '设置' },
+          component: () => import('../views/SettingsView.vue'),
         },
       ],
     },

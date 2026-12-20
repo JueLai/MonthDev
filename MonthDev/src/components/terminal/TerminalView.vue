@@ -31,6 +31,9 @@ const emit = defineEmits<{
 
 const host = ref<HTMLDivElement | null>(null)
 const status = ref<'connecting' | 'open' | 'exited' | 'closed'>('connecting')
+/** 后端推送的 AI 占用状态：Agent 终端执行命令期间锁定输入 */
+const remoteLocked = ref(false)
+const aiLocked = computed(() => props.locked || remoteLocked.value)
 
 const lightTheme = {
   background: '#f8f9fb',
@@ -164,7 +167,7 @@ function connect(instance: Terminal) {
   socket.onopen = () => {
     retryCount = 0
     status.value = 'open'
-    instance.options.disableStdin = props.locked
+    instance.options.disableStdin = aiLocked.value
     scheduleFit()
     if (props.autoFocus) instance.focus()
   }
@@ -177,6 +180,9 @@ function connect(instance: Terminal) {
           status.value = 'exited'
           instance.options.disableStdin = true
           emit('exit', typeof message.code === 'number' ? message.code : null)
+        } else if (message?.type === 'lock') {
+          remoteLocked.value = Boolean(message.locked)
+          instance.options.disableStdin = aiLocked.value || status.value !== 'open'
         }
       } catch {
         // 非 JSON 文本帧直接忽略
@@ -188,6 +194,7 @@ function connect(instance: Terminal) {
 
   socket.onclose = (event) => {
     socket = null
+    remoteLocked.value = false
     if (disposed || status.value === 'exited') return
     // 切换显示方式（底部面板 / 终端模块）时旧连接可能尚未释放，稍后重试
     if (event.code === BUSY_CLOSE_CODE && retryCount < MAX_ATTACH_RETRIES) {
@@ -243,7 +250,7 @@ watch(
 )
 
 watch(
-  () => props.locked,
+  aiLocked,
   (locked) => {
     if (!term) return
     term.options.disableStdin = locked || status.value !== 'open'
@@ -279,7 +286,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="terminal-pane" :style="{ background: theme.background }">
     <div ref="host" class="terminal-pane__host" />
-    <div v-if="locked" class="terminal-pane__lock">AI 执行中 · 终端只读</div>
+    <div v-if="aiLocked" class="terminal-pane__lock">AI 执行中 · 终端只读</div>
     <div v-if="status === 'closed' || status === 'exited'" class="terminal-pane__mask">
       <p class="terminal-pane__title">
         {{ status === 'exited' ? '进程已结束' : '连接已断开' }}

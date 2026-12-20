@@ -248,6 +248,18 @@ function openTerminal(sessionId: string) {
   terminalPanelOpen.value = true
 }
 
+/** 从 AI 对话打开 Agent 终端：刷新列表后定位到对应会话并展开底部终端面板。 */
+function openAiTerminal(sessionId: string) {
+  restoreChatSplit()
+  void terminalStore
+    .load(projectId.value)
+    .then(() => {
+      terminalStore.setActive(sessionId)
+      terminalPanelOpen.value = true
+    })
+    .catch((error) => toast.error(getErrorMessage(error)))
+}
+
 /** 状态栏终端入口：代码页展开底部面板，其他模块进入终端模块。 */
 function openTerminalFromStatus() {
   if (activeSection.value === 'code') {
@@ -697,6 +709,7 @@ onBeforeUnmount(() => {
           @close="chatOpen = false"
           @open-file="openScriptFile"
           @open-diff="openAiDiff"
+          @open-terminal="openAiTerminal"
         />
       </Transition>
     </div>

@@ -166,6 +166,8 @@ export const useTerminalStore = defineStore('terminal', () => {
 
     const created = await createTerminalSession(id, {
       kind: target.kind,
+      owner: target.owner,
+      title: target.title,
       cwd: target.kind === 'local' ? target.cwd : undefined,
       ssh: target.ssh
         ? {

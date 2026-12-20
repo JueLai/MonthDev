@@ -1,7 +1,7 @@
 import { api, postStream } from './client'
 
 export type AiThinkingMode = '' | 'enabled' | 'disabled'
-export type AiReasoningEffort = '' | 'high' | 'max'
+export type AiReasoningEffort = '' | 'low' | 'medium' | 'high' | 'max'
 
 export interface AiModelOptions {
   temperature: number | null
@@ -115,6 +115,8 @@ export interface AiToolDetail {
   diff?: AiDiffLine[]
   additions?: number
   deletions?: number
+  /** Agent 终端工具关联的终端会话 ID */
+  terminalId?: string
 }
 
 export type AiChatEvent =

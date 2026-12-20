@@ -33,6 +33,7 @@ import {
   type UpdateAiModelInput,
 } from '../api/aiChat'
 import { resolveApiAsset } from '../api/client'
+import { useTerminalStore } from './terminal'
 
 export interface AiToolApproval {
   id: string
@@ -624,6 +625,13 @@ export const useAiChatStore = defineStore('aiChat', () => {
           block.state = event.state
           block.summary = event.summary
           block.detail = event.detail
+        }
+        // Agent 终端发生创建、执行或关闭后同步刷新终端列表
+        if (event.detail?.terminalId) {
+          const terminalStore = useTerminalStore()
+          if (terminalStore.projectId === projectId) {
+            void terminalStore.load(projectId).catch(() => undefined)
+          }
         }
         return
       }

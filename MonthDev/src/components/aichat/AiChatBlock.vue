@@ -30,6 +30,7 @@ const emit = defineEmits<{
   (e: 'approve', approvalId: string, approved: boolean): void
   (e: 'open-file', path: string): void
   (e: 'open-diff', payload: { path: string; original: string; modified: string }): void
+  (e: 'open-terminal', sessionId: string): void
 }>()
 
 const PATH_EXT_RE =
@@ -172,6 +173,17 @@ function toggleTool() {
   expanded.value = !expanded.value
 }
 
+/** 终端类工具结果关联的 Agent 终端会话，可在终端面板中直接打开 */
+const terminalId = computed(() => {
+  const block = props.block
+  if (block.type !== 'tool' || block.title === '关闭终端' || block.state === 'error') return ''
+  return block.detail?.terminalId ?? ''
+})
+
+function openTerminal() {
+  if (terminalId.value) emit('open-terminal', terminalId.value)
+}
+
 function approvalLabel(block: Extract<ChatBlock, { type: 'tool' }>) {
   if (!block.approval) return ''
   if (block.approval.state === 'pending') return '等待审批'
@@ -265,6 +277,15 @@ watch(
           summaryView.removed
         }}</span>
       </span>
+      <button
+        v-if="terminalId"
+        type="button"
+        class="ai-chat__tool-terminal"
+        title="在终端面板中打开"
+        @click.stop="openTerminal"
+      >
+        打开终端
+      </button>
       <LoaderCircle v-if="block.state === 'running'" :size="12" class="ai-chat__spin" />
       <Check v-else-if="block.state === 'done'" :size="12" class="ai-chat__ok" />
       <Square v-else-if="block.state === 'stopped'" :size="10" class="ai-chat__stopped" />
@@ -644,6 +665,28 @@ watch(
 .ai-chat__tool-summary-rest {
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+.ai-chat__tool-terminal {
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ai-chat__tool-terminal:hover {
+  text-decoration: underline;
+}
+
+.ai-chat__tool-terminal:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 2px;
 }
 
 .ai-chat__tool-add,
