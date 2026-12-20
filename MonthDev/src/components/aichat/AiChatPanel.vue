@@ -1636,20 +1636,20 @@ onMounted(async () => {
       <div ref="scroller" class="ai-chat__body">
         <template v-for="view in messageViews" :key="view.message.id">
           <div v-if="view.message.role === 'user'" class="ai-chat__user-wrap">
-            <div class="ai-chat__user">
-              <div v-if="view.message.images?.length" class="ai-chat__user-images">
-                <img
-                  v-for="(src, imageIndex) in view.message.images"
-                  :key="imageIndex"
-                  class="ai-chat__user-image"
-                  :src="src"
-                  alt="上传的图片"
-                />
-              </div>
-              <div
-                v-if="view.message.skill || view.message.references?.length || view.message.text"
-                class="ai-chat__user-content"
-              >
+            <div v-if="view.message.images?.length" class="ai-chat__user-images">
+              <img
+                v-for="(src, imageIndex) in view.message.images"
+                :key="imageIndex"
+                class="ai-chat__user-image"
+                :src="src"
+                alt="上传的图片"
+              />
+            </div>
+            <div
+              v-if="view.message.skill || view.message.references?.length || view.message.text"
+              class="ai-chat__user"
+            >
+              <div class="ai-chat__user-content">
                 <span
                   v-if="view.message.skill"
                   class="ai-chat__user-ref is-skill"
@@ -2818,13 +2818,15 @@ onMounted(async () => {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+  max-width: 100%;
 }
 
 .ai-chat__user-image {
   display: block;
   max-width: 140px;
   max-height: 140px;
-  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
   background: var(--surface);
   object-fit: cover;
 }
