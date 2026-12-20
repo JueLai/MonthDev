@@ -163,7 +163,18 @@ async function fetchJson(
     const problem = validate(value)
     return problem ? { ok: false, detail: problem } : { ok: true, detail: 'HTTP 200' }
   } catch (error) {
-    return { ok: false, detail: (error as Error).message }
+    const err = error as Error & { cause?: { code?: string; message?: string } }
+    let detail: string
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+      detail = '请求超时（5s）'
+    } else if (err.name === 'TypeError') {
+      const code = err.cause?.code ?? err.cause?.message
+      detail = code ? `网络错误：${code}` : `网络错误：${err.message}`
+    } else {
+      detail = `请求异常：${err.message}`
+    }
+    console.warn(`[selfcheck] 冒烟请求失败：${url}：${detail}`)
+    return { ok: false, detail }
   }
 }
 

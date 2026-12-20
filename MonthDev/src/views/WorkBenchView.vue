@@ -195,8 +195,10 @@ async function restartBackend() {
     toast.info('后端正在重启，等待就绪…')
     const deadline = Date.now() + 30_000
     let ready = false
+    let delay = 600
     while (Date.now() < deadline) {
-      await sleep(600)
+      await sleep(delay)
+      delay = Math.min(delay * 2, 3000)
       try {
         const response = await fetch(`${API_BASE}/health`, { cache: 'no-store' })
         if (response.ok) {
