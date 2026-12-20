@@ -346,9 +346,6 @@ const throughputText = computed(() => {
                 <span>{{ formatNumber(breakdown.total) }}</span>
               </div>
             </div>
-            <span class="ai-chat__context-note">
-              当前上下文取最近一次模型请求的输入 token（含本轮工具结果），不跨步累加；新的一轮会按历史消息重建
-            </span>
             <button
               type="button"
               class="ai-chat__context-compact"
