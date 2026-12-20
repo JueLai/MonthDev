@@ -1767,7 +1767,6 @@ onMounted(async () => {
               />
             </template>
 
-            <span v-if="view.message.streaming" class="ai-chat__caret" aria-hidden="true" />
             <p v-if="view.message.error" class="ai-chat__error">{{ view.message.error }}</p>
 
             <AiMessageBar
@@ -2959,22 +2958,6 @@ onMounted(async () => {
   flex-shrink: 0;
 }
 
-.ai-chat__caret {
-  display: inline-block;
-  width: 6px;
-  height: 13px;
-  margin-top: 2px;
-  border-radius: 1px;
-  background: var(--text-muted);
-  animation: ai-chat-caret 1s steps(1) infinite;
-}
-
-@keyframes ai-chat-caret {
-  50% {
-    opacity: 0;
-  }
-}
-
 .ai-chat__error {
   margin: 0;
   padding: 6px 9px;
@@ -3854,7 +3837,6 @@ onMounted(async () => {
 
 @media (prefers-reduced-motion: reduce) {
   .ai-chat__spin,
-  .ai-chat__caret,
   .ai-chat__sessions-panel {
     animation: none;
   }
