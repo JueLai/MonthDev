@@ -55,6 +55,7 @@ const EnvSchema = z.object({
   // 默认 8100，与前端 Vite 代理默认目标保持一致
   PORT: z.coerce.number().int().min(1).max(65535).default(8100),
   DATA_DIR: z.string().optional(),
+  LOG_DIR: z.string().optional(),
   DATABASE_URL: z.string().optional(),
   CORS_ORIGINS: z.string().optional(),
   WORKSPACE_ROOT: z.string().optional(),
@@ -109,6 +110,10 @@ if (explicitUrl && !explicitUrl.startsWith('sqlite')) {
 const rawDataDir = parsed.DATA_DIR?.trim() ?? ''
 const dataDir = rawDataDir ? path.resolve(REPO_ROOT, rawDataDir) : defaultDataDir()
 
+// 日志默认落在 Backend/logs（已被 .gitignore 的 *.log 忽略），方便排查时直接读文件
+const rawLogDir = parsed.LOG_DIR?.trim() ?? ''
+const logDir = rawLogDir ? path.resolve(REPO_ROOT, rawLogDir) : path.join(PROJECT_ROOT, 'logs')
+
 export const settings = {
   appName: parsed.APP_NAME,
   appVersion: parsed.APP_VERSION,
@@ -116,6 +121,7 @@ export const settings = {
   host: parsed.HOST,
   port: parsed.PORT,
   dataDir,
+  logDir,
   dbPath: path.join(dataDir, 'monthdev.db'),
   workspaceRoot: path.resolve(parsed.WORKSPACE_ROOT?.trim() || path.join(REPO_ROOT, 'WorkSpace')),
   logoDir: path.join(dataDir, 'logos'),

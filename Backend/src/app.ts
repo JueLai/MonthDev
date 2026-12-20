@@ -5,6 +5,7 @@ import Fastify, { type FastifyInstance } from 'fastify'
 
 import { settings } from './config.js'
 import { HttpError } from './lib/errors.js'
+import { createLogStream } from './lib/logFile.js'
 import { agentRoutes } from './routes/agents.js'
 import { agentRunRoutes } from './routes/agentRuns.js'
 import { aiChatRoutes } from './routes/aiChat.js'
@@ -23,7 +24,11 @@ import { workbenchRoutes } from './routes/workbench.js'
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: { level: settings.debug ? 'debug' : 'info' },
+    logger: {
+      level: settings.debug ? 'debug' : 'info',
+      // 控制台照旧输出，同时落盘到 settings.logDir，便于事后排查（超限自动轮转）
+      stream: createLogStream({ dir: settings.logDir }),
+    },
     // 写文件接口的请求体包含整段文件内容，默认 1MB 不够
     bodyLimit: Math.max(settings.maxFileSize * 4, 16 * 1024 * 1024),
     // 关闭时直接断开所有连接：文件树监听等 SSE 长连接会让 app.close() 一直等待，

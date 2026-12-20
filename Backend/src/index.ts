@@ -74,6 +74,7 @@ try {
       tables: info.tables.length,
       projects: info.counts.projects ?? 0,
       workspace: settings.workspaceRoot,
+      log: settings.logDir,
     },
     '服务已就绪'
   )

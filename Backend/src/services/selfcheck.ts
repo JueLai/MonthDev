@@ -265,6 +265,8 @@ async function runShadowSmoke(
         PORT: String(port),
         HOST: '127.0.0.1',
         DATA_DIR: dataDir,
+        // 影子实例的日志写到临时目录，避免混进真实实例的 Backend/logs
+        LOG_DIR: path.join(tempRoot, 'logs'),
         WORKSPACE_ROOT: workspaceDir,
         DATABASE_URL: '',
         MONTHDEV_SELF_DEV: '',
