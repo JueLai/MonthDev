@@ -1,0 +1,482 @@
+/** Agent 工具定义与分类元信息。 */
+
+import type { Dict } from './types.js'
+
+export const TOOL_DEFS: Dict[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'list_files',
+      description: 'List files and directories under a project-relative path.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Relative directory, default .' },
+          depth: { type: 'integer', minimum: 1, maximum: 4 },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_file',
+      description:
+        'Read a UTF-8 text file inside the workspace. Each call returns at most 200 lines or 24000 chars. Check has_more and continue with start_line from hint when needed.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          start_line: { type: 'integer', minimum: 1, description: '1-based first line, default 1' },
+          end_line: { type: 'integer', minimum: 1, description: '1-based last line, optional' },
+        },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_code',
+      description: 'Search text files with a regular expression.',
+      parameters: {
+        type: 'object',
+        properties: {
+          pattern: { type: 'string' },
+          path: { type: 'string', description: 'Relative directory, default .' },
+          glob: { type: 'string', description: 'Optional file glob such as *.ts' },
+        },
+        required: ['pattern'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_file',
+      description: 'Create or overwrite a text file, returning a diff.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          content: { type: 'string' },
+        },
+        required: ['path', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'apply_patch',
+      description: 'Replace one unique occurrence of old_text with new_text.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          old_text: { type: 'string' },
+          new_text: { type: 'string' },
+        },
+        required: ['path', 'old_text', 'new_text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_file',
+      description: 'Delete a single file inside the workspace.',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_command',
+      description: 'Run a one-shot shell command and capture stdout/stderr.',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string' },
+          cwd: { type: 'string', description: 'Relative working directory' },
+          timeout: { type: 'integer', minimum: 1, maximum: 600 },
+        },
+        required: ['command'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_terminal',
+      description:
+        'Create a persistent Agent terminal (real PTY shell) in this project. The terminal is visible to the user in the terminal list and can be reused across commands. Use it for builds, dev servers, tests or step-by-step debugging. The agent decides how many terminals to open and when to close them.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Terminal title, e.g. 构建前端 or 调试后端' },
+          cwd: { type: 'string', description: 'Relative working directory inside the project, default .' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_in_terminal',
+      description:
+        'Write a command into an existing Agent terminal and wait for its output. Check the returned awaiting_input field: if true, the program is waiting for interactive input (e.g. npm create vue prompts), do NOT call run_in_terminal again; use read_terminal to view the prompt and send_terminal_input to answer keys or text. If timed_out is true, the command is still producing output; use read_terminal to check progress.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string', description: 'Terminal session id returned by create_terminal or list_terminals' },
+          command: { type: 'string', description: 'Full command to write into the terminal' },
+          wait_seconds: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 30,
+            description: 'Maximum seconds to wait for output, default 5',
+          },
+        },
+        required: ['session_id', 'command'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_terminal_input',
+      description:
+        'Send keys or text to an Agent terminal that is waiting for interactive input (run_in_terminal/read_terminal returned awaiting_input: true). Use for CLI prompts and selection lists, e.g. keys ["my-app","enter"] or ["down","space","enter"]. Key names: enter, up, down, left, right, space, tab, escape, backspace, ctrl+c; other strings are sent as literal text. Send ctrl+c to abort a stuck interactive program.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string', description: 'Terminal session id' },
+          keys: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Ordered key names or text fragments, e.g. ["down","down","enter"] or ["y","enter"]',
+          },
+          wait_seconds: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 30,
+            description: 'Maximum seconds to wait for output, default 5',
+          },
+        },
+        required: ['session_id', 'keys'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_terminal',
+      description: 'Read recent output lines from an Agent terminal session, including whether it is awaiting_input.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string', description: 'Terminal session id' },
+          lines: { type: 'integer', minimum: 10, maximum: 200, description: 'Number of recent lines, default 60' },
+        },
+        required: ['session_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_terminals',
+      description: 'List terminal sessions in this project with id, title, owner and state.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'close_terminal',
+      description: 'Close an Agent terminal that is no longer needed.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string', description: 'Terminal session id' },
+        },
+        required: ['session_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ask_user',
+      description:
+        'Ask the user clarifying questions with selectable options and wait for their answers. Use when requirements are ambiguous or there are multiple reasonable approaches (e.g. framework, database, naming, scope). Each question has a type: single (default, pick one option), multi (pick multiple options at once), or plan (large free-form text box for the user to describe a plan, requirements or ideas; options are not needed). Users may also type a custom answer for single/multi, and may skip any or all questions and submit, in which case selected will be empty: treat unanswered questions as no preference and proceed with a reasonable default. Do not use for things you can determine by reading the codebase.',
+      parameters: {
+        type: 'object',
+        properties: {
+          questions: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 4,
+            description: 'Questions to ask, 1-4 items',
+            items: {
+              type: 'object',
+              properties: {
+                question: { type: 'string', description: 'The complete question to ask' },
+                header: {
+                  type: 'string',
+                  description: 'Short label shown as a chip, max 12 chars, e.g. 数据库',
+                },
+                type: {
+                  type: 'string',
+                  enum: ['single', 'multi', 'plan'],
+                  description:
+                    'Question type: single = pick one option (default); multi = pick multiple options (use for "choose all that apply", required features, etc.); plan = large free-form text box, no options, use when asking the user to describe a plan, requirements or ideas freely',
+                },
+                options: {
+                  type: 'array',
+                  maxItems: 4,
+                  description:
+                    'Selectable options for single/multi questions, 2-4 recommended; omit for plan questions. Users can still type a custom answer for single/multi',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      label: { type: 'string', description: 'Option label, 1-5 words' },
+                      description: { type: 'string', description: 'Short explanation of the option' },
+                    },
+                    required: ['label'],
+                  },
+                },
+              },
+              required: ['question'],
+            },
+          },
+        },
+        required: ['questions'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_status',
+      description: 'Show git status --short for the workspace.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_diff',
+      description: 'Show git diff, optionally limited to one path.',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_runs',
+      description: 'Search previous agent run summaries in this project.',
+      parameters: {
+        type: 'object',
+        properties: { query: { type: 'string' } },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_acceptance',
+      description: 'Mark one acceptance item done or undone (index starts at 1).',
+      parameters: {
+        type: 'object',
+        properties: {
+          index: { type: 'integer', minimum: 1 },
+          done: { type: 'boolean' },
+        },
+        required: ['index', 'done'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'record_decision',
+      description: 'Record a durable project decision for future runs.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          content: { type: 'string' },
+        },
+        required: ['title', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'self_check',
+      description:
+        'Validate changes to MonthDev itself (the built-in self-hosted project): backend typecheck, isolated build, boot the changed backend as an isolated shadow instance on a temporary port and data dir and smoke-test /api/health, /api/projects and /api/agents, then build the frontend. Use after editing this project, especially after Backend changes. It does not restart the running instance and may take 1-3 minutes.',
+      parameters: {
+        type: 'object',
+        properties: {
+          scope: {
+            type: 'string',
+            enum: ['all', 'backend', 'frontend'],
+            description: 'Which checks to run, default all',
+          },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'restart_backend',
+      description:
+        'Rebuild and restart the running MonthDev backend (self-hosted supervised mode only, i.e. started by start-self.bat). This kills the current turn: your reply is interrupted, and once the backend is back up it automatically sends `resume_prompt` back to you in the same session so you can continue. Call it right after self_check passes for Backend changes instead of asking the user to restart manually. Do not call it twice for the same change.',
+      parameters: {
+        type: 'object',
+        properties: {
+          resume_prompt: {
+            type: 'string',
+            description:
+              'Message automatically sent back to you after the restart, e.g. what to verify or do next. Defaults to continuing the interrupted work.',
+          },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description:
+        'Search the public web (Bing HTML results, no API key needed) and return the top results with title, url and snippet. Use it to look up how other tools or projects implement something. Follow up with web_fetch to read a specific page.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Search keywords' },
+          count: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 10,
+            description: 'How many results to return, default 5',
+          },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'web_fetch',
+      description:
+        'Fetch a public http(s) URL and return its readable text (HTML tags stripped, scripts and styles removed). Use after web_search to read a specific page.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'Absolute http(s) URL' },
+          max_chars: {
+            type: 'integer',
+            minimum: 500,
+            maximum: 40000,
+            description: 'Maximum characters returned, default 8000',
+          },
+        },
+        required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'todo_write',
+      description:
+        'Maintain a concise task checklist for multi-step work (3+ steps). Send the complete list every time; it replaces the previous one. Keep at most one item in_progress. Mark items completed immediately as you finish them. Use for planning and progress, not for trivial single-step tasks.',
+      parameters: {
+        type: 'object',
+        properties: {
+          todos: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 20,
+            items: {
+              type: 'object',
+              properties: {
+                text: { type: 'string', description: 'Short task description' },
+                status: {
+                  type: 'string',
+                  enum: ['pending', 'in_progress', 'completed'],
+                },
+              },
+              required: ['text', 'status'],
+            },
+          },
+        },
+        required: ['todos'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'finish',
+      description: 'Finish the run with a handoff summary and next steps.',
+      parameters: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string' },
+          verification: { type: 'string' },
+          next_steps: { type: 'string' },
+          open_questions: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['summary'],
+      },
+    },
+  },
+]
+
+export const TOOL_META: Record<string, [string, string]> = {
+  list_files: ['read', '列出文件'],
+  read_file: ['read', '读取文件'],
+  search_code: ['search', '搜索代码'],
+  write_file: ['write', '写入文件'],
+  apply_patch: ['write', '修改文件'],
+  delete_file: ['delete', '删除文件'],
+  run_command: ['command', '执行命令'],
+  create_terminal: ['command', '创建终端'],
+  run_in_terminal: ['command', '终端执行'],
+  send_terminal_input: ['command', '终端输入'],
+  read_terminal: ['command', '读取终端'],
+  list_terminals: ['read', '终端列表'],
+  close_terminal: ['command', '关闭终端'],
+  ask_user: ['question', '询问用户'],
+  git_status: ['command', 'Git 状态'],
+  git_diff: ['command', 'Git 差异'],
+  search_runs: ['search', '搜索历史运行'],
+  update_acceptance: ['test', '更新验收项'],
+  record_decision: ['read', '记录决策'],
+  self_check: ['test', '自举校验'],
+  restart_backend: ['command', '重启后端'],
+  web_search: ['search', '联网搜索'],
+  web_fetch: ['read', '抓取网页'],
+  todo_write: ['plan', '更新任务清单'],
+  finish: ['test', '完成任务'],
+}
