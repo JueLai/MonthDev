@@ -1,5 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import {
   compactAiChatSession,
   createAiModel,
@@ -396,15 +396,40 @@ export const useAiChatStore = defineStore('aiChat', () => {
   const skills = ref<Record<string, AiChatSkill[]>>({})
   const activeSessionIds = ref<Record<string, string>>(readStringMap(ACTIVE_SESSIONS_KEY))
   const chats = ref<Record<string, AiChatMessage[]>>({})
-  const busy = ref<Record<string, boolean>>({})
   const modes = ref<Record<string, AiChatMode>>(readRecord(MODES_KEY, ['agent', 'chat']))
   const approvalModes = ref<Record<string, AiApprovalMode>>(
     readRecord(APPROVAL_MODES_KEY, ['auto', 'ask']),
   )
-  // 热更新会重新执行 setup：连接表挂到 hot.data 上，否则旧流丢失 controller 后既无法中断、也回不到正确状态
-  const controllers: Record<string, AbortController> =
-    (import.meta.hot?.data.aiChatControllers as Record<string, AbortController> | undefined) ?? {}
-  if (import.meta.hot) import.meta.hot.data.aiChatControllers = controllers
+
+  /**
+   * 一轮正在进行的回答：按会话记录，所以同一项目里可以同时跑多个会话
+   * （运行中可以另开对话、切换会话或 Fork 旧对话）。
+   */
+  interface ActiveRun {
+    projectId: string
+    /** 服务端会话 ID；草稿会话（尚未落库）为空 */
+    sessionId: string
+    controller: AbortController
+  }
+
+  // 热更新会重新执行 setup：运行表挂到 hot.data 上，旧流的 controller 才不会丢
+  // （新 store 起来后立刻中断旧流，再按会话重新续接，见 reconnectAfterHmr）
+  const runRegistry: { list: ActiveRun[] } =
+    (import.meta.hot?.data.aiChatRuns as { list: ActiveRun[] } | undefined) ?? { list: [] }
+  if (import.meta.hot) import.meta.hot.data.aiChatRuns = runRegistry
+  const activeRuns = shallowRef<ActiveRun[]>([...runRegistry.list])
+  /** 上一份 store 实例遗留的运行：连接已作废，中断后按会话重新续接 */
+  const inheritedRuns = [...runRegistry.list]
+  if (inheritedRuns.length) {
+    // 旧流的回调指向上一份 store，留着只会把状态写进已经被替换的对象：立刻断开
+    for (const run of inheritedRuns) run.controller.abort()
+    syncRuns([])
+  }
+
+  function syncRuns(next: ActiveRun[]) {
+    runRegistry.list = next
+    activeRuns.value = next
+  }
 
   // 会话级事件订阅表：热更新后旧连接作废并重新订阅（见下方 syncSessionWatches）
   const sessionWatches: Record<string, { sessionId: string; controller: AbortController }> =
@@ -498,6 +523,11 @@ export const useAiChatStore = defineStore('aiChat', () => {
     return activeSessionId(projectId) || draftKey(projectId)
   }
 
+  /** 会话键：真实会话用 ID，未落库的草稿会话用 draft:projectId */
+  function conversationKey(projectId: string, sessionId = ''): string {
+    return sessionId || draftKey(projectId)
+  }
+
   function setActiveSession(projectId: string, sessionId: string) {
     activeSessionIds.value = { ...activeSessionIds.value, [projectId]: sessionId }
     writeRecord(ACTIVE_SESSIONS_KEY, activeSessionIds.value)
@@ -509,6 +539,38 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const next = { ...chats.value }
     delete next[key]
     chats.value = next
+  }
+
+  // ------------------------------------------------------------ 运行中的回答
+
+  function runKey(run: ActiveRun): string {
+    return conversationKey(run.projectId, run.sessionId)
+  }
+
+  function findRun(key: string): ActiveRun | undefined {
+    return activeRuns.value.find((run) => runKey(run) === key)
+  }
+
+  function isKeyBusy(key: string): boolean {
+    return activeRuns.value.some((run) => runKey(run) === key)
+  }
+
+  function addRun(run: ActiveRun) {
+    syncRuns([...activeRuns.value, run])
+  }
+
+  /** 释放某个流占用的运行标记；已被别的流接管时不动。返回是否由它持有。 */
+  function removeRun(controller: AbortController): boolean {
+    if (!activeRuns.value.some((run) => run.controller === controller)) return false
+    syncRuns(activeRuns.value.filter((run) => run.controller !== controller))
+    return true
+  }
+
+  /** 草稿会话落库后，把运行标记挪到真实会话 ID 上（同一个 run 对象，闭包里仍然有效） */
+  function rekeyRun(run: ActiveRun, sessionId: string) {
+    if (run.sessionId === sessionId) return
+    run.sessionId = sessionId
+    syncRuns([...activeRuns.value])
   }
 
   /** 置顶会话排在前面，同组内按最近更新时间倒序。 */
@@ -527,9 +589,12 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   async function loadSession(sessionId: string) {
     const detail = await getAiChatSession(sessionId)
-    chats.value = {
-      ...chats.value,
-      [sessionId]: detail.messages.map(messageFromDto),
+    // 正在回答的会话保留本地的流式内容，否则切回来时会被库里的半成品覆盖
+    if (!isKeyBusy(sessionId)) {
+      chats.value = {
+        ...chats.value,
+        [sessionId]: detail.messages.map(messageFromDto),
+      }
     }
     // 页面刷新或连接中断后，若该会话仍有正在进行的回答，自动续接事件流
     void resumeLiveTurn(detail.project_id, sessionId).catch(() => undefined)
@@ -549,13 +614,13 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
 
   async function openSession(projectId: string, sessionId: string) {
-    if (busy.value[projectId]) return
     setActiveSession(projectId, sessionId)
     await loadSession(sessionId)
   }
 
   function newChat(projectId: string) {
-    if (busy.value[projectId]) return
+    // 草稿会话还在跑（首个回合尚未落库）时草稿位一清就找不回来了，等拿到会话 ID 再新建
+    if (isKeyBusy(draftKey(projectId))) return
     setActiveSession(projectId, '')
     clearDraft(projectId)
   }
@@ -587,7 +652,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
 
   async function deleteSession(projectId: string, sessionId: string) {
-    if (busy.value[projectId]) return
+    if (isKeyBusy(sessionId)) return
     await deleteAiChatSession(sessionId)
     const next = sessionList(projectId).filter((item) => item.id !== sessionId)
     sessions.value = { ...sessions.value, [projectId]: next }
@@ -610,16 +675,22 @@ export const useAiChatStore = defineStore('aiChat', () => {
     return chats.value[currentKey(projectId)] ?? []
   }
 
+  /** 当前会话是否正在回答 */
   function isBusy(projectId: string) {
-    return Boolean(busy.value[projectId])
+    return isKeyBusy(currentKey(projectId))
+  }
+
+  /** 指定会话是否正在回答（会话列表用来标出后台仍在跑的会话） */
+  function isSessionBusy(sessionId: string) {
+    return isKeyBusy(sessionId)
   }
 
   function patchMessage(
-    projectId: string,
+    key: string,
     messageId: string,
     updater: (message: AiChatMessage) => void,
   ) {
-    const target = chats.value[currentKey(projectId)]?.find((item) => item.id === messageId)
+    const target = chats.value[key]?.find((item) => item.id === messageId)
     if (target) updater(target)
   }
 
@@ -657,8 +728,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
     if (errorText && !message.error) message.error = errorText
   }
 
-  function settleProject(projectId: string, errorText = '') {
-    const list = chats.value[currentKey(projectId)]
+  /** 把某个会话里仍在转圈的消息收尾（停止、异常中断或热更新遗留） */
+  function settleConversation(key: string, errorText = '') {
+    const list = chats.value[key]
     if (!list) return
     for (const message of list) {
       if (message.role !== 'assistant') continue
@@ -675,23 +747,35 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
   }
 
-  function applyEvent(projectId: string, messageId: string, event: AiChatEvent) {
+  /** 草稿会话落库后，把本地消息挪到真实会话 ID 上 */
+  function migrateConversation(projectId: string, from: string, to: string) {
+    if (from === to) return
+    const list = chats.value[from]
+    if (list) {
+      const next = { ...chats.value }
+      delete next[from]
+      next[to] = list
+      chats.value = next
+    }
+    // 用户还停在草稿上时，直接切到刚落库的会话
+    if (!activeSessionId(projectId)) setActiveSession(projectId, to)
+    void refreshSessions(projectId).catch(() => undefined)
+  }
+
+  function applyEvent(run: ActiveRun, messageId: string, event: AiChatEvent) {
+    const { projectId } = run
     if (event.type === 'session') {
-      if (!activeSessionId(projectId)) {
-        const key = draftKey(projectId)
-        const list = chats.value[key] ?? []
-        const next = { ...chats.value }
-        delete next[key]
-        next[event.session_id] = list
-        chats.value = next
-        setActiveSession(projectId, event.session_id)
-        void refreshSessions(projectId).catch(() => undefined)
+      // 草稿会话拿到服务端 ID：消息与运行标记一起挪到真实会话上
+      if (!run.sessionId) {
+        migrateConversation(projectId, draftKey(projectId), event.session_id)
+        rekeyRun(run, event.session_id)
       }
       return
     }
 
+    const key = runKey(run)
     if (event.type === 'turn') {
-      const list = chats.value[currentKey(projectId)]
+      const list = chats.value[key]
       if (!list) return
       const assistantIndex = list.findIndex((item) => item.id === messageId)
       if (assistantIndex < 0) return
@@ -706,7 +790,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
       return
     }
 
-    patchMessage(projectId, messageId, (message) => {
+    patchMessage(key, messageId, (message) => {
       if (event.type === 'delta') {
         appendText(message, event.text)
         return
@@ -836,29 +920,28 @@ export const useAiChatStore = defineStore('aiChat', () => {
     })
   }
 
-  /** 统一的流式请求执行：管理 busy、abort 与异常收尾。 */
+  /** 统一的流式请求执行：管理运行标记、abort 与异常收尾。 */
   async function runStream(
     projectId: string,
     assistantId: string,
     invoke: (onEvent: (event: AiChatEvent) => void, signal: AbortSignal) => Promise<void>,
     sessionId = '',
   ) {
-    busy.value = { ...busy.value, [projectId]: true }
-
-    const controller = new AbortController()
-    controllers[projectId] = controller
+    const run: ActiveRun = { projectId, sessionId, controller: new AbortController() }
+    const { controller } = run
+    addRun(run)
     let reconnected = false
     try {
-      await invoke((event) => applyEvent(projectId, assistantId, event), controller.signal)
+      await invoke((event) => applyEvent(run, assistantId, event), controller.signal)
     } catch (error) {
       const aborted = controller.signal.aborted
       if (!aborted) {
         // 连接意外断开可能是后端重启：先让出占用，再等后端恢复并续接，避免误报“请求失败”
-        releaseBusy(projectId, controller)
-        reconnected = await waitForLiveTurn(projectId, sessionId)
+        removeRun(controller)
+        reconnected = await waitForLiveTurn(projectId, run.sessionId)
       }
       if (!reconnected) {
-        patchMessage(projectId, assistantId, (message) => {
+        patchMessage(runKey(run), assistantId, (message) => {
           if (aborted) {
             settleMessage(message, '已停止')
             return
@@ -868,23 +951,15 @@ export const useAiChatStore = defineStore('aiChat', () => {
         })
       }
     } finally {
-      const owned = controllers[projectId] === controller
-      releaseBusy(projectId, controller)
+      const owned = removeRun(controller)
       if (owned) {
-        patchMessage(projectId, assistantId, (message) => {
+        patchMessage(runKey(run), assistantId, (message) => {
           if (controller.signal.aborted) settleMessage(message, '已停止')
           message.streaming = false
         })
       }
       void refreshSessions(projectId).catch(() => undefined)
     }
-  }
-
-  /** 释放某个流占用的 busy 标记；被新的流接管时不动。 */
-  function releaseBusy(projectId: string, controller: AbortController) {
-    if (controllers[projectId] !== controller) return
-    delete controllers[projectId]
-    busy.value = { ...busy.value, [projectId]: false }
   }
 
   /**
@@ -902,7 +977,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     let settled = 0
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       // 已经有别的路径（会话事件订阅）接上了这一轮，不必继续等
-      if (busy.value[projectId]) return true
+      if (isKeyBusy(conversationKey(projectId, sessionId))) return true
       const live = await getLiveAiChatTurn(sessionId).catch(() => null)
       if (live?.active) {
         settled = 0
@@ -931,10 +1006,13 @@ export const useAiChatStore = defineStore('aiChat', () => {
    * 本地找不到该轮回答时（例如重启后自动续接是全新的一轮）先从服务端重新拉一次会话。
    */
   async function resumeLiveTurn(projectId: string, sessionId: string): Promise<boolean> {
-    if (!sessionId || busy.value[projectId]) return false
-    if (activeSessionId(projectId) !== sessionId) return false
+    if (!sessionId) return false
+    const key = conversationKey(projectId, sessionId)
+    if (isKeyBusy(key)) return false
+    // 没打开过的后台会话不必续接：切过去时会重新从服务端拉取
+    if (activeSessionId(projectId) !== sessionId && !chats.value[sessionId]) return false
     const live = await getLiveAiChatTurn(sessionId)
-    if (!live.active || !live.turn_id || busy.value[projectId]) return false
+    if (!live.active || !live.turn_id || isKeyBusy(key)) return false
     let assistant = chats.value[sessionId]?.find(
       (item) => item.serverId === live.assistant_message_id,
     )
@@ -950,6 +1028,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
       )
     }
     if (!assistant) return false
+    if (isKeyBusy(key)) return false
 
     assistant.blocks = []
     assistant.text = ''
@@ -957,13 +1036,13 @@ export const useAiChatStore = defineStore('aiChat', () => {
     assistant.streaming = true
     assistant.startedAt = assistant.startedAt ?? Date.now()
 
-    busy.value = { ...busy.value, [projectId]: true }
-    const controller = new AbortController()
-    controllers[projectId] = controller
+    const run: ActiveRun = { projectId, sessionId, controller: new AbortController() }
+    const { controller } = run
+    addRun(run)
     try {
       await streamAiChatTurn(
         live.turn_id,
-        (event) => applyEvent(projectId, assistant.id, event),
+        (event) => applyEvent(run, assistant.id, event),
         controller.signal,
       )
     } catch {
@@ -975,11 +1054,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
         }
       }
     } finally {
-      if (controllers[projectId] === controller) {
-        delete controllers[projectId]
-        busy.value = { ...busy.value, [projectId]: false }
-      }
-      patchMessage(projectId, assistant.id, (message) => {
+      removeRun(controller)
+      patchMessage(sessionId, assistant.id, (message) => {
         message.streaming = false
       })
       void refreshSessions(projectId).catch(() => undefined)
@@ -1029,9 +1105,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   /** 以数据库内容为准刷新会话：用于后端跑完一轮但页面没跟着渲染的情形。 */
   async function reloadSession(projectId: string, sessionId: string) {
-    if (activeSessionId(projectId) !== sessionId || busy.value[projectId]) return
+    if (activeSessionId(projectId) !== sessionId || isKeyBusy(sessionId)) return
     const detail = await getAiChatSession(sessionId).catch(() => null)
-    if (!detail || busy.value[projectId]) return
+    if (!detail || isKeyBusy(sessionId)) return
     chats.value = { ...chats.value, [sessionId]: detail.messages.map(messageFromDto) }
     void refreshSessions(projectId).catch(() => undefined)
   }
@@ -1073,27 +1149,31 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   /**
    * 前端热更新后重新接上仍在进行的回答。
-   * 热更新只保留 state，旧的流与新 store 已经脱节：先断开旧连接（后端与连接解耦，会继续跑完），
-   * 再从服务端回放续接；没有可续接的轮次时，把遗留的“进行中”标记收尾，避免界面卡住。
+   * 热更新只保留 state，旧流的 controller 已作废（setup 里已中断，后端与连接解耦会继续跑完）：
+   * 这里按会话从服务端回放续接；服务端那一轮已经结束时把遗留的运行态收尾，避免界面卡住。
    */
   async function reconnectAfterHmr(): Promise<void> {
-    const projectIds = Object.keys(controllers)
-    if (!projectIds.length) return
-    for (const projectId of projectIds) {
-      controllers[projectId]?.abort()
-      delete controllers[projectId]
-      busy.value = { ...busy.value, [projectId]: false }
-    }
-    for (const projectId of projectIds) {
-      const sessionId = activeSessionId(projectId)
-      if (!sessionId) continue
-      await resumeLiveTurn(projectId, sessionId).catch(() => undefined)
-      if (busy.value[projectId]) continue
-      for (const message of chats.value[sessionId] ?? []) {
-        if (message.streaming) message.streaming = false
+    if (!inheritedRuns.length) return
+    const targets = inheritedRuns.splice(0)
+    // 热更新的状态合并（pinia 把旧 state 拷进新 ref）发生在 setup 返回之后，等一帧再判断
+    await Promise.resolve()
+    for (const run of targets) {
+      if (!run.sessionId) {
+        // 草稿会话的流断在半路：拿不到会话就不再有可续接的轮次
+        settleConversation(draftKey(run.projectId), '连接已中断')
+        continue
       }
+      const key = conversationKey(run.projectId, run.sessionId)
+      if (isKeyBusy(key)) continue
+      const resumed = await resumeLiveTurn(run.projectId, run.sessionId).catch(() => false)
+      if (resumed || isKeyBusy(key)) continue
+      settleConversation(key)
+      void reloadSession(run.projectId, run.sessionId).catch(() => undefined)
     }
   }
+
+  // 热更新后（store 被重新 setup）自动续接一次；组件重新挂载时也会再调一次，重复调用无副作用
+  if (inheritedRuns.length) void reconnectAfterHmr().catch(() => undefined)
 
   async function send(
     projectId: string,
@@ -1114,7 +1194,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const activeFile = options.activeFile?.trim() ?? ''
     if (
       (!content && attachments.length === 0 && refs.length === 0 && !skill) ||
-      busy.value[projectId]
+      isBusy(projectId)
     ) {
       return
     }
@@ -1194,7 +1274,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   /** 重试某轮回答：已落库的轮次走服务端截断重试，未落库的本地失败轮次直接重新发送 */
   async function retry(projectId: string, assistantMessageId: string) {
-    if (busy.value[projectId]) return
+    if (isBusy(projectId)) return
     const key = currentKey(projectId)
     const list = chats.value[key] ?? []
     const assistantIndex = list.findIndex((item) => item.id === assistantMessageId)
@@ -1286,7 +1366,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     userMessageId: string,
     restoreCode = true,
   ): Promise<AiChatRewindResult | null> {
-    if (busy.value[projectId]) return null
+    if (isBusy(projectId)) return null
     const key = currentKey(projectId)
     const list = chats.value[key] ?? []
     const index = list.findIndex((item) => item.id === userMessageId)
@@ -1314,7 +1394,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   /** 手动压缩当前会话上下文 */
   async function compactSession(projectId: string): Promise<AiChatCompactResult | null> {
-    if (busy.value[projectId]) return null
+    if (isBusy(projectId)) return null
     const sessionId = activeSessionId(projectId)
     if (!sessionId) return null
     const result = await compactAiChatSession(sessionId, {
@@ -1324,9 +1404,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
     return result
   }
 
-  /** 从指定消息处分叉出新会话并切换过去 */
+  /** 从指定消息处分叉出新会话并切换过去；原会话仍在跑也不影响（新会话是独立的一轮） */
   async function forkSession(projectId: string, messageId?: string) {
-    if (busy.value[projectId]) return null
     const sessionId = activeSessionId(projectId)
     if (!sessionId) return null
     let serverMessageId = ''
@@ -1342,15 +1421,15 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
 
   function stop(projectId: string) {
+    const key = currentKey(projectId)
+    const run = findRun(key)
     // 回答已与连接解耦，必须显式通知后端中断，否则它会继续跑完
-    const sessionId = activeSessionId(projectId)
+    const sessionId = run?.sessionId || activeSessionId(projectId)
     if (sessionId) void stopAiChatTurn(sessionId).catch(() => undefined)
-    const controller = controllers[projectId]
-    if (!controller) return
-    controller.abort()
-    delete controllers[projectId]
-    busy.value = { ...busy.value, [projectId]: false }
-    settleProject(projectId, '已停止')
+    if (!run) return
+    run.controller.abort()
+    removeRun(run.controller)
+    settleConversation(key, '已停止')
   }
 
   async function approve(projectId: string, approvalId: string, approved: boolean) {
@@ -1423,8 +1502,11 @@ export const useAiChatStore = defineStore('aiChat', () => {
     deleteSession,
     compactSession,
     forkSession,
+    // 会话内容也交给 state，热更新时不会把正在看的对话整段清空
+    chats,
     messages,
     isBusy,
+    isSessionBusy,
     send,
     retry,
     rewind,
