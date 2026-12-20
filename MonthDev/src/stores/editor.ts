@@ -8,62 +8,19 @@ import { DOC_ASSETS_DIR, DOC_ROOT, normalizeDocName } from '../utils/docs'
 import { isImageFile } from '../utils/language'
 import { useToastStore } from './toast'
 import type { FileNode, OpenTab } from '../types/editor'
-import { CONTROL_PANEL_NAME, CONTROL_PANEL_PATH } from '../types/editor'
+import { CONTROL_PANEL_PATH } from '../types/editor'
+import {
+  baseName,
+  collectDirectoryPaths,
+  controlPanelTab,
+  readDeleteSkipUntil,
+  readExpandedState,
+  readTabsState,
+  rememberDeleteSkip,
+  EXPANDED_STATE_PREFIX,
+  TABS_STATE_PREFIX,
+} from '../utils/editorPersistence'
 
-function collectDirectoryPaths(nodes: FileNode[], paths = new Set<string>()) {
-  nodes.forEach((node) => {
-    if (node.type === 'directory') {
-      paths.add(node.path)
-      if (node.children) collectDirectoryPaths(node.children, paths)
-    }
-  })
-  return paths
-}
-
-function controlPanelTab(): OpenTab {
-  return { path: CONTROL_PANEL_PATH, name: CONTROL_PANEL_NAME, dirty: false, fixed: true }
-}
-
-function baseName(path: string) {
-  const index = path.lastIndexOf('/')
-  return index === -1 ? path : path.slice(index + 1)
-}
-
-const EXPANDED_STATE_PREFIX = 'monthdev:tree-expanded:'
-const TABS_STATE_PREFIX = 'monthdev:editor-tabs:'
-const DELETE_SKIP_KEY = 'monthdev:tree-delete-skip-until'
-const DELETE_SKIP_WINDOW = 2 * 60 * 60 * 1000
-
-interface PersistedTabsState {
-  tabs: Array<{ path: string; name: string }>
-  activePath: string | null
-}
-
-function readTabsState(projectId: string): PersistedTabsState | null {
-  try {
-    const raw = localStorage.getItem(`${TABS_STATE_PREFIX}${projectId}`)
-    if (!raw) return null
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-    const value = parsed as Record<string, unknown>
-    const tabs: Array<{ path: string; name: string }> = []
-    if (Array.isArray(value.tabs)) {
-      for (const item of value.tabs) {
-        if (!item || typeof item !== 'object') continue
-        const entry = item as Record<string, unknown>
-        const path = typeof entry.path === 'string' ? entry.path.trim() : ''
-        if (!path || path === CONTROL_PANEL_PATH) continue
-        const name = typeof entry.name === 'string' && entry.name ? entry.name : baseName(path)
-        tabs.push({ path, name })
-      }
-    }
-    const activePath =
-      typeof value.activePath === 'string' && value.activePath ? value.activePath : null
-    return { tabs, activePath }
-  } catch {
-    return null
-  }
-}
 
 export type EntryDialogMode = 'create-file' | 'create-directory' | 'rename'
 
@@ -81,33 +38,6 @@ export interface DeleteDialogState {
   dirty: boolean
 }
 
-function readDeleteSkipUntil(): number {
-  try {
-    return Number(localStorage.getItem(DELETE_SKIP_KEY)) || 0
-  } catch {
-    return 0
-  }
-}
-
-function rememberDeleteSkip() {
-  try {
-    localStorage.setItem(DELETE_SKIP_KEY, String(Date.now() + DELETE_SKIP_WINDOW))
-  } catch {
-    // 本地存储不可用时只在当前这次跳过
-  }
-}
-
-function readExpandedState(projectId: string): string[] {
-  try {
-    const raw = localStorage.getItem(`${EXPANDED_STATE_PREFIX}${projectId}`)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((item): item is string => typeof item === 'string')
-  } catch {
-    return []
-  }
-}
 
 export const useEditorStore = defineStore('editor', () => {
   const toast = useToastStore()
