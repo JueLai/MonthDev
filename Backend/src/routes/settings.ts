@@ -1,0 +1,132 @@
+/** 设置接口：规则、系统提示词与历史版本、终端命令策略。 */
+
+import type { FastifyInstance } from 'fastify'
+import { z } from 'zod'
+
+import { HttpError } from '../lib/errors.js'
+import { parseBody } from '../lib/validate.js'
+import {
+  HARD_BLACKLIST,
+  checkCommandPolicy,
+  getCommandPolicy,
+  saveCommandPolicy,
+} from '../services/agents/commandPolicy.js'
+import { projectPath } from '../services/projects.js'
+import * as rules from '../services/rules/loader.js'
+import * as prompts from '../services/settings/prompts.js'
+
+const PromptSaveSchema = z.object({
+  content: z.string().min(1).max(50_000),
+  note: z.string().max(200).default(''),
+})
+
+const PromptRollbackSchema = z.object({
+  version_id: z.number().int().positive(),
+})
+
+const RuleSaveSchema = z.object({
+  name: z.string().max(80).optional(),
+  description: z.string().max(200).optional(),
+  content: z.string().min(1).max(20_000),
+  enabled: z.boolean().optional(),
+})
+
+const CommandPolicySchema = z.object({
+  whitelist: z.array(z.string().max(200)).max(200).default([]),
+  blacklist: z.array(z.string().max(200)).max(200).default([]),
+})
+
+const CommandCheckSchema = z.object({
+  command: z.string().min(1).max(4000),
+})
+
+function projectRootFromQuery(query: unknown): string | null {
+  const raw = (query as { project_id?: unknown } | null)?.project_id
+  const projectId = typeof raw === 'string' ? raw.trim() : ''
+  if (!projectId) return null
+  return projectPath(projectId)
+}
+
+function assertRuleSource(raw: string): rules.RuleSource {
+  if (raw === 'global' || raw === 'project') return raw
+  throw new HttpError(400, '不支持的规则来源')
+}
+
+function ruleRootForWrite(source: rules.RuleSource, query: unknown): string | null {
+  if (source === 'global') return null
+  const root = projectRootFromQuery(query)
+  if (!root) throw new HttpError(400, '缺少 project_id，无法管理项目规则')
+  return root
+}
+
+export async function settingsRoutes(app: FastifyInstance): Promise<void> {
+  // 系统提示词
+  app.get('/settings/prompts', async () => prompts.listPromptDetails())
+
+  app.get('/settings/prompts/:key', async (request) => {
+    const { key } = request.params as { key: string }
+    return prompts.getPromptDetail(key)
+  })
+
+  app.put('/settings/prompts/:key', async (request) => {
+    const { key } = request.params as { key: string }
+    const body = parseBody(PromptSaveSchema, request.body ?? {})
+    return prompts.savePrompt(key, body.content, body.note)
+  })
+
+  app.delete('/settings/prompts/:key', async (request) => {
+    const { key } = request.params as { key: string }
+    return prompts.resetPrompt(key)
+  })
+
+  app.get('/settings/prompts/:key/history', async (request) => {
+    const { key } = request.params as { key: string }
+    return prompts.listPromptVersions(key)
+  })
+
+  app.post('/settings/prompts/:key/rollback', async (request) => {
+    const { key } = request.params as { key: string }
+    const body = parseBody(PromptRollbackSchema, request.body ?? {})
+    return prompts.rollbackPrompt(key, body.version_id)
+  })
+
+  // 规则：全局位于数据目录 rules，项目位于 .monthdev/rules
+  app.get('/settings/rules', async (request) => {
+    const root = projectRootFromQuery(request.query)
+    return {
+      global: rules.loadGlobalRules(),
+      project: rules.loadProjectRules(root),
+      effective_count: rules.listEffectiveRules(root).length,
+    }
+  })
+
+  app.put('/settings/rules/:source/:ruleId', async (request) => {
+    const { source: rawSource, ruleId } = request.params as { source: string; ruleId: string }
+    const source = assertRuleSource(rawSource)
+    const body = parseBody(RuleSaveSchema, request.body ?? {})
+    return rules.saveRule(source, ruleId, body, ruleRootForWrite(source, request.query))
+  })
+
+  app.delete('/settings/rules/:source/:ruleId', async (request, reply) => {
+    const { source: rawSource, ruleId } = request.params as { source: string; ruleId: string }
+    const source = assertRuleSource(rawSource)
+    rules.deleteRule(source, ruleId, ruleRootForWrite(source, request.query))
+    return reply.code(204).send()
+  })
+
+  // 终端命令策略
+  app.get('/settings/command-policy', async () => ({
+    ...getCommandPolicy(),
+    hard_blacklist: HARD_BLACKLIST,
+  }))
+
+  app.put('/settings/command-policy', async (request) => {
+    const body = parseBody(CommandPolicySchema, request.body ?? {})
+    return saveCommandPolicy(body)
+  })
+
+  app.post('/settings/command-policy/check', async (request) => {
+    const body = parseBody(CommandCheckSchema, request.body ?? {})
+    return checkCommandPolicy(body.command)
+  })
+}

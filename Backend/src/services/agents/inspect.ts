@@ -4,6 +4,7 @@ import { settings } from '../../config.js'
 import { createExecution } from '../execution/index.js'
 import * as aiModels from '../aiModels.js'
 import { getProject, projectPath } from '../projects.js'
+import { buildRulesPromptSection } from '../rules/loader.js'
 import { buildAgentSystemPrompt, initialUserMessage } from './prompts.js'
 import type { AgentConfig } from './registry.js'
 import { toolCatalog } from './tools.js'
@@ -45,6 +46,8 @@ export async function buildAgentDebug(agent: AgentConfig, input: DebugInput): Pr
   const summary = workspace ? await gitSummary(workspace) : ''
   const task = input.task ?? {}
   const model = aiModels.effectiveModel(agent.model_id)
+  const baseSystemPrompt = buildAgentSystemPrompt(agent, task, environment, workspace, summary)
+  const rulesSection = buildRulesPromptSection(workspace || null)
 
   return {
     agent,
@@ -59,7 +62,7 @@ export async function buildAgentDebug(agent: AgentConfig, input: DebugInput): Pr
     environment,
     workspace,
     git_summary: summary,
-    system_prompt: buildAgentSystemPrompt(agent, task, environment, workspace, summary),
+    system_prompt: rulesSection ? `${baseSystemPrompt}\n\n${rulesSection}` : baseSystemPrompt,
     messages: [{ role: 'user', content: initialUserMessage() }],
     tools: toolCatalog(agent.tools),
     catalog: toolCatalog(),

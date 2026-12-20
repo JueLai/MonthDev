@@ -24,6 +24,7 @@ const SshInputSchema = z.object({
 
 const CreateSessionSchema = z.object({
   kind: z.enum(['local', 'ssh']).default('local'),
+  owner: z.enum(['user', 'agent']).default('user'),
   cwd: z.string().default(''),
   ssh: SshInputSchema.nullable().optional(),
   script: z.string().max(200_000).default(''),
@@ -66,6 +67,7 @@ export async function terminalRoutes(app: FastifyInstance): Promise<void> {
         ssh: body.ssh ?? null,
         script: body.script,
         title: body.title,
+        owner: body.owner,
       })
       return reply.code(201).send(session.toDict())
     })
@@ -169,12 +171,20 @@ function attachStream(socket: WebSocket, session: TerminalSession | null): void 
     }
   }
 
+  const sendBusy = (busy: boolean): void => {
+    if (socket.readyState === socket.OPEN) {
+      socket.send(JSON.stringify({ type: 'lock', locked: busy }))
+    }
+  }
+  const unsubscribeBusy = session.subscribeBusy(sendBusy)
   const replay = session.subscribe(onData, onExit)
   if (replay) socket.send(Buffer.from(replay, 'utf8'))
+  if (session.agentBusy) sendBusy(true)
 
   if (session.state !== 'running') {
     socket.send(JSON.stringify({ type: 'exit', code: session.exitCode }))
     session.unsubscribe(onData, onExit)
+    unsubscribeBusy()
     socket.close(1000, 'session exited')
     return
   }
@@ -201,5 +211,6 @@ function attachStream(socket: WebSocket, session: TerminalSession | null): void 
 
   socket.on('close', () => {
     session.unsubscribe(onData, onExit)
+    unsubscribeBusy()
   })
 }

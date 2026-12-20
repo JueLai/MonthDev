@@ -9,6 +9,7 @@ import { normalize, resolvePassword, type NormalizedHost } from '../sshHosts.js'
 import { closeSession as closeSshFiles, warmUp as warmUpSshFiles } from '../sshFiles.js'
 import * as agent from './agent.js'
 import {
+  AGENT_EXITED_RETENTION,
   EXITED_RETENTION,
   IDLE_TIMEOUT,
   MAX_SESSIONS_PER_PROJECT,
@@ -80,6 +81,8 @@ export interface CreateSessionInput {
   } | null
   script?: string
   title?: string
+  owner?: 'user' | 'agent'
+  agentSessionId?: string
 }
 
 export async function createSession(input: CreateSessionInput): Promise<TerminalSession> {
@@ -125,6 +128,8 @@ export async function createSession(input: CreateSessionInput): Promise<Terminal
       sshArgs: sshCommand(target),
       sshTarget,
       sshPassword: password,
+      owner: input.owner,
+      agentSessionId: input.agentSessionId,
     })
   } else {
     const targetPath = standalone ? os.homedir() : resolveCwd(input.projectId, input.cwd ?? '')
@@ -145,6 +150,8 @@ export async function createSession(input: CreateSessionInput): Promise<Terminal
       title,
       scriptPath,
       scriptText,
+      owner: input.owner,
+      agentSessionId: input.agentSessionId,
     })
   }
 
@@ -208,12 +215,15 @@ export function reap(): void {
   const expired: TerminalSession[] = []
 
   for (const [sessionId, session] of [...sessions.entries()]) {
+    // 运行中的 Agent 终端由 AI 自主决定何时关闭，不做空闲自动回收
+    if (session.owner === 'agent' && session.state === 'running') continue
     let idle = false
     if (session.state === 'running') {
       if (session.hasScript) continue
       idle = !session.attached && session.detachedAt > 0 && now - session.detachedAt > IDLE_TIMEOUT
     } else {
-      idle = now - session.detachedAt > EXITED_RETENTION
+      const retention = session.owner === 'agent' ? AGENT_EXITED_RETENTION : EXITED_RETENTION
+      idle = now - session.detachedAt > retention
     }
     if (idle) {
       sessions.delete(sessionId)

@@ -1,5 +1,6 @@
 /** Agent 提示词构造。 */
 
+import { renderPrompt } from '../settings/prompts.js'
 import type { Dict } from './types.js'
 
 export interface PromptAgent {
@@ -113,28 +114,26 @@ export function buildChatPrompt(
       '5. 用中文回答。'
   } else {
     ability =
-      '当前是 Agent 模式：你可以读取代码、修改文件、执行命令来完成任务。' +
+      '当前是 Agent 模式：你可以读取代码、修改文件、执行命令，并创建和管理 Agent 终端来完成任务。' +
       '危险操作（写文件、删除文件、执行命令）可能需要用户审批，被拒绝时不要重复尝试。'
     rules =
       '1. 先使用 list_files / read_file / search_code 了解代码，再进行修改。\n' +
       '2. 用户引用的文件只提供路径，不包含文件内容；大文件先用 search_code 定位，再用 read_file 的 start_line/end_line 分批读取，返回 has_more 时按 hint 从 start_line 继续读取。\n' +
       '3. 修改文件优先使用 apply_patch 做最小改动，确有必要才整体写入。\n' +
-      '4. 命令必须是当前 Shell 可用的一次性命令，不要启动交互式或长期运行的服务。\n' +
-      '5. 每次工具调用后检查结果，失败时调整方案，不要重复同样的失败调用。\n' +
-      '6. 不要读取 .env、密钥、SSH 私钥等敏感文件，不要访问工作区外的路径。\n' +
-      '7. 完成后用中文简要说明改动内容与验证结果。'
+      '4. 一次性命令优先用 run_command。脚手架和初始化命令优先使用非交互参数（例如 npm create vite@latest my-app -- --template vue-ts、npm create vue@latest my-app -- --typescript --router --pinia），不确定参数时先运行 --help 查看。\n' +
+      '5. 需要交互输入、构建、启动开发服务、运行测试或分步调试时，用 create_terminal 创建 Agent 终端，再用 run_in_terminal 执行；终端会出现在用户的终端列表中，用户可随时查看和接管。终端数量与关闭时机由你按任务需要决定，不再需要时用 close_terminal 关闭，不要留下无用终端。\n' +
+      '6. 如果 run_in_terminal 或 read_terminal 返回 awaiting_input 为 true，说明程序停在交互提示上：先用 read_terminal 查看当前提示，再用 send_terminal_input 发送文本或按键回答（enter、up、down、left、right、space、tab、escape、backspace、ctrl+c），例如 ["down","space","enter"] 或 ["my-app","enter"]；不要用 run_in_terminal 重复提交，卡住时发送 ctrl+c 中断。\n' +
+      '7. 每次工具调用后检查结果，失败时调整方案，不要重复同样的失败调用。\n' +
+      '8. 不要读取 .env、密钥、SSH 私钥等敏感文件，不要访问工作区外的路径。\n' +
+      '9. 完成后用中文简要说明改动内容与验证结果。'
   }
 
-  return `你是嵌入在 MonthDev 代码编辑器里的 AI 助手。${ability}
-
-运行环境：
-- 操作系统：${environment.os ?? 'windows'}
-- 默认 Shell：${environment.shell ?? 'powershell'}
-- 项目根目录：${workspace}
-- Git 状态：${gitSummary || '未检测到 Git 仓库'}
-
-工作方式：
-${rules}
-
-请遵循用户的指令，必要时先追问不清楚的需求。`
+  return renderPrompt('chat', {
+    modeAbility: ability,
+    modeRules: rules,
+    os: environment.os ?? 'windows',
+    shell: environment.shell ?? 'powershell',
+    workspace: workspace || '',
+    gitSummary: gitSummary || '未检测到 Git 仓库',
+  })
 }

@@ -8,6 +8,7 @@ import { HttpError } from '../../lib/errors.js'
 import { createExecution, type ProcessRunner, type WorkspaceManager } from '../execution/index.js'
 import * as aiModels from '../aiModels.js'
 import { getProject, projectPath } from '../projects.js'
+import { buildRulesPromptSection } from '../rules/loader.js'
 import * as store from './store.js'
 import { buildAgentSystemPrompt, initialUserMessage } from './prompts.js'
 import { OpenAICompatibleProvider } from './providers.js'
@@ -304,10 +305,18 @@ export class AgentRuntime {
   private async loop(live: LiveRun): Promise<void> {
     const environment = this.runner.describe()
     const gitSummary = await this.gitSummary(live.root)
+    const baseSystem = buildAgentSystemPrompt(
+      live.agent,
+      live.task,
+      environment,
+      live.root,
+      gitSummary
+    )
+    const rulesSection = buildRulesPromptSection(live.projectRoot)
     const messages: Dict[] = [
       {
         role: 'system',
-        content: buildAgentSystemPrompt(live.agent, live.task, environment, live.root, gitSummary),
+        content: rulesSection ? `${baseSystem}\n\n${rulesSection}` : baseSystem,
       },
       { role: 'user', content: initialUserMessage() },
     ]

@@ -11,7 +11,10 @@ import path from 'node:path'
 
 import { settings } from '../../config.js'
 import type { CommandResult, ProcessRunner } from '../execution/index.js'
+import * as terminalService from '../terminal/index.js'
+import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
 import { backupFile } from './checkpoints.js'
+import { checkCommandPolicy } from './commandPolicy.js'
 import { toolOutcome, type Dict, type ToolOutcome } from './types.js'
 
 const IGNORED_DIRS = new Set([...settings.ignoredDirs, '.git'])
@@ -140,6 +143,107 @@ export const TOOL_DEFS: Dict[] = [
   {
     type: 'function',
     function: {
+      name: 'create_terminal',
+      description:
+        'Create a persistent Agent terminal (real PTY shell) in this project. The terminal is visible to the user in the terminal list and can be reused across commands. Use it for builds, dev servers, tests or step-by-step debugging. The agent decides how many terminals to open and when to close them.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Terminal title, e.g. 构建前端 or 调试后端' },
+          cwd: { type: 'string', description: 'Relative working directory inside the project, default .' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_in_terminal',
+      description:
+        'Write a command into an existing Agent terminal and wait for its output. Check the returned awaiting_input field: if true, the program is waiting for interactive input (e.g. npm create vue prompts), do NOT call run_in_terminal again; use read_terminal to view the prompt and send_terminal_input to answer keys or text. If timed_out is true, the command is still producing output; use read_terminal to check progress.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string', description: 'Terminal session id returned by create_terminal or list_terminals' },
+          command: { type: 'string', description: 'Full command to write into the terminal' },
+          wait_seconds: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 30,
+            description: 'Maximum seconds to wait for output, default 5',
+          },
+        },
+        required: ['session_id', 'command'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_terminal_input',
+      description:
+        'Send keys or text to an Agent terminal that is waiting for interactive input (run_in_terminal/read_terminal returned awaiting_input: true). Use for CLI prompts and selection lists, e.g. keys ["my-app","enter"] or ["down","space","enter"]. Key names: enter, up, down, left, right, space, tab, escape, backspace, ctrl+c; other strings are sent as literal text. Send ctrl+c to abort a stuck interactive program.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string', description: 'Terminal session id' },
+          keys: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Ordered key names or text fragments, e.g. ["down","down","enter"] or ["y","enter"]',
+          },
+          wait_seconds: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 30,
+            description: 'Maximum seconds to wait for output, default 5',
+          },
+        },
+        required: ['session_id', 'keys'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_terminal',
+      description: 'Read recent output lines from an Agent terminal session, including whether it is awaiting_input.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string', description: 'Terminal session id' },
+          lines: { type: 'integer', minimum: 10, maximum: 200, description: 'Number of recent lines, default 60' },
+        },
+        required: ['session_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_terminals',
+      description: 'List terminal sessions in this project with id, title, owner and state.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'close_terminal',
+      description: 'Close an Agent terminal that is no longer needed.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string', description: 'Terminal session id' },
+        },
+        required: ['session_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'git_status',
       description: 'Show git status --short for the workspace.',
       parameters: { type: 'object', properties: {}, required: [] },
@@ -226,6 +330,12 @@ export const TOOL_META: Record<string, [string, string]> = {
   apply_patch: ['write', '修改文件'],
   delete_file: ['delete', '删除文件'],
   run_command: ['command', '执行命令'],
+  create_terminal: ['command', '创建终端'],
+  run_in_terminal: ['command', '终端执行'],
+  send_terminal_input: ['command', '终端输入'],
+  read_terminal: ['command', '读取终端'],
+  list_terminals: ['read', '终端列表'],
+  close_terminal: ['command', '关闭终端'],
   git_status: ['command', 'Git 状态'],
   git_diff: ['command', 'Git 差异'],
   search_runs: ['search', '搜索历史运行'],
@@ -1017,6 +1127,8 @@ export async function executeTool(
     if (name === 'run_command') {
       const command = String(args.command ?? '').trim()
       if (!command) throw new ToolError('command 不能为空')
+      const verdict = checkCommandPolicy(command)
+      if (verdict.decision === 'deny') throw new ToolError(`命令被策略禁止：${verdict.reason}`)
       const cwd = resolvePath(ctx.root, String(args.cwd ?? '.') || '.')
       if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
         throw new ToolError('工作目录不存在')
@@ -1047,6 +1159,202 @@ export async function executeTool(
           exitCode: result.exit_code,
         },
         state: result.exit_code === 0 ? 'done' : 'error',
+      })
+    }
+
+    if (name === 'list_terminals') {
+      const sessions = terminalService.listSessions(ctx.project_id) as Dict[]
+      const entries = sessions.map((item) => ({
+        session_id: String(item.id ?? ''),
+        title: String(item.title ?? ''),
+        owner: String(item.owner ?? 'user'),
+        kind: String(item.kind ?? 'local'),
+        cwd: String(item.cwd ?? ''),
+        state: String(item.state ?? ''),
+        attached: Boolean(item.attached),
+        agent_busy: Boolean(item.agent_busy),
+      }))
+      return toolOutcome({
+        result: { terminals: entries },
+        tool,
+        title,
+        summary: `${entries.length} 个终端`,
+        detail: {
+          output: entries.map(
+            (item) =>
+              `${item.session_id} · ${item.title} · ${item.owner} · ${item.state}${item.attached ? ' · 已连接' : ''}`
+          ),
+        },
+      })
+    }
+
+    if (name === 'create_terminal') {
+      const sessionTitle = String(args.title ?? '').trim() || 'Agent 终端'
+      const cwd = String(args.cwd ?? '.').trim() || '.'
+      const session = await terminalService.createSession({
+        projectId: ctx.project_id,
+        rows: 30,
+        cols: 120,
+        cwd,
+        title: sessionTitle,
+        owner: 'agent',
+        agentSessionId: ctx.run_id,
+      })
+      const data = session.toDict()
+      const relativeCwd = String(data.cwd || '') || '.'
+      return toolOutcome({
+        result: {
+          session_id: session.id,
+          title: session.title,
+          cwd: relativeCwd,
+          owner: session.owner,
+          state: session.state,
+        },
+        tool,
+        title,
+        summary: `${session.title} · ${relativeCwd}`,
+        detail: {
+          terminalId: session.id,
+          output: [`已创建 Agent 终端：${session.title}（${session.id}）`],
+        },
+      })
+    }
+
+    if (name === 'run_in_terminal') {
+      const sessionId = String(args.session_id ?? '').trim()
+      if (!sessionId) throw new ToolError('session_id 不能为空')
+      const session = terminalService.findSession(ctx.project_id, sessionId)
+      if (!session) throw new ToolError('终端会话不存在')
+      if (session.owner !== 'agent') throw new ToolError('只能操作 Agent 创建的终端')
+      const command = String(args.command ?? '').trim()
+      if (!command) throw new ToolError('command 不能为空')
+      const verdict = checkCommandPolicy(command)
+      if (verdict.decision === 'deny') throw new ToolError(`命令被策略禁止：${verdict.reason}`)
+      const waitSeconds = Math.max(1, Math.min(Number(args.wait_seconds ?? 0) || 5, 30))
+      let result: Awaited<ReturnType<typeof runSessionCommand>>
+      try {
+        result = await runSessionCommand(session, command, waitSeconds, {
+          signal: ctx.signal,
+        })
+      } catch (error) {
+        throw new ToolError((error as Error).message)
+      }
+      if (ctx.signal?.aborted) throw new ToolError('命令已停止')
+      const clipped =
+        result.output.length > 12_000
+          ? `${result.output.slice(0, 12_000)}\n...[输出过长已截断]`
+          : result.output
+      const cwd = String(session.toDict().cwd || '') || '.'
+      return toolOutcome({
+        result: {
+          session_id: session.id,
+          command,
+          cwd,
+          state: result.state,
+          exit_code: result.exitCode,
+          awaiting_input: result.awaitingInput,
+          timed_out: result.timedOut,
+          output: clipped,
+        },
+        tool,
+        title,
+        summary: `${command.slice(0, 80)}${result.awaitingInput ? ' · 等待输入' : ''}`,
+        detail: {
+          terminalId: session.id,
+          command,
+          cwd,
+          output: clipped ? textLines(clipped, 200) : [],
+          exitCode: result.exitCode,
+        },
+      })
+    }
+
+    if (name === 'send_terminal_input') {
+      const sessionId = String(args.session_id ?? '').trim()
+      if (!sessionId) throw new ToolError('session_id 不能为空')
+      const session = terminalService.findSession(ctx.project_id, sessionId)
+      if (!session) throw new ToolError('终端会话不存在')
+      if (session.owner !== 'agent') throw new ToolError('只能操作 Agent 创建的终端')
+      const keys = Array.isArray(args.keys)
+        ? (args.keys as unknown[]).map((item) => String(item))
+        : []
+      if (!keys.length) throw new ToolError('keys 不能为空')
+      if (!isAwaitingInput(session)) {
+        throw new ToolError('终端当前不在交互提示状态，请使用 run_in_terminal 执行命令')
+      }
+      const waitSeconds = Math.max(1, Math.min(Number(args.wait_seconds ?? 0) || 5, 30))
+      let result: Awaited<ReturnType<typeof sendSessionInput>>
+      try {
+        result = await sendSessionInput(session, keys, waitSeconds, { signal: ctx.signal })
+      } catch (error) {
+        throw new ToolError((error as Error).message)
+      }
+      if (ctx.signal?.aborted) throw new ToolError('命令已停止')
+      const clipped =
+        result.output.length > 12_000
+          ? `${result.output.slice(0, 12_000)}\n...[输出过长已截断]`
+          : result.output
+      const preview = keys.join(' ').slice(0, 80)
+      return toolOutcome({
+        result: {
+          session_id: session.id,
+          keys,
+          state: result.state,
+          exit_code: result.exitCode,
+          awaiting_input: result.awaitingInput,
+          timed_out: result.timedOut,
+          output: clipped,
+        },
+        tool,
+        title,
+        summary: `${preview}${result.awaitingInput ? ' · 等待输入' : ''}`,
+        detail: {
+          terminalId: session.id,
+          output: clipped ? textLines(clipped, 200) : [],
+          exitCode: result.exitCode,
+        },
+      })
+    }
+
+    if (name === 'read_terminal') {
+      const sessionId = String(args.session_id ?? '').trim()
+      if (!sessionId) throw new ToolError('session_id 不能为空')
+      const session = terminalService.findSession(ctx.project_id, sessionId)
+      if (!session) throw new ToolError('终端会话不存在')
+      if (session.owner !== 'agent') throw new ToolError('只能操作 Agent 创建的终端')
+      const count = Math.max(10, Math.min(Number(args.lines ?? 0) || 60, 200))
+      const data = session.recentText(count)
+      const lines = Array.isArray(data.lines) ? (data.lines as unknown[]).map(String) : []
+      const awaitingInput = isAwaitingInput(session)
+      return toolOutcome({
+        result: {
+          session_id: session.id,
+          state: data.state,
+          exit_code: data.exit_code,
+          awaiting_input: awaitingInput,
+          lines,
+        },
+        tool,
+        title,
+        summary: `${session.title} · ${lines.length} 行${awaitingInput ? ' · 等待输入' : ''}`,
+        detail: { terminalId: session.id, output: lines },
+      })
+    }
+
+    if (name === 'close_terminal') {
+      const sessionId = String(args.session_id ?? '').trim()
+      if (!sessionId) throw new ToolError('session_id 不能为空')
+      const session = terminalService.findSession(ctx.project_id, sessionId)
+      if (!session) throw new ToolError('终端会话不存在')
+      if (session.owner !== 'agent') throw new ToolError('只能操作 Agent 创建的终端')
+      const sessionTitle = session.title
+      terminalService.closeSession(ctx.project_id, session.id)
+      return toolOutcome({
+        result: { session_id: session.id, closed: true },
+        tool,
+        title,
+        summary: `${sessionTitle} 已关闭`,
+        detail: { terminalId: session.id, output: [`已关闭终端：${sessionTitle}`] },
       })
     }
 

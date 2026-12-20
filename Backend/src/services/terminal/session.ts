@@ -17,6 +17,8 @@ export const MAX_TAIL_LINES = 500
 export const MAX_SESSIONS_PER_PROJECT = 8
 export const IDLE_TIMEOUT = 30 * 60 * 1000
 export const EXITED_RETENTION = 5 * 60 * 1000
+/** 已退出的 Agent 终端保留 30 分钟供查看输出，超时后自动回收 */
+export const AGENT_EXITED_RETENTION = 30 * 60 * 1000
 export const REAP_INTERVAL = 60 * 1000
 
 const ANSI_RE = /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*?(?:\x07|\x1B\\)|[@-Z\\-_])/g
@@ -45,10 +47,13 @@ export interface SessionOptions {
   sshPassword?: string
   scriptPath?: string
   scriptText?: string
+  owner?: 'user' | 'agent'
+  agentSessionId?: string
 }
 
 export type SessionListener = (chunk: string) => void
 export type SessionExitListener = (code: number | null) => void
+export type SessionBusyListener = (busy: boolean) => void
 
 export class TerminalSession {
   readonly id: string
@@ -63,17 +68,21 @@ export class TerminalSession {
   readonly scriptText: string
   readonly hasScript: boolean
   readonly createdAt: number
+  readonly owner: 'user' | 'agent'
+  readonly agentSessionId: string
 
   state: 'running' | 'exited' = 'running'
   exitCode: number | null = null
   attached = false
   detachedAt = 0
+  agentBusy = false
 
   private readonly sshArgs: string[]
   private proc: ReturnType<typeof pty.spawn> | null = null
   private scrollback = ''
   private listeners = new Set<SessionListener>()
   private exitListeners = new Set<SessionExitListener>()
+  private busyListeners = new Set<SessionBusyListener>()
   private passwordSent = false
   private promptTail = ''
 
@@ -91,6 +100,8 @@ export class TerminalSession {
     this.scriptText = (options.scriptText ?? '').trim()
     this.hasScript = Boolean(options.scriptPath)
     this.createdAt = Date.now()
+    this.owner = options.owner ?? 'user'
+    this.agentSessionId = options.agentSessionId ?? ''
   }
 
   // ------------------------------------------------------------ 生命周期
@@ -210,6 +221,26 @@ export class TerminalSession {
     }
   }
 
+  /** 订阅 AI 占用状态变化，用于通知已连接的终端界面锁定或解锁输入。 */
+  subscribeBusy(listener: SessionBusyListener): () => void {
+    this.busyListeners.add(listener)
+    return () => {
+      this.busyListeners.delete(listener)
+    }
+  }
+
+  setAgentBusy(busy: boolean): void {
+    if (this.agentBusy === busy) return
+    this.agentBusy = busy
+    for (const listener of this.busyListeners) {
+      try {
+        listener(busy)
+      } catch {
+        /* 单个订阅者异常不影响其他窗口 */
+      }
+    }
+  }
+
   get busy(): boolean {
     return this.attached && this.state === 'running'
   }
@@ -280,6 +311,8 @@ export class TerminalSession {
       id: this.id,
       project_id: this.projectId,
       kind: this.kind,
+      owner: this.owner,
+      agent_session_id: this.agentSessionId,
       title: this.title,
       cwd: cwdValue,
       ssh: this.sshTarget,
@@ -287,6 +320,7 @@ export class TerminalSession {
       exit_code: this.exitCode,
       created_at: this.createdAt,
       attached: this.attached,
+      agent_busy: this.agentBusy,
       has_script: this.hasScript,
     }
   }
@@ -318,6 +352,167 @@ function shellCommand(scriptPath: string): string[] {
   const shell = process.platform === 'win32' ? 'powershell.exe' : '/bin/bash'
   if (!scriptPath) return [shell, '-NoLogo']
   return [shell, '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath]
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+export interface SessionCommandResult {
+  output: string
+  state: 'running' | 'exited'
+  exitCode: number | null
+  /** 输出静默后仍未回到 Shell 提示符，说明进程停在交互提示上等待输入 */
+  awaitingInput: boolean
+  /** 等待超过 waitSeconds 仍未静默，命令可能仍在输出 */
+  timedOut: boolean
+}
+
+/** 常见交互按键到终端实际写入字符的映射 */
+const KEY_SEQUENCES: Record<string, string> = {
+  enter: '\r',
+  return: '\r',
+  up: '\x1b[A',
+  down: '\x1b[B',
+  right: '\x1b[C',
+  left: '\x1b[D',
+  space: ' ',
+  tab: '\t',
+  escape: '\x1b',
+  esc: '\x1b',
+  backspace: '\x7f',
+  'ctrl+c': '\x03',
+  'ctrl-c': '\x03',
+  ctrlc: '\x03',
+}
+
+/** 将按键名或文本片段转换为写入 PTY 的字符串，按键按顺序拼接。 */
+export function resolveInputKeys(keys: string[]): string {
+  return keys
+    .map((key) => {
+      const name = key.trim().toLowerCase()
+      if (Object.prototype.hasOwnProperty.call(KEY_SEQUENCES, name)) {
+        return KEY_SEQUENCES[name] as string
+      }
+      return key
+    })
+    .join('')
+}
+
+/** 判断终端末尾画面是否已回到 Shell 提示符。 */
+function endsWithShellPrompt(session: TerminalSession): boolean {
+  const recent = session.recentText(40)
+  const lines = Array.isArray(recent.lines) ? (recent.lines as string[]) : []
+  // PowerShell 提示符较长时会折行，合并末尾几行再匹配
+  const tail = lines.slice(-5).join(' ')
+  if (/PS\s+[A-Za-z]:\\[^>]*>\s*$/.test(tail)) return true
+  if (/[A-Za-z]:\\[^>]*>\s*$/.test(tail)) return true
+  if (/[\w.-]+@[\w.-]+:[^$#]*[$#]\s*$/.test(tail)) return true
+  if (/(?:^|\s)(?:bash|sh|zsh)[-\w.]*[$#]\s*$/.test(tail)) return true
+  return false
+}
+
+/** 进程是否停在交互提示上，等待输入（而非已回到 Shell 提示符）。 */
+export function isAwaitingInput(session: TerminalSession): boolean {
+  if (session.state !== 'running') return false
+  const recent = session.recentText(40)
+  const lines = Array.isArray(recent.lines) ? (recent.lines as string[]) : []
+  const last = [...lines].reverse().find((line) => line.trim() !== '')
+  if (!last) return false
+  return !endsWithShellPrompt(session)
+}
+
+/** 静默等待终端输出：持续有新输出则继续等，静默约 800ms 或超时后返回。 */
+async function waitForOutput(
+  session: TerminalSession,
+  marker: number,
+  waitSeconds: number,
+  signal?: AbortSignal
+): Promise<{ quiet: boolean }> {
+  const timeout = Math.max(1, Math.min(Number(waitSeconds) || 3, 30))
+  const started = Date.now()
+  const deadline = started + timeout * 1000
+  let lastSize = marker
+  let quietSince: number | null = null
+
+  while (Date.now() < deadline) {
+    if (signal?.aborted) throw new HttpError(409, '命令已停止')
+    await sleep(200)
+    const size = session.scrollbackSize
+    if (size !== lastSize) {
+      lastSize = size
+      quietSince = null
+      continue
+    }
+    if (quietSince === null) quietSince = Date.now()
+    else if (Date.now() - quietSince >= 800 && Date.now() - started >= 800) {
+      return { quiet: true }
+    }
+  }
+  return { quiet: false }
+}
+
+function buildResult(
+  session: TerminalSession,
+  marker: number,
+  quiet: boolean
+): SessionCommandResult {
+  return {
+    output: session.readAfter(marker).replace(/^\n+|\n+$/g, ''),
+    state: session.state,
+    exitCode: session.exitCode,
+    // 超时说明命令仍在持续输出，不认为停在交互提示
+    awaitingInput: quiet && isAwaitingInput(session),
+    timedOut: !quiet,
+  }
+}
+
+/** 向 PTY 会话写入一条命令，并等待输出静默或超时后返回新增输出。 */
+export async function runSessionCommand(
+  session: TerminalSession,
+  command: string,
+  waitSeconds: number,
+  options: { signal?: AbortSignal; lock?: boolean } = {}
+): Promise<SessionCommandResult> {
+  const text = (command ?? '').trim()
+  if (!text) throw new HttpError(400, '命令不能为空')
+  if (session.state !== 'running') throw new HttpError(409, '终端会话已结束，无法执行命令')
+
+  const marker = session.scrollbackSize
+  const lock = options.lock ?? true
+  if (lock) session.setAgentBusy(true)
+
+  try {
+    session.write(`${text}\r`)
+    const { quiet } = await waitForOutput(session, marker, waitSeconds, options.signal)
+    return buildResult(session, marker, quiet)
+  } finally {
+    if (lock) session.setAgentBusy(false)
+  }
+}
+
+/** 向停在交互提示上的 PTY 会话发送按键或文本，等待下一步输出。 */
+export async function sendSessionInput(
+  session: TerminalSession,
+  keys: string[],
+  waitSeconds: number,
+  options: { signal?: AbortSignal; lock?: boolean } = {}
+): Promise<SessionCommandResult> {
+  if (session.state !== 'running') throw new HttpError(409, '终端会话已结束，无法输入')
+  const data = resolveInputKeys(keys)
+  if (!data) throw new HttpError(400, 'keys 不能为空')
+
+  const marker = session.scrollbackSize
+  const lock = options.lock ?? true
+  if (lock) session.setAgentBusy(true)
+
+  try {
+    session.write(data)
+    const { quiet } = await waitForOutput(session, marker, waitSeconds, options.signal)
+    return buildResult(session, marker, quiet)
+  } finally {
+    if (lock) session.setAgentBusy(false)
+  }
 }
 
 /** 校验 cwd 在项目内。 */

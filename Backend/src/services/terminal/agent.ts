@@ -4,9 +4,13 @@ import { AsyncQueue } from '../../lib/asyncQueue.js'
 import { HttpError } from '../../lib/errors.js'
 import * as aiModels from '../aiModels.js'
 import * as sshFiles from '../sshFiles.js'
+import { projectPath } from '../projects.js'
+import { buildRulesPromptSection } from '../rules/loader.js'
+import { renderPrompt } from '../settings/prompts.js'
+import { checkCommandPolicy } from '../agents/commandPolicy.js'
 import { OpenAICompatibleProvider } from '../agents/providers.js'
 import { AgentConfigError, type Dict, type ToolCall } from '../agents/types.js'
-import type { TerminalSession } from './session.js'
+import { runSessionCommand, type TerminalSession } from './session.js'
 
 const MAX_STEPS = 6
 const MAX_SECONDS = 180
@@ -107,10 +111,6 @@ export function forget(sessionId: string): void {
   busySessions.delete(sessionId)
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
 function systemPrompt(session: TerminalSession, recent: string, mode: string): string {
   let environment: string
   if (session.kind === 'ssh') {
@@ -147,47 +147,25 @@ function systemPrompt(session: TerminalSession, recent: string, mode: string): s
         '6. 最终用中文简要说明你做了什么、结果如何，不要重复大段命令输出。',
       ]
 
-  return `你是嵌入在开发者终端里的 AI 助手。${ability}
+  const rendered = renderPrompt('terminal', {
+    modeAbility: ability,
+    modeRules: rules.join('\n'),
+    sessionTitle: session.title,
+    environment,
+    terminalState: session.state,
+    recent,
+  })
 
-当前终端：
-- 会话名称：${session.title}
-- 环境：${environment}
-- 终端状态：${session.state}
-
-工作方式：
-${rules.join('\n')}
-
-终端最近输出（可能不完整）：
-\`\`\`
-${recent}
-\`\`\``
-}
-
-/** 边等边观察终端输出：写命令后持续监听滚动缓冲，静默一小段时间即认为命令结束。 */
-async function waitOutput(
-  session: TerminalSession,
-  marker: number,
-  waitSeconds: number
-): Promise<string> {
-  const timeout = Math.max(1, Math.min(Number(waitSeconds) || 3, 30))
-  const started = Date.now()
-  const deadline = started + timeout * 1000
-  let lastSize = marker
-  let quietSince: number | null = null
-
-  while (Date.now() < deadline) {
-    await sleep(200)
-    const size = session.scrollbackSize
-    if (size !== lastSize) {
-      lastSize = size
-      quietSince = null
-      continue
+  let root: string | null = null
+  if (session.projectId) {
+    try {
+      root = projectPath(session.projectId)
+    } catch {
+      root = null
     }
-    if (quietSince === null) quietSince = Date.now()
-    else if (Date.now() - quietSince >= 800 && Date.now() - started >= 800) break
   }
-
-  return session.readAfter(marker).replace(/^\n+|\n+$/g, '')
+  const rulesSection = buildRulesPromptSection(root)
+  return rulesSection ? `${rendered}\n\n${rulesSection}` : rendered
 }
 
 async function runCommand(
@@ -197,15 +175,23 @@ async function runCommand(
 ): Promise<Dict> {
   const text = (command ?? '').trim()
   if (!text) return { error: '命令不能为空' }
-  if (session.state !== 'running') return { error: '终端会话已结束，无法执行命令' }
+  const verdict = checkCommandPolicy(text)
+  if (verdict.decision === 'deny') {
+    return { error: `命令被策略禁止：${verdict.reason}` }
+  }
 
-  const marker = session.scrollbackSize
-  session.write(`${text}\r`)
-  const output = await waitOutput(session, marker, waitSeconds)
-  return {
-    command: text,
-    output: output.slice(0, MAX_OUTPUT),
-    truncated: output.length > MAX_OUTPUT,
+  try {
+    const result = await runSessionCommand(session, text, waitSeconds)
+    return {
+      command: text,
+      output: result.output.slice(0, MAX_OUTPUT),
+      truncated: result.output.length > MAX_OUTPUT,
+    }
+  } catch (error) {
+    return {
+      error:
+        error instanceof HttpError ? error.message : `命令执行失败：${(error as Error).message}`,
+    }
   }
 }
 

@@ -120,6 +120,8 @@ export const settings = {
   workspaceRoot: path.resolve(parsed.WORKSPACE_ROOT?.trim() || path.join(REPO_ROOT, 'WorkSpace')),
   logoDir: path.join(dataDir, 'logos'),
   chatAttachmentDir: path.join(dataDir, 'chat-attachments'),
+  /** 全局规则目录：用户级 rule，随数据目录备份 */
+  globalRulesDir: path.join(dataDir, 'rules'),
   corsOrigins: parseOrigins(parsed.CORS_ORIGINS),
   credentialKey: parsed.CREDENTIAL_KEY?.trim() ?? '',
   repoRoot: REPO_ROOT,

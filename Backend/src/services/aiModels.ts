@@ -35,7 +35,7 @@ export interface ModelPatch extends ModelOptions {
 }
 
 const THINKING_VALUES = new Set(['', 'enabled', 'disabled'])
-const EFFORT_VALUES = new Set(['', 'high', 'max'])
+const EFFORT_VALUES = new Set(['', 'low', 'medium', 'high', 'max'])
 
 function nowIso(): string {
   return new Date().toISOString()

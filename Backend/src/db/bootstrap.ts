@@ -179,6 +179,19 @@ const STATEMENTS = [
     created_at text not null,
     updated_at text not null
   )`,
+  `create table if not exists app_settings (
+    key text primary key,
+    value text not null,
+    updated_at text not null
+  )`,
+  `create table if not exists prompt_versions (
+    id integer primary key autoincrement,
+    key text not null,
+    content text not null,
+    note text not null default '',
+    created_at text not null
+  )`,
+  `create index if not exists ix_prompt_versions_key_id on prompt_versions (key, id desc)`,
   `create index if not exists ix_ai_chat_sessions_project_id on ai_chat_sessions (project_id, updated_at)`,
   `create unique index if not exists ux_ai_chat_messages_session_seq on ai_chat_messages (session_id, seq)`,
   `create index if not exists ix_project_tasks_project_id on project_tasks (project_id)`,

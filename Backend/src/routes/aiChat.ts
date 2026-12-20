@@ -25,7 +25,7 @@ const AdvancedSchema = z.object({
   compact_ratio: z.number().min(0.3).max(0.95).nullable().optional(),
   compact_tokens: z.number().int().min(1000).max(2_000_000).nullable().optional(),
   thinking: z.enum(['', 'enabled', 'disabled']).optional(),
-  reasoning_effort: z.enum(['', 'high', 'max']).optional(),
+  reasoning_effort: z.enum(['', 'low', 'medium', 'high', 'max']).optional(),
 })
 
 const ModelSchema = AdvancedSchema.extend({

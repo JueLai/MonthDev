@@ -133,7 +133,9 @@ export class OpenAICompatibleProvider {
       payload.thinking = { type: thinking }
     }
     const effort = String(this.config.reasoning_effort ?? '')
-    if (effort === 'high' || effort === 'max') payload.reasoning_effort = effort
+    if (effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'max') {
+      payload.reasoning_effort = effort
+    }
     return payload
   }
 

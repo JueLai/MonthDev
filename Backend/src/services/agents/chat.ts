@@ -27,6 +27,8 @@ import {
 } from './contextCompress.js'
 import { removeTurnCheckpoints } from './checkpoints.js'
 import { buildChatPrompt, buildSkillPromptSection } from './prompts.js'
+import { checkCommandPolicy } from './commandPolicy.js'
+import { buildRulesPromptSection } from '../rules/loader.js'
 import { OpenAICompatibleProvider } from './providers.js'
 import { TOOL_DEFS, TOOL_META, createToolContext, executeTool } from './tools.js'
 import { type Dict, type ProviderResult, type ToolCall, type ToolOutcome } from './types.js'
@@ -43,8 +45,29 @@ const TITLE_MAX_LENGTH = 20
 const SUMMARY_RETRY_COOLDOWN = 60_000
 
 const CHAT_TOOLS = new Set(['list_files', 'read_file', 'search_code', 'git_status', 'git_diff'])
-const AGENT_TOOLS = new Set([...CHAT_TOOLS, 'write_file', 'apply_patch', 'delete_file', 'run_command'])
-const APPROVAL_TOOLS = new Set(['write_file', 'apply_patch', 'delete_file', 'run_command'])
+const TERMINAL_TOOLS = [
+  'create_terminal',
+  'run_in_terminal',
+  'send_terminal_input',
+  'read_terminal',
+  'list_terminals',
+  'close_terminal',
+]
+const AGENT_TOOLS = new Set([
+  ...CHAT_TOOLS,
+  'write_file',
+  'apply_patch',
+  'delete_file',
+  'run_command',
+  ...TERMINAL_TOOLS,
+])
+const APPROVAL_TOOLS = new Set([
+  'write_file',
+  'apply_patch',
+  'delete_file',
+  'run_command',
+  'run_in_terminal',
+])
 
 function toolDefs(mode: string, skill: SkillDef | null = null): Dict[] {
   const base = mode === 'agent' ? AGENT_TOOLS : CHAT_TOOLS
@@ -97,7 +120,11 @@ function waitApproval(approvalId: string, signal: AbortSignal): Promise<boolean>
 
 function toolSummary(call: ToolCall): string {
   const args = call.arguments ?? {}
-  for (const key of ['path', 'command', 'pattern', 'query']) {
+  if (call.name === 'send_terminal_input' && Array.isArray(args.keys)) {
+    const keys = (args.keys as unknown[]).map((item) => String(item)).join(' ').trim()
+    if (keys) return keys.slice(0, 120)
+  }
+  for (const key of ['path', 'command', 'pattern', 'query', 'title', 'session_id']) {
     const value = args[key]
     if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 120)
   }
@@ -107,6 +134,9 @@ function toolSummary(call: ToolCall): string {
 function approvalDetail(name: string, args: Dict): Dict {
   if (name === 'run_command') {
     return { command: String(args.command ?? ''), cwd: String(args.cwd ?? '.') }
+  }
+  if (name === 'run_in_terminal') {
+    return { command: String(args.command ?? '') }
   }
   if (name === 'write_file' || name === 'apply_patch' || name === 'delete_file') {
     return { path: String(args.path ?? '') }
@@ -381,7 +411,9 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   const provider = new OpenAICompatibleProvider(toolDefs(mode, skill), model)
   const environment = _runner.describe()
   const basePrompt = buildChatPrompt(mode, environment, root, await gitSummary(root))
-  const systemText = skill ? `${basePrompt}\n\n${buildSkillPromptSection(skill)}` : basePrompt
+  const rulesSection = buildRulesPromptSection(root)
+  const promptWithRules = rulesSection ? `${basePrompt}\n\n${rulesSection}` : basePrompt
+  const systemText = skill ? `${promptWithRules}\n\n${buildSkillPromptSection(skill)}` : promptWithRules
   /** 单条工具结果的 token 上限，随模型触发阈值收紧 */
   const toolResultTokenLimit = Math.min(
     settings.chatContextToolResultTokens,
@@ -643,8 +675,23 @@ async function runChat(options: TurnOptions): Promise<Dict> {
         if (call.error) {
           outcome = { ...errorOutcome(call.error), tool, title }
         } else {
+          const args = call.arguments ?? {}
+          const commandText =
+            call.name === 'run_command' || call.name === 'run_in_terminal'
+              ? String(args.command ?? '').trim()
+              : ''
+          const policy = commandText ? checkCommandPolicy(commandText) : null
+          const denied = policy?.decision === 'deny'
+
           let approved = true
-          if (mode === 'agent' && approvalMode === 'ask' && APPROVAL_TOOLS.has(call.name)) {
+          if (denied) {
+            approved = false
+          } else if (
+            mode === 'agent' &&
+            approvalMode === 'ask' &&
+            APPROVAL_TOOLS.has(call.name) &&
+            policy?.decision !== 'allow'
+          ) {
             approved = await askApproval(call, tool, title, emitEvent, signal)
             if (!approved && signal.aborted) {
               canceled = true
@@ -652,7 +699,16 @@ async function runChat(options: TurnOptions): Promise<Dict> {
             }
           }
 
-          if (!approved) {
+          if (denied) {
+            const message = `命令被策略禁止：${policy?.reason ?? ''}`
+            outcome = {
+              ...errorOutcome(message),
+              tool,
+              title,
+              summary: '命令被策略禁止',
+              detail: { command: commandText, output: [message] },
+            }
+          } else if (!approved) {
             outcome = {
               ...errorOutcome('用户拒绝了该操作'),
               tool,
