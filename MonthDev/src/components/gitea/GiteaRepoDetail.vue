@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  Activity,
   ChevronLeft,
   Copy,
   Download,
@@ -12,13 +11,13 @@ import {
   Plus,
   RefreshCw,
   Rocket,
-  RotateCcw,
   Settings,
   Tag,
   Trash2,
   UserPlus,
   Users,
 } from 'lucide-vue-next'
+import GiteaActionsTab from './GiteaActionsTab.vue'
 import GiteaCodeView from './GiteaCodeView.vue'
 import GiteaCommitDialog from './GiteaCommitDialog.vue'
 import GiteaIssueDialog from './GiteaIssueDialog.vue'
@@ -43,12 +42,9 @@ import {
   createGiteaRelease,
   deleteGiteaBranch,
   deleteGiteaRepo,
-  fetchGiteaActionLogs,
   fetchGiteaAssignees,
   fetchGiteaRepo,
   giteaArchiveUrl,
-  listGiteaActionJobs,
-  listGiteaActionRuns,
   listGiteaBranches,
   listGiteaCommits,
   listGiteaCollaborators,
@@ -57,11 +53,8 @@ import {
   listGiteaReleases,
   listGiteaTags,
   removeGiteaCollaborator,
-  rerunGiteaAction,
   updateGiteaRepo,
   uploadGiteaRepoAvatar,
-  type GiteaActionJob,
-  type GiteaActionRun,
   type GiteaAssignee,
   type GiteaBranch,
   type GiteaCollaborator,
@@ -122,6 +115,7 @@ const detail = ref<GiteaRepo | null>(null)
 const tab = ref<TabKey>('code')
 const loading = ref(false)
 const error = ref('')
+const actionsRefresh = ref(0)
 
 const branches = ref<GiteaBranch[]>([])
 const commits = ref<GiteaCommit[]>([])
@@ -674,84 +668,10 @@ function onFilesChanged() {
   void loadDetail()
 }
 
-// ------------------------------------------------------------ Actions
 
-const actionRuns = ref<GiteaActionRun[]>([])
-const actionRunOpen = ref(false)
-const actionRun = ref<GiteaActionRun | null>(null)
-const actionJobs = ref<GiteaActionJob[]>([])
-const actionJobsLoading = ref(false)
-const actionLogOpen = ref(false)
-const actionLog = ref('')
-const actionLogLoading = ref(false)
-const actionLogTitle = ref('')
-const actionRerunId = ref(0)
-const actionRerunOpen = ref(false)
-const actionRerunBusy = ref(false)
-
-async function loadActions() {
-  try {
-    actionRuns.value = await listGiteaActionRuns(props.instance, props.owner, props.repo)
-  } catch (err) {
-    actionRuns.value = []
-    error.value = getErrorMessage(err)
-  }
-}
-
-async function openActionRun(run: GiteaActionRun) {
-  actionRun.value = run
-  actionRunOpen.value = true
-  actionJobs.value = []
-  actionJobsLoading.value = true
-  try {
-    actionJobs.value = await listGiteaActionJobs(
-      props.instance,
-      props.owner,
-      props.repo,
-      run.id,
-    )
-  } catch (err) {
-    toast.error(getErrorMessage(err))
-  } finally {
-    actionJobsLoading.value = false
-  }
-}
-
-async function openActionLog(job: GiteaActionJob) {
-  actionLogTitle.value = job.name || `作业 #${job.id}`
-  actionLog.value = ''
-  actionLogOpen.value = true
-  actionLogLoading.value = true
-  try {
-    const result = await fetchGiteaActionLogs(props.instance, props.owner, props.repo, job.id)
-    actionLog.value = result.logs?.trim() || '（日志为空）'
-  } catch (err) {
-    actionLog.value = getErrorMessage(err)
-  } finally {
-    actionLogLoading.value = false
-  }
-}
-
-function askRerun(run: GiteaActionRun) {
-  actionRerunId.value = run.id
-  actionRerunOpen.value = true
-}
-
-async function confirmRerun() {
-  if (!actionRerunId.value || actionRerunBusy.value) return
-
-  actionRerunBusy.value = true
-  try {
-    await rerunGiteaAction(props.instance, props.owner, props.repo, actionRerunId.value)
-    toast.success('已触发重新运行')
-    actionRerunOpen.value = false
-    actionRunOpen.value = false
-    await loadActions()
-  } catch (err) {
-    toast.error(getErrorMessage(err))
-  } finally {
-    actionRerunBusy.value = false
-  }
+/** Actions 子组件加载失败时把错误挂到页面顶部提示 */
+function onActionsError(message: string) {
+  error.value = message
 }
 
 // ------------------------------------------------------------ 删除仓库
@@ -1040,7 +960,6 @@ async function loadTab(key: TabKey) {
     else if (key === 'pulls') await loadPulls()
     else if (key === 'releases') await loadReleases()
     else if (key === 'members') await loadMembers()
-    else if (key === 'actions') await loadActions()
   } catch (err) {
     error.value = getErrorMessage(err)
   }
@@ -1104,7 +1023,8 @@ async function submitCreate() {
 async function refreshCurrent() {
   await loadDetail()
   void loadOpenCounts()
-  if (tab.value !== 'code') await loadTab(tab.value)
+  if (tab.value === 'actions') actionsRefresh.value += 1
+  else if (tab.value !== 'code') await loadTab(tab.value)
   else filesRef.value?.reload?.()
 }
 
@@ -1122,7 +1042,6 @@ function reset() {
   releases.value = []
   members.value = []
   memberCommits.value = new Map()
-  actionRuns.value = []
   openCounts.value = {}
   page.value = { branches: 1, issues: 1, pulls: 1, releases: 1 }
   branchView.value = 'overview'
@@ -1645,44 +1564,15 @@ watch(pullState, () => {
         </div>
       </template>
 
-      <template v-else-if="tab === 'actions'">
-        <div class="repo-detail__filter">
-          <UiButton variant="secondary" size="sm" @click="loadActions">
-            <RefreshCw :size="13" />
-            刷新
-          </UiButton>
-        </div>
-        <div class="repo-detail__list">
-          <p v-if="!actionRuns.length" class="repo-detail__state">
-            没有运行记录，或该实例未启用 Actions
-          </p>
-          <template v-else>
-            <div
-              v-for="run in actionRuns"
-              :key="run.id"
-              class="repo-detail__row"
-              @click="openActionRun(run)"
-            >
-              <Activity :size="12" class="repo-detail__icon" />
-              <span class="repo-detail__number">#{{ run.id }}</span>
-              <span class="repo-detail__row-main">{{ run.title || run.workflow }}</span>
-              <span class="repo-detail__label">
-                {{ run.status }}{{ run.conclusion ? ` / ${run.conclusion}` : '' }}
-              </span>
-              <span class="repo-detail__row-meta">{{ run.head_branch }}</span>
-              <span class="repo-detail__row-side">{{ formatRelativeTime(run.started_at) }}</span>
-              <button
-                type="button"
-                class="repo-detail__row-action"
-                title="重新运行"
-                @click.stop="askRerun(run)"
-              >
-                <RotateCcw :size="12" />
-              </button>
-            </div>
-          </template>
-        </div>
-      </template>
+
+      <GiteaActionsTab
+        v-else-if="tab === 'actions'"
+        :instance="instance"
+        :owner="owner"
+        :repo="repo"
+        :refresh-token="actionsRefresh"
+        @error="onActionsError"
+      />
 
       <template v-else-if="tab === 'releases'">
         <div class="repo-detail__filter">
@@ -1976,52 +1866,6 @@ watch(pullState, () => {
       </template>
     </UiDialog>
 
-    <UiDialog
-      v-model:visible="actionRunOpen"
-      :title="actionRun ? `运行 #${actionRun.id}` : '运行详情'"
-      :icon="Activity"
-      :width="600"
-    >
-      <div class="repo-detail__form">
-        <p v-if="actionJobsLoading" class="repo-detail__hint">加载中…</p>
-        <p v-else-if="!actionJobs.length" class="repo-detail__hint">没有可展示的作业</p>
-        <div v-for="job in actionJobs" :key="job.id" class="repo-detail__row">
-          <span class="repo-detail__row-main">{{ job.name || `作业 #${job.id}` }}</span>
-          <span class="repo-detail__label">{{ job.status }}{{ job.conclusion ? ` / ${job.conclusion}` : '' }}</span>
-          <UiButton variant="secondary" size="sm" @click="openActionLog(job)">日志</UiButton>
-        </div>
-      </div>
-      <template #actions>
-        <UiButton variant="secondary" @click="actionRunOpen = false">关闭</UiButton>
-        <UiButton
-          v-if="actionRun"
-          variant="primary"
-          :disabled="actionRerunBusy"
-          @click="askRerun(actionRun)"
-        >
-          <RotateCcw :size="13" />
-          重新运行
-        </UiButton>
-      </template>
-    </UiDialog>
-
-    <UiDialog v-model:visible="actionLogOpen" :title="`日志 · ${actionLogTitle}`" :width="760">
-      <p v-if="actionLogLoading" class="repo-detail__hint">加载中…</p>
-      <pre v-else class="repo-detail__log">{{ actionLog }}</pre>
-      <template #actions>
-        <UiButton variant="secondary" @click="actionLogOpen = false">关闭</UiButton>
-      </template>
-    </UiDialog>
-
-    <UiDialog v-model:visible="actionRerunOpen" title="重新运行" :icon="RotateCcw" :width="420">
-      <p class="repo-detail__hint">确认重新运行这次工作流？已有运行记录不会被删除。</p>
-      <template #actions>
-        <UiButton variant="secondary" @click="actionRerunOpen = false">取消</UiButton>
-        <UiButton variant="primary" :loading="actionRerunBusy" @click="confirmRerun">
-          确认
-        </UiButton>
-      </template>
-    </UiDialog>
 
     <UiDialog v-model:visible="deleteRepoOpen" title="删除仓库" :icon="Trash2" :width="460">
       <div class="repo-detail__form">
