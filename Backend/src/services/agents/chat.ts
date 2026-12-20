@@ -872,15 +872,16 @@ async function runChat(options: TurnOptions): Promise<Dict> {
       cacheHitTokens += result.cache_hit_tokens
       cacheMissTokens += result.cache_miss_tokens
       apiDurationMs += result.duration_ms
-      // 上下文占用取最后一次模型调用的输入 token 数
+      // 上下文占有率取最后一次模型调用的输入 token 数（真实上下文占用，不做跨步累加）
       if (result.input_tokens > 0) contextTokens = result.input_tokens
       // 按估算构成把本次真实输入 token 分摊到系统提示词 / 工具调用，其余归对话内容
+      // 同样只保留最后一次模型调用的快照，避免多步累加导致使用率虚高
       const breakdown = estimateContextBreakdown(messages, toolDefTokens)
       const estimatedTotal = breakdown.system + breakdown.tool + breakdown.dialog
       if (result.input_tokens > 0 && estimatedTotal > 0) {
         const ratio = result.input_tokens / estimatedTotal
-        contextSystemTokens += Math.round(breakdown.system * ratio)
-        contextToolTokens += Math.round(breakdown.tool * ratio)
+        contextSystemTokens = Math.round(breakdown.system * ratio)
+        contextToolTokens = Math.round(breakdown.tool * ratio)
       }
       if (result.content) reply = result.content
       anchorTokens = result.input_tokens

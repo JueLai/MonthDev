@@ -1441,30 +1441,35 @@ async function handleFork(messageId: string) {
   }
 }
 
-/** 每条 AI 回复对应的对话累计统计：累计到该轮为止的上下文构成与输入输出总量 */
+/** 每条消息对应的上下文统计：构成取截至该条消息最后一次模型调用的快照，输入输出为累计消耗 */
 const contextTotals = computed(() => {
   const totals = new Map<string, AiChatContextTotals>()
   let system = 0
   let tool = 0
+  /** 当前上下文占用：最后一次模型调用的输入 token 数，不做跨轮跨步累加 */
+  let context = 0
   let input = 0
   let output = 0
   for (const message of messages.value) {
     if (message.role === 'assistant') {
-      const inputTokens = message.inputTokens ?? 0
-      const systemTokens = Math.min(message.contextSystemTokens ?? 0, inputTokens)
-      const toolTokens = Math.min(
-        message.contextToolTokens ?? 0,
-        Math.max(0, inputTokens - systemTokens),
-      )
-      input += inputTokens
+      const messageInput = message.inputTokens ?? 0
+      input += messageInput
       output += message.outputTokens ?? 0
-      system += systemTokens
-      tool += toolTokens
+      const messageContext = message.contextTokens || messageInput
+      if (messageContext > 0) {
+        context = messageContext
+        system = Math.min(message.contextSystemTokens ?? 0, messageContext)
+        tool = Math.min(
+          message.contextToolTokens ?? 0,
+          Math.max(0, messageContext - system),
+        )
+      }
     }
     totals.set(message.id, {
       system,
       tool,
-      dialog: Math.max(0, input - system - tool),
+      dialog: Math.max(0, context - system - tool),
+      context,
       input,
       output,
       total: input + output,

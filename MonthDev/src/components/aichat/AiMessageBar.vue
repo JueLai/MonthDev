@@ -89,16 +89,19 @@ const usage = computed(() => {
   return { input, output, hit, miss }
 })
 
-/** 上下文构成与总量：优先使用整个对话的累计统计，缺省时按本轮消息兜底 */
+/** 上下文构成与总量：优先使用对话级统计，缺省时按本条消息兜底 */
 const breakdown = computed<AiChatContextTotals>(() => {
   if (props.totals) return props.totals
   const input = usage.value.input
-  const system = Math.min(props.message.contextSystemTokens ?? 0, input)
-  const tool = Math.min(props.message.contextToolTokens ?? 0, Math.max(0, input - system))
+  /** 上下文占用取最后一次模型调用的输入 token 数，避免多步累加虚高 */
+  const context = props.message.contextTokens || input
+  const system = Math.min(props.message.contextSystemTokens ?? 0, context)
+  const tool = Math.min(props.message.contextToolTokens ?? 0, Math.max(0, context - system))
   return {
     system,
     tool,
-    dialog: Math.max(0, input - system - tool),
+    dialog: Math.max(0, context - system - tool),
+    context,
     input,
     output: usage.value.output,
     total: input + usage.value.output,
@@ -118,13 +121,13 @@ const contextPercent = computed(() => {
   if (contextWindow.value <= 0) return 0
   return Math.max(
     0,
-    Math.min(100, Math.round((breakdown.value.input / contextWindow.value) * 100)),
+    Math.min(100, Math.round((breakdown.value.context / contextWindow.value) * 100)),
   )
 })
 
-/** 各项占输入总量的比例 */
+/** 各项占当前上下文占用的比例 */
 function shareText(value: number): string {
-  const total = breakdown.value.input
+  const total = breakdown.value.context
   if (total <= 0) return '0%'
   return `${((value / total) * 100).toFixed(1)}%`
 }
@@ -311,16 +314,20 @@ const throughputText = computed(() => {
               </div>
             </div>
             <div class="ai-chat__context-list is-summary">
+              <div class="ai-chat__context-row is-strong">
+                <span>当前上下文</span>
+                <span>{{ formatNumber(breakdown.context) }}</span>
+              </div>
               <div class="ai-chat__context-row">
-                <span>输入总量</span>
+                <span>累计输入</span>
                 <span>{{ formatNumber(breakdown.input) }}</span>
               </div>
               <div class="ai-chat__context-row">
-                <span>输出总量</span>
+                <span>累计输出</span>
                 <span>{{ formatNumber(breakdown.output) }}</span>
               </div>
-              <div class="ai-chat__context-row is-strong">
-                <span>总量</span>
+              <div class="ai-chat__context-row">
+                <span>累计消耗</span>
                 <span>{{ formatNumber(breakdown.total) }}</span>
               </div>
             </div>

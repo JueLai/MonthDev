@@ -101,7 +101,7 @@ export interface AiChatMessage {
   durationMs?: number
 }
 
-/** 整个对话累计的上下文统计：消息构成占比与输入输出总量 */
+/** 对话的上下文统计：构成取最后一次模型调用的快照，输入输出为累计消耗 */
 export interface AiChatContextTotals {
   /** 系统提示词（含规则、技能与历史摘要） */
   system: number
@@ -109,11 +109,13 @@ export interface AiChatContextTotals {
   tool: number
   /** 对话内容（用户与助手文本） */
   dialog: number
-  /** 输入总量 */
+  /** 当前上下文占用（最后一次模型调用的输入 token 数），用于计算使用率 */
+  context: number
+  /** 输入总量（累计） */
   input: number
-  /** 输出总量 */
+  /** 输出总量（累计） */
   output: number
-  /** 总量（输入 + 输出） */
+  /** 总量（累计输入 + 累计输出） */
   total: number
 }
 
