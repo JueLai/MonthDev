@@ -2,7 +2,7 @@ import { api, postStream, streamUrl } from './client'
 import type { SshAuthType, SshHostInput } from './ssh'
 
 export type TerminalState = 'running' | 'exited'
-export type TerminalKind = 'local' | 'ssh'
+export type TerminalKind = 'local' | 'ssh' | 'command'
 export type TerminalOwner = 'user' | 'agent'
 
 export interface SshTarget {

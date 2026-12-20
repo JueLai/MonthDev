@@ -176,9 +176,11 @@ onMounted(() => {
   window.addEventListener('click', closeSplitMenu)
   window.addEventListener('resize', closeSplitMenu)
   window.addEventListener('keydown', handleGlobalKeydown)
+  store.startSync()
 })
 
 onBeforeUnmount(() => {
+  store.stopSync()
   stopResize?.()
   window.removeEventListener('click', closeSplitMenu)
   window.removeEventListener('resize', closeSplitMenu)

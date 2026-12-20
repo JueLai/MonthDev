@@ -158,6 +158,11 @@ async function handleRestart(sessionId: string) {
 
 onMounted(() => {
   openInitialSession(props.projectId)
+  store.startSync()
+})
+
+onBeforeUnmount(() => {
+  store.stopSync()
 })
 
 watch(
@@ -189,7 +194,7 @@ watch(
         <button
           class="terminal__button"
           type="button"
-          :disabled="!store.activeId"
+          :disabled="!store.activeId || activeSession?.kind === 'command'"
           @click="store.activeId && handleRestart(store.activeId)"
         >
           <RotateCcw :size="13" />

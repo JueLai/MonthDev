@@ -168,6 +168,42 @@ export async function createSession(input: CreateSessionInput): Promise<Terminal
   return session
 }
 
+/** 一次性命令的只读终端条目：同一项目最多保留这么多条，超出后回收最早的。 */
+export const MAX_COMMAND_SESSIONS = 4
+
+export interface CommandSessionInput {
+  projectId: string
+  /** 命令实际执行的绝对目录 */
+  cwd: string
+  command: string
+  /** 触发这次命令的 Agent 运行 ID */
+  runId?: string
+}
+
+/** 把一次性命令登记成只读终端条目：不挂 PTY，输出由调用方通过 appendOutput 写入。 */
+export function createCommandSession(input: CommandSessionInput): TerminalSession {
+  const existing = [...sessions.values()].filter(
+    (session) => session.projectId === input.projectId && session.kind === 'command'
+  )
+  while (existing.length >= MAX_COMMAND_SESSIONS) {
+    const oldest = existing.shift()
+    if (!oldest) break
+    sessions.delete(oldest.id)
+    oldest.terminate()
+  }
+
+  const session = new TerminalSession({
+    projectId: input.projectId,
+    cwd: input.cwd,
+    title: `$ ${input.command}`.slice(0, 80),
+    kind: 'command',
+    owner: 'agent',
+    agentSessionId: input.runId,
+  })
+  sessions.set(session.id, session)
+  return session
+}
+
 export function listSessions(projectId: string): Array<Record<string, unknown>> {
   if (projectId) getProject(projectId)
   return [...sessions.values()]

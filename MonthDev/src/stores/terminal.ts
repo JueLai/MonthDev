@@ -17,6 +17,11 @@ export interface TerminalGroup {
 }
 
 export const useTerminalStore = defineStore('terminal', () => {
+  /** 会话列表轮询间隔：Agent 新建/回收终端后标签栏自动同步 */
+  const SYNC_INTERVAL = 2000
+  /** 刚创建的本地会话在轮询结果里的宽限期，避免创建与轮询竞态导致标签闪没 */
+  const SYNC_GRACE = 3000
+
   const projectId = ref('')
   const sessions = ref<TerminalSession[]>([])
   const activeId = ref('')
@@ -96,6 +101,52 @@ export const useTerminalStore = defineStore('terminal', () => {
     await load(id)
   }
 
+  /**
+   * 静默同步会话列表：Agent 新建/回收终端时刷新界面，不打断当前激活终端。
+   * 刚创建不久的本地会话即使还不在列表里也保留，避免创建请求与轮询竞态导致标签闪没。
+   */
+  async function sync(id: string) {
+    if (!id || projectId.value !== id || loadedProject.value !== id) return
+    let items: TerminalSession[]
+    try {
+      items = await listTerminalSessions(id)
+    } catch {
+      return
+    }
+    if (projectId.value !== id) return
+    const remoteIds = new Set(items.map((item) => item.id))
+    const fresh = sessions.value.filter(
+      (item) => !remoteIds.has(item.id) && Date.now() - item.created_at < SYNC_GRACE,
+    )
+    const next = fresh.length ? [...items, ...fresh] : items
+    if (JSON.stringify(next) === JSON.stringify(sessions.value)) return
+    sessions.value = next
+    if (!next.some((item) => item.id === activeId.value)) {
+      activeId.value = next[0]?.id ?? ''
+    }
+    syncGroups()
+  }
+
+  let syncTimer: number | undefined
+  let syncRefs = 0
+
+  /** 终端界面可见时开启轮询；页面不可见时不拉取。 */
+  function startSync() {
+    syncRefs += 1
+    if (syncTimer !== undefined) return
+    syncTimer = window.setInterval(() => {
+      if (document.hidden) return
+      void sync(projectId.value)
+    }, SYNC_INTERVAL)
+  }
+
+  function stopSync() {
+    syncRefs = Math.max(0, syncRefs - 1)
+    if (syncRefs > 0 || syncTimer === undefined) return
+    window.clearInterval(syncTimer)
+    syncTimer = undefined
+  }
+
   async function create(id: string, input: CreateTerminalInput = {}) {
     if (creating.value) return null
     creating.value = true
@@ -163,6 +214,8 @@ export const useTerminalStore = defineStore('terminal', () => {
     const index = sessions.value.findIndex((item) => item.id === sessionId)
     if (index < 0) return
     const target = sessions.value[index]
+    // 只读命令条目是一次性命令的记录，不能重启
+    if (target.kind === 'command') return
 
     const created = await createTerminalSession(id, {
       kind: target.kind,
@@ -220,6 +273,9 @@ export const useTerminalStore = defineStore('terminal', () => {
     label,
     load,
     ensureLoaded,
+    sync,
+    startSync,
+    stopSync,
     reset,
     create,
     splitActive,

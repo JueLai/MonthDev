@@ -576,6 +576,8 @@ export interface ToolContext {
   signal?: AbortSignal
   /** 代码页对话的文件检查点归属（会话 + 本轮用户消息） */
   checkpoint?: { sessionId: string; messageId: string }
+  /** 代码页对话：一次性命令要登记成终端面板可见的只读条目 */
+  readonly_terminal?: boolean
   acceptance: Dict[]
   changed_files: Set<string>
   decisions: Dict[]
@@ -594,6 +596,7 @@ export function createToolContext(init: {
   runner: ProcessRunner
   signal?: AbortSignal
   checkpoint?: { sessionId: string; messageId: string }
+  readonly_terminal?: boolean
   acceptance?: Dict[]
   changed_files?: Set<string>
   decisions?: Dict[]
@@ -606,6 +609,7 @@ export function createToolContext(init: {
     runner: init.runner,
     signal: init.signal,
     checkpoint: init.checkpoint,
+    readonly_terminal: init.readonly_terminal,
     acceptance: init.acceptance ?? [],
     changed_files: init.changed_files ?? new Set<string>(),
     decisions: init.decisions ?? [],
@@ -1392,29 +1396,54 @@ export async function executeTool(
         1,
         Math.min(Number(args.timeout ?? 0) || settings.agentCommandTimeout, 600)
       )
-      const result = await ctx.runner.run(command, cwd, timeout, ctx.signal)
+      const relativeCwd = relativePath(ctx.root, cwd) || '.'
+      // 代码页对话里的一次性命令登记成只读终端条目：用户能在终端面板看到命令与实时输出
+      const terminal = ctx.readonly_terminal
+        ? terminalService.createCommandSession({
+            projectId: ctx.project_id,
+            cwd,
+            command,
+            runId: ctx.run_id,
+          })
+        : null
+      terminal?.appendOutput(`${relativeCwd}> ${command}\r\n`)
+      let result: CommandResult
+      try {
+        result = await ctx.runner.run(command, cwd, timeout, ctx.signal, (chunk) => {
+          terminal?.appendOutput(chunk.replace(/\r?\n/g, '\r\n'))
+        })
+      } catch (error) {
+        terminal?.appendOutput(`\r\n[命令执行失败] ${(error as Error).message}\r\n`)
+        terminal?.finishCommand(null)
+        throw error
+      }
+      const status = result.timed_out ? '超时' : `exit ${result.exit_code ?? '-'}`
+      terminal?.appendOutput(`\r\n[${status} · ${(result.duration_ms / 1000).toFixed(1)}s]\r\n`)
+      terminal?.finishCommand(result.exit_code)
       if (ctx.signal?.aborted) throw new ToolError('命令已停止')
       const summary = summarizeOutput(result.stdout, result.stderr)
       const output = summary.excerpt ? summary.excerpt.split(/\r\n|\r|\n/) : []
       return toolOutcome({
         result: {
           command,
-          cwd: relativePath(ctx.root, cwd) || '.',
+          cwd: relativeCwd,
           exit_code: result.exit_code,
           stdout: clipOutput(result.stdout),
           stderr: clipOutput(result.stderr),
           error_lines: summary.error_lines,
           excerpt: summary.excerpt,
           timed_out: result.timed_out,
+          terminal_id: terminal?.id ?? null,
         },
         tool,
         title,
         summary: command.slice(0, 80),
         detail: {
           command,
-          cwd: relativePath(ctx.root, cwd) || '.',
+          cwd: relativeCwd,
           output,
           exitCode: result.exit_code,
+          terminalId: terminal?.id ?? '',
         },
         state: result.exit_code === 0 ? 'done' : 'error',
       })

@@ -13,12 +13,16 @@ export interface CommandResult {
 export interface ProcessRunner {
   /** 返回 os/shell 等环境信息，用于注入提示词。 */
   describe(): Record<string, string>
-  /** 执行一次性命令并返回捕获结果；信号中止时终止进程树。 */
+  /**
+   * 执行一次性命令并返回捕获结果；信号中止时终止进程树。
+   * onData 用于把输出实时推给外部展示（例如只读终端条目），不影响返回的捕获结果。
+   */
   run(
     command: string,
     cwd: string,
     timeout?: number | null,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onData?: (chunk: string, stream: 'stdout' | 'stderr') => void
   ): Promise<CommandResult>
 }
 

@@ -904,6 +904,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
           runner: _runner,
           signal,
           checkpoint: { sessionId, messageId: turn.userMessageId },
+          readonly_terminal: true,
         })
       const emitToolStart = (call: ToolCall): void => {
         const [tool, title] = TOOL_META[call.name] ?? ['read', call.name]

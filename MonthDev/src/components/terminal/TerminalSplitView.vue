@@ -40,6 +40,7 @@ async function handleRestart(sessionId: string) {
       :session-id="tab.id"
       :active="tab.id === store.activeId"
       :locked="chatStore.isBusy(tab.id)"
+      :readonly="tab.kind === 'command'"
       @pointerdown="store.setActive(tab.id)"
       @exit="store.markExited(tab.id, $event)"
       @restart="handleRestart(tab.id)"

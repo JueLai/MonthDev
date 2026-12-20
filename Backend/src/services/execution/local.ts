@@ -82,7 +82,8 @@ export class LocalProcessRunner implements ProcessRunner {
     command: string,
     cwd: string,
     timeout?: number | null,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onData?: (chunk: string, stream: 'stdout' | 'stderr') => void
   ): Promise<CommandResult> {
     const started = performance.now()
     if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
@@ -121,6 +122,15 @@ export class LocalProcessRunner implements ProcessRunner {
       if (signal?.aborted) onAbort()
       else signal?.addEventListener('abort', onAbort, { once: true })
 
+      const pushData = (text: string, stream: 'stdout' | 'stderr'): void => {
+        if (!onData || !text) return
+        try {
+          onData(text, stream)
+        } catch {
+          // 展示侧异常不影响命令执行
+        }
+      }
+
       const finish = (result: CommandResult): void => {
         if (settled) return
         settled = true
@@ -135,10 +145,14 @@ export class LocalProcessRunner implements ProcessRunner {
       }, timeoutSeconds * 1000)
 
       child.stdout?.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString('utf8')
+        const text = chunk.toString('utf8')
+        stdout += text
+        pushData(text, 'stdout')
       })
       child.stderr?.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString('utf8')
+        const text = chunk.toString('utf8')
+        stderr += text
+        pushData(text, 'stderr')
       })
       child.on('error', (error: Error) => {
         finish({

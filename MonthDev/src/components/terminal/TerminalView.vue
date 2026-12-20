@@ -14,11 +14,14 @@ const props = withDefaults(
     projectId?: string
     active: boolean
     locked?: boolean
+    /** 只读会话（一次性命令记录）：始终禁止输入，也不提供重启 */
+    readonly?: boolean
     autoFocus?: boolean
     fontSize?: number
   }>(),
   {
     locked: false,
+    readonly: false,
     autoFocus: true,
     fontSize: 13,
   },
@@ -33,7 +36,7 @@ const host = ref<HTMLDivElement | null>(null)
 const status = ref<'connecting' | 'open' | 'exited' | 'closed'>('connecting')
 /** 后端推送的 AI 占用状态：Agent 终端执行命令期间锁定输入 */
 const remoteLocked = ref(false)
-const aiLocked = computed(() => props.locked || remoteLocked.value)
+const aiLocked = computed(() => props.locked || props.readonly || remoteLocked.value)
 
 const lightTheme = {
   background: '#f8f9fb',
@@ -219,7 +222,7 @@ onMounted(() => {
     fontFamily: "'JetBrains Mono', 'Cascadia Mono', Consolas, 'PingFang SC', monospace",
     fontSize: props.fontSize,
     lineHeight: 1.35,
-    cursorBlink: true,
+    cursorBlink: !props.readonly,
     scrollback: 5000,
     theme: theme.value,
   })
@@ -286,12 +289,19 @@ onBeforeUnmount(() => {
 <template>
   <div class="terminal-pane" :style="{ background: theme.background }">
     <div ref="host" class="terminal-pane__host" />
-    <div v-if="aiLocked" class="terminal-pane__lock">AI 执行中 · 终端只读</div>
+    <div v-if="aiLocked" class="terminal-pane__lock">
+      {{ readonly ? '只读 · Agent 命令记录' : 'AI 执行中 · 终端只读' }}
+    </div>
     <div v-if="status === 'closed' || status === 'exited'" class="terminal-pane__mask">
       <p class="terminal-pane__title">
-        {{ status === 'exited' ? '进程已结束' : '连接已断开' }}
+        {{ status === 'exited' ? (readonly ? '命令已结束' : '进程已结束') : '连接已断开' }}
       </p>
-      <button class="terminal-pane__action" type="button" @click="emit('restart')">
+      <button
+        v-if="!readonly"
+        class="terminal-pane__action"
+        type="button"
+        @click="emit('restart')"
+      >
         <RotateCcw :size="13" />
         重启终端
       </button>

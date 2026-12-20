@@ -40,7 +40,8 @@ export interface SessionOptions {
   projectId: string
   cwd: string
   title: string
-  kind?: 'local' | 'ssh'
+  /** command 为只读条目：不挂 PTY，仅把一次性命令的输出写进滚动缓冲 */
+  kind?: 'local' | 'ssh' | 'command'
   remoteDir?: string
   sshArgs?: string[]
   sshTarget?: SshTarget | null
@@ -59,7 +60,7 @@ export class TerminalSession {
   readonly id: string
   readonly projectId: string
   readonly cwd: string
-  readonly kind: 'local' | 'ssh'
+  readonly kind: 'local' | 'ssh' | 'command'
   readonly title: string
   readonly remoteDir: string
   readonly sshTarget: SshTarget | null
@@ -243,6 +244,39 @@ export class TerminalSession {
 
   get busy(): boolean {
     return this.attached && this.state === 'running'
+  }
+
+  // ------------------------------------------------------------ 只读命令会话
+
+  /** 只读命令会话：追加输出片段（命令回显或进程输出），并推给已连接的终端界面。 */
+  appendOutput(text: string): void {
+    if (!text) return
+    this.pushScrollback(text)
+    for (const listener of this.listeners) {
+      try {
+        listener(text)
+      } catch {
+        /* 单个订阅者异常不影响其他窗口 */
+      }
+    }
+  }
+
+  /** 只读命令会话：标记命令结束并记录退出码。 */
+  finishCommand(exitCode: number | null): void {
+    if (this.state === 'exited') return
+    this.state = 'exited'
+    this.exitCode = exitCode
+    this.attached = false
+    this.detachedAt = Date.now()
+    for (const listener of this.exitListeners) {
+      try {
+        listener(exitCode)
+      } catch {
+        /* 忽略 */
+      }
+    }
+    this.listeners.clear()
+    this.exitListeners.clear()
   }
 
   private replay(): string {
