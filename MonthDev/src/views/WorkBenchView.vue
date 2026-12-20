@@ -32,6 +32,7 @@ import TerminalPanel from '../components/terminal/TerminalPanel.vue'
 import DatabaseWorkspace from '../components/database/DatabaseWorkspace.vue'
 import ApiTestWorkspace from '../components/apitest/ApiTestWorkspace.vue'
 import AiChatPanel from '../components/aichat/AiChatPanel.vue'
+import ScratchPad from '../components/workspace/ScratchPad.vue'
 import ThemeToggle from '../components/ui/ThemeToggle.vue'
 import UiAvatar from '../components/ui/UiAvatar.vue'
 import UiConfirmDialog from '../components/ui/UiConfirmDialog.vue'
@@ -152,6 +153,31 @@ watch(terminalPanelHeight, (height) => {
 
 function toggleAiPanel() {
   chatOpen.value = !chatOpen.value
+}
+
+const SCRATCH_OPEN_KEY = 'monthdev.scratchpad.open'
+
+function readScratchOpen(): boolean {
+  try {
+    return localStorage.getItem(SCRATCH_OPEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** 悬浮记事本：内容与位置自行持久化，这里只记录开关状态 */
+const scratchOpen = ref(readScratchOpen())
+
+watch(scratchOpen, (open) => {
+  try {
+    localStorage.setItem(SCRATCH_OPEN_KEY, open ? '1' : '0')
+  } catch {
+    // 本地存储不可用时忽略
+  }
+})
+
+function toggleScratchPad() {
+  scratchOpen.value = !scratchOpen.value
 }
 
 function toggleTerminalPanel() {
@@ -783,6 +809,8 @@ onBeforeUnmount(() => {
           ref="chatRef"
           :project-id="projectId"
           :expanded="chatExpanded"
+          :scratch-open="scratchOpen"
+          @toggle-scratch="toggleScratchPad"
           @expand="chatExpanded = true"
           @restore="chatExpanded = false"
           @close="chatOpen = false"
@@ -816,6 +844,7 @@ onBeforeUnmount(() => {
       :mode="activeSection === 'docs' ? 'docs' : 'code'"
       @add-reference="handleAddReference"
     />
+    <ScratchPad v-if="scratchOpen" :project-id="projectId" @close="scratchOpen = false" />
     <DeleteEntryDialog
       :target="store.deleteDialog"
       :busy="store.deleteBusy"

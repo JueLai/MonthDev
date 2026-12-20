@@ -19,6 +19,7 @@ import {
   MessageCircleQuestionMark,
   MessageSquare,
   Minimize2,
+  NotebookPen,
   Pencil,
   Pin,
   PinOff,
@@ -68,13 +69,18 @@ interface EditorSelection {
   content: string
 }
 
-const props = withDefaults(defineProps<{ projectId: string; expanded?: boolean }>(), {
-  expanded: false,
-})
+const props = withDefaults(
+  defineProps<{ projectId: string; expanded?: boolean; scratchOpen?: boolean }>(),
+  {
+    expanded: false,
+    scratchOpen: false,
+  },
+)
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'expand'): void
   (e: 'restore'): void
+  (e: 'toggle-scratch'): void
   (e: 'open-file', path: string): void
   (e: 'open-diff', payload: { path: string; original: string; modified: string }): void
   (e: 'open-terminal', sessionId: string): void
@@ -1599,6 +1605,15 @@ onMounted(async () => {
             <Sparkles :size="13" />
           </span>
           <span class="ai-chat__name">July</span>
+          <button
+            type="button"
+            class="ai-chat__icon"
+            :class="{ 'is-active': scratchOpen }"
+            title="临时记事本"
+            @click="emit('toggle-scratch')"
+          >
+            <NotebookPen :size="13" />
+          </button>
           <button
             type="button"
             class="ai-chat__icon"
