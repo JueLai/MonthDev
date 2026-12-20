@@ -86,6 +86,10 @@ export interface AiChatMessageDto {
   cache_hit_tokens: number
   cache_miss_tokens: number
   context_tokens: number
+  /** 本轮输入中系统提示词的估算 token 数 */
+  context_system_tokens: number
+  /** 本轮输入中工具调用（含工具定义与结果）的估算 token 数 */
+  context_tool_tokens: number
   /** 本轮模型 API 调用累计耗时（毫秒） */
   api_duration_ms: number
   created_at: string
@@ -204,6 +208,8 @@ export type AiChatEvent =
       cache_hit_tokens?: number
       cache_miss_tokens?: number
       context_tokens?: number
+      context_system_tokens?: number
+      context_tool_tokens?: number
       /** 本轮模型 API 调用累计耗时（毫秒） */
       api_duration_ms?: number
       model_id?: string

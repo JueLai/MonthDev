@@ -14,7 +14,9 @@ import {
   compactHistory,
   createUserContent,
   emergencyShrinkMessages,
+  estimateMessageTokens,
   estimateMessagesTokens,
+  estimateTextTokens,
   historyToMessages,
   isContextOverflowError,
   microCompactToolResults,
@@ -96,6 +98,23 @@ function toolDefs(mode: string, skill: SkillDef | null = null): Dict[] {
       ? new Set([...base].filter((name) => skill.tools.includes(name)))
       : base
   return TOOL_DEFS.filter((item) => allowed.has(String((item.function as Dict).name)))
+}
+
+/** 估算一次模型请求的上下文构成：系统提示词 / 工具调用 / 对话内容 */
+function estimateContextBreakdown(
+  messages: Dict[],
+  toolDefTokens: number
+): { system: number; tool: number; dialog: number } {
+  let system = 0
+  let tool = toolDefTokens
+  let dialog = 0
+  for (const message of messages) {
+    const tokens = estimateMessageTokens(message)
+    if (message.role === 'system') system += tokens
+    else if (message.role === 'tool' || Array.isArray(message.tool_calls)) tool += tokens
+    else dialog += tokens
+  }
+  return { system, tool, dialog }
 }
 
 function resolveSkill(root: string, key: string): SkillDef {
@@ -588,6 +607,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   }
 
   const provider = new OpenAICompatibleProvider(toolDefs(mode, skill), model)
+  const toolDefTokens = estimateTextTokens(JSON.stringify(toolDefs(mode, skill)))
   const environment = _runner.describe()
   const basePrompt = buildChatPrompt(mode, environment, root, await gitSummary(root))
   const rulesSection = buildRulesPromptSection(root)
@@ -734,6 +754,8 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   let cacheHitTokens = 0
   let cacheMissTokens = 0
   let contextTokens = 0
+  let contextSystemTokens = 0
+  let contextToolTokens = 0
   let apiDurationMs = 0
   let reply = ''
   let status = 'done'
@@ -826,6 +848,14 @@ async function runChat(options: TurnOptions): Promise<Dict> {
       apiDurationMs += result.duration_ms
       // 上下文占用取最后一次模型调用的输入 token 数
       if (result.input_tokens > 0) contextTokens = result.input_tokens
+      // 按估算构成把本次真实输入 token 分摊到系统提示词 / 工具调用，其余归对话内容
+      const breakdown = estimateContextBreakdown(messages, toolDefTokens)
+      const estimatedTotal = breakdown.system + breakdown.tool + breakdown.dialog
+      if (result.input_tokens > 0 && estimatedTotal > 0) {
+        const ratio = result.input_tokens / estimatedTotal
+        contextSystemTokens += Math.round(breakdown.system * ratio)
+        contextToolTokens += Math.round(breakdown.tool * ratio)
+      }
       if (result.content) reply = result.content
       anchorTokens = result.input_tokens
       anchorIndex = messages.length
@@ -977,6 +1007,8 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     cacheHitTokens,
     cacheMissTokens,
     contextTokens,
+    contextSystemTokens,
+    contextToolTokens,
     apiDurationMs,
     modelId,
   })
@@ -992,6 +1024,8 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     cache_hit_tokens: cacheHitTokens,
     cache_miss_tokens: cacheMissTokens,
     context_tokens: contextTokens,
+    context_system_tokens: contextSystemTokens,
+    context_tool_tokens: contextToolTokens,
     api_duration_ms: apiDurationMs,
     model_id: modelId,
   }

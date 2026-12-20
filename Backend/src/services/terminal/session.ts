@@ -515,18 +515,19 @@ export async function sendSessionInput(
   }
 }
 
-/** 校验 cwd 在项目内。 */
+/** 校验 cwd 在项目内；允许空值、"." 与 "./" 表示项目根目录。 */
 export function resolveCwd(projectId: string, relative: string): string {
   const root = projectPath(projectId)
   const clean = (relative ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-  if (!clean) return root
+  if (/^[A-Za-z]:/.test(clean)) throw new HttpError(400, '工作目录无效')
 
-  const segments = clean.split('/').filter(Boolean)
-  if (segments.some((segment) => segment === '.' || segment === '..')) {
+  const segments = clean.split('/').filter((segment) => segment && segment !== '.')
+  if (segments.some((segment) => segment === '..')) {
     throw new HttpError(400, '工作目录无效')
   }
+  if (segments.length === 0) return root
 
-  const target = path.resolve(root, clean)
+  const target = path.resolve(root, ...segments)
   const rel = path.relative(root, target)
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new HttpError(400, '工作目录无效')

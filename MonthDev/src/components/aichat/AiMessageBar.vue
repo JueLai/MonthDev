@@ -10,7 +10,7 @@ import {
   Split,
 } from 'lucide-vue-next'
 import { useToastStore } from '../../stores/toast'
-import type { AiChatMessage } from '../../stores/aiChat'
+import type { AiChatContextTotals, AiChatMessage } from '../../stores/aiChat'
 import type { AiModelConfig } from '../../api/aiChat'
 import { calculateDeepSeekCost } from '../../utils/aiPricing'
 
@@ -20,6 +20,8 @@ const props = defineProps<{
   busy: boolean
   /** 是否正在压缩上下文 */
   compacting?: boolean
+  /** 整个对话累计的上下文统计（截至该条消息） */
+  totals?: AiChatContextTotals
 }>()
 
 const emit = defineEmits<{
@@ -84,8 +86,23 @@ const usage = computed(() => {
   const output = props.message.outputTokens ?? 0
   const hit = props.message.cacheHitTokens ?? 0
   const miss = props.message.cacheMissTokens || Math.max(0, input - hit)
-  const context = props.message.contextTokens || input
-  return { input, output, hit, miss, context }
+  return { input, output, hit, miss }
+})
+
+/** 上下文构成与总量：优先使用整个对话的累计统计，缺省时按本轮消息兜底 */
+const breakdown = computed<AiChatContextTotals>(() => {
+  if (props.totals) return props.totals
+  const input = usage.value.input
+  const system = Math.min(props.message.contextSystemTokens ?? 0, input)
+  const tool = Math.min(props.message.contextToolTokens ?? 0, Math.max(0, input - system))
+  return {
+    system,
+    tool,
+    dialog: Math.max(0, input - system - tool),
+    input,
+    output: usage.value.output,
+    total: input + usage.value.output,
+  }
 })
 
 /** 模型上下文窗口：优先使用模型配置，其次使用服务端下发的实际生效窗口 */
@@ -99,8 +116,18 @@ const contextWindow = computed(() => {
 
 const contextPercent = computed(() => {
   if (contextWindow.value <= 0) return 0
-  return Math.max(0, Math.min(100, Math.round((usage.value.context / contextWindow.value) * 100)))
+  return Math.max(
+    0,
+    Math.min(100, Math.round((breakdown.value.input / contextWindow.value) * 100)),
+  )
 })
+
+/** 各项占输入总量的比例 */
+function shareText(value: number): string {
+  const total = breakdown.value.input
+  if (total <= 0) return '0%'
+  return `${((value / total) * 100).toFixed(1)}%`
+}
 
 const contextWindowLabel = computed(() => `${Math.round(contextWindow.value / 1000)}K`)
 
@@ -269,9 +296,34 @@ const throughputText = computed(() => {
             <span class="ai-chat__context-pop-value">
               {{ contextPercent }}% of {{ contextWindowLabel }}
             </span>
-            <span class="ai-chat__context-pop-sub">
-              当前上下文 {{ formatNumber(usage.context) }} tokens
-            </span>
+            <div class="ai-chat__context-list">
+              <div class="ai-chat__context-row">
+                <span>系统提示词</span>
+                <span>{{ formatNumber(breakdown.system) }} · {{ shareText(breakdown.system) }}</span>
+              </div>
+              <div class="ai-chat__context-row">
+                <span>工具调用</span>
+                <span>{{ formatNumber(breakdown.tool) }} · {{ shareText(breakdown.tool) }}</span>
+              </div>
+              <div class="ai-chat__context-row">
+                <span>对话内容</span>
+                <span>{{ formatNumber(breakdown.dialog) }} · {{ shareText(breakdown.dialog) }}</span>
+              </div>
+            </div>
+            <div class="ai-chat__context-list is-summary">
+              <div class="ai-chat__context-row">
+                <span>输入总量</span>
+                <span>{{ formatNumber(breakdown.input) }}</span>
+              </div>
+              <div class="ai-chat__context-row">
+                <span>输出总量</span>
+                <span>{{ formatNumber(breakdown.output) }}</span>
+              </div>
+              <div class="ai-chat__context-row is-strong">
+                <span>总量</span>
+                <span>{{ formatNumber(breakdown.total) }}</span>
+              </div>
+            </div>
             <button
               type="button"
               class="ai-chat__context-compact"
@@ -437,7 +489,7 @@ const throughputText = computed(() => {
 
 .ai-chat__context-pop {
   gap: 4px;
-  min-width: 148px;
+  min-width: 196px;
   padding: 10px 12px;
   line-height: 1.4;
 }
@@ -531,12 +583,25 @@ const throughputText = computed(() => {
   font-weight: 600;
 }
 
-.ai-chat__context-pop-sub {
-  margin-top: 2px;
+.ai-chat__context-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   padding-top: 6px;
   border-top: 1px solid var(--border);
+}
+
+.ai-chat__context-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   color: var(--text-subtle);
-  font-size: 10.5px;
+  font-size: 11px;
+}
+
+.ai-chat__context-row.is-strong {
+  color: var(--text-muted);
 }
 
 .ai-chat__msgbar-right {

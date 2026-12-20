@@ -53,7 +53,7 @@ import type {
   AiChatSkill,
   AiModelConfig,
 } from '../../api/aiChat'
-import type { AiChatBlock, AiChatMessage } from '../../stores/aiChat'
+import type { AiChatBlock, AiChatContextTotals, AiChatMessage } from '../../stores/aiChat'
 import { useAiChatStore } from '../../stores/aiChat'
 import { useEditorStore } from '../../stores/editor'
 import { useToastStore } from '../../stores/toast'
@@ -1443,6 +1443,38 @@ async function handleFork(messageId: string) {
   }
 }
 
+/** 每条 AI 回复对应的对话累计统计：累计到该轮为止的上下文构成与输入输出总量 */
+const contextTotals = computed(() => {
+  const totals = new Map<string, AiChatContextTotals>()
+  let system = 0
+  let tool = 0
+  let input = 0
+  let output = 0
+  for (const message of messages.value) {
+    if (message.role === 'assistant') {
+      const inputTokens = message.inputTokens ?? 0
+      const systemTokens = Math.min(message.contextSystemTokens ?? 0, inputTokens)
+      const toolTokens = Math.min(
+        message.contextToolTokens ?? 0,
+        Math.max(0, inputTokens - systemTokens),
+      )
+      input += inputTokens
+      output += message.outputTokens ?? 0
+      system += systemTokens
+      tool += toolTokens
+    }
+    totals.set(message.id, {
+      system,
+      tool,
+      dialog: Math.max(0, input - system - tool),
+      input,
+      output,
+      total: input + output,
+    })
+  }
+  return totals
+})
+
 const compacting = ref(false)
 
 function formatCompactTokens(value: number): string {
@@ -1746,6 +1778,7 @@ onMounted(async () => {
               :model="messageModel(view.message)"
               :busy="busy"
               :compacting="compacting"
+              :totals="contextTotals.get(view.message.id)"
               @retry="handleRetry(view.message.id)"
               @fork="handleFork(view.message.id)"
               @compact="handleCompactContext"

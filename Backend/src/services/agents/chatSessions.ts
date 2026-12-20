@@ -77,6 +77,10 @@ export interface ChatMessageDto {
   cache_hit_tokens: number
   cache_miss_tokens: number
   context_tokens: number
+  /** 本轮输入中系统提示词（含规则/技能/摘要）的估算 token 数 */
+  context_system_tokens: number
+  /** 本轮输入中工具定义、工具调用与结果的估算 token 数 */
+  context_tool_tokens: number
   api_duration_ms: number
   created_at: string
   updated_at: string
@@ -242,6 +246,8 @@ function messageToDto(row: MessageRow): ChatMessageDto {
     cache_hit_tokens: row.cacheHitTokens,
     cache_miss_tokens: row.cacheMissTokens,
     context_tokens: row.contextTokens,
+    context_system_tokens: row.contextSystemTokens,
+    context_tool_tokens: row.contextToolTokens,
     api_duration_ms: row.apiDurationMs,
     created_at: row.createdAt,
     updated_at: row.updatedAt,
@@ -598,6 +604,8 @@ export interface FinishTurnInput {
   cacheHitTokens: number
   cacheMissTokens: number
   contextTokens: number
+  contextSystemTokens: number
+  contextToolTokens: number
   apiDurationMs: number
   modelId: string
 }
@@ -617,6 +625,8 @@ export function finishTurn(input: FinishTurnInput): void {
         cacheHitTokens: input.cacheHitTokens,
         cacheMissTokens: input.cacheMissTokens,
         contextTokens: input.contextTokens,
+        contextSystemTokens: input.contextSystemTokens,
+        contextToolTokens: input.contextToolTokens,
         apiDurationMs: input.apiDurationMs,
         modelId: input.modelId,
         updatedAt: timestamp,
@@ -816,6 +826,8 @@ export function forkSession(sessionId: string, messageId = ''): ChatSessionDto {
           cacheHitTokens: row.cacheHitTokens,
           cacheMissTokens: row.cacheMissTokens,
           contextTokens: row.contextTokens,
+          contextSystemTokens: row.contextSystemTokens,
+          contextToolTokens: row.contextToolTokens,
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
         })

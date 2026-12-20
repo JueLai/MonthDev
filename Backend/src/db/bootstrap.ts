@@ -176,6 +176,8 @@ const STATEMENTS = [
     cache_hit_tokens integer not null default 0,
     cache_miss_tokens integer not null default 0,
     context_tokens integer not null default 0,
+    context_system_tokens integer not null default 0,
+    context_tool_tokens integer not null default 0,
     api_duration_ms integer not null default 0,
     created_at text not null,
     updated_at text not null
@@ -259,6 +261,16 @@ function ensureAiChatMessageColumns(): void {
   }
   if (!has('context_tokens')) {
     sqlite.exec('alter table ai_chat_messages add column context_tokens integer not null default 0')
+  }
+  if (!has('context_system_tokens')) {
+    sqlite.exec(
+      'alter table ai_chat_messages add column context_system_tokens integer not null default 0'
+    )
+  }
+  if (!has('context_tool_tokens')) {
+    sqlite.exec(
+      'alter table ai_chat_messages add column context_tool_tokens integer not null default 0'
+    )
   }
   if (!has('api_duration_ms')) {
     sqlite.exec('alter table ai_chat_messages add column api_duration_ms integer not null default 0')
