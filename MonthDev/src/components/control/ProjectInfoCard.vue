@@ -22,6 +22,7 @@ const sourceLabel = computed(() => {
   const type = props.project?.source.type
   if (type === 'git') return 'Git 仓库'
   if (type === 'local') return '本地导入'
+  if (type === 'self') return '内置自身项目'
   return '空项目'
 })
 </script>

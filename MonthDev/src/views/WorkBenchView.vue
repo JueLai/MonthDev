@@ -9,6 +9,7 @@ import {
   FileText,
   FlaskConical,
   GitBranch,
+  RotateCw,
   Terminal,
   X,
 } from 'lucide-vue-next'
@@ -33,6 +34,7 @@ import ApiTestWorkspace from '../components/apitest/ApiTestWorkspace.vue'
 import AiChatPanel from '../components/aichat/AiChatPanel.vue'
 import ThemeToggle from '../components/ui/ThemeToggle.vue'
 import UiAvatar from '../components/ui/UiAvatar.vue'
+import UiConfirmDialog from '../components/ui/UiConfirmDialog.vue'
 import { useEditorStore } from '../stores/editor'
 import { useTerminalStore } from '../stores/terminal'
 import { useWorkspaceStore } from '../stores/workspace'
@@ -46,7 +48,8 @@ import {
 } from '../utils/language'
 import { collapseHeight, collapseWidth } from '../utils/collapse'
 import { previewUrl, revealInExplorer } from '../api/files'
-import { getErrorMessage } from '../api/client'
+import { fetchSelfStatus, restartSelfBackend } from '../api/self'
+import { API_BASE, getErrorMessage } from '../api/client'
 import { useToastStore } from '../stores/toast'
 import type { Project } from '../api/types'
 import { CONTROL_PANEL_PATH } from '../types/editor'
@@ -161,6 +164,60 @@ function expandTerminalPanel() {
 }
 
 const currentProject = computed(() => workspace.projectById(projectId.value) ?? null)
+const isSelfProject = computed(() => currentProject.value?.source.type === 'self')
+const selfSupervised = ref(false)
+const restartingBackend = ref(false)
+const restartConfirmVisible = ref(false)
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function loadSelfStatus() {
+  if (!isSelfProject.value) {
+    selfSupervised.value = false
+    return
+  }
+  try {
+    const status = await fetchSelfStatus()
+    selfSupervised.value = status.supervised
+  } catch {
+    selfSupervised.value = false
+  }
+}
+
+async function restartBackend() {
+  restartConfirmVisible.value = false
+  if (restartingBackend.value) return
+  restartingBackend.value = true
+  try {
+    await restartSelfBackend()
+    toast.info('后端正在重启，等待就绪…')
+    const deadline = Date.now() + 30_000
+    let ready = false
+    while (Date.now() < deadline) {
+      await sleep(600)
+      try {
+        const response = await fetch(`${API_BASE}/health`, { cache: 'no-store' })
+        if (response.ok) {
+          ready = true
+          break
+        }
+      } catch {
+        // 后端尚未恢复，继续等待
+      }
+    }
+    if (ready) {
+      window.location.reload()
+      return
+    }
+    toast.error('等待后端重启超时，请查看自举后端窗口日志')
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  } finally {
+    restartingBackend.value = false
+  }
+}
 
 const sections = [
   { key: 'code', label: '代码', icon: Code2 },
@@ -233,6 +290,7 @@ async function enterProject(id: string) {
 
   const project = await workspace.ensureProject(id)
   projectName.value = project?.name ?? 'WorkBench'
+  await loadSelfStatus()
   await store.loadProject(id)
 }
 
@@ -504,6 +562,25 @@ onBeforeUnmount(() => {
           @toggle-terminal="toggleTerminalPanel"
           @toggle-ai="toggleAiPanel"
         />
+        <template v-if="isSelfProject">
+          <span
+            class="editor-header__self-badge"
+            title="内置自举项目：可直接开发 MonthDev 自身，修改后端后需重启生效"
+          >
+            自举
+          </span>
+          <button
+            v-if="selfSupervised"
+            type="button"
+            class="editor-header__self-restart"
+            :disabled="restartingBackend"
+            title="重新构建并重启后端，使后端改动生效"
+            @click="restartConfirmVisible = true"
+          >
+            <RotateCw :size="13" :class="{ 'is-spinning': restartingBackend }" />
+            {{ restartingBackend ? '重启中…' : '重启后端' }}
+          </button>
+        </template>
         <ThemeToggle />
         <RouterLink to="/" class="editor-header__back" title="退出项目">
           <ArrowLeft :size="14" />
@@ -743,6 +820,15 @@ onBeforeUnmount(() => {
       @close="store.closeDeleteDialog"
       @confirm="store.confirmDelete"
     />
+    <UiConfirmDialog
+      v-model:visible="restartConfirmVisible"
+      title="重启后端"
+      confirm-text="重启"
+      :loading="restartingBackend"
+      @confirm="restartBackend"
+    >
+      重启后端会重新构建最新源码，并中断正在进行的 AI 对话与 Agent 终端，确定继续吗？
+    </UiConfirmDialog>
   </div>
 </template>
 
@@ -817,6 +903,68 @@ onBeforeUnmount(() => {
   gap: 12px;
   flex-shrink: 0;
   min-width: 0;
+}
+
+.editor-header__self-badge {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border: 1px solid var(--banner-divider);
+  border-radius: 999px;
+  color: var(--banner-text);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.editor-header__self-restart {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--banner-text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    opacity 150ms ease;
+}
+
+.editor-header__self-restart:hover:not(:disabled) {
+  background: var(--banner-surface);
+}
+
+.editor-header__self-restart:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.editor-header__self-restart:focus-visible {
+  outline: 1px solid var(--banner-focus);
+  outline-offset: -1px;
+}
+
+.editor-header__self-restart .is-spinning {
+  animation: self-restart-spin 0.9s linear infinite;
+}
+
+@keyframes self-restart-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .editor-header__self-restart .is-spinning {
+    animation: none;
+  }
 }
 
 .editor-header .editor-header__logo {

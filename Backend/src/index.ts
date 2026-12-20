@@ -9,7 +9,8 @@ import { ensureSeeded } from './services/agents/registry.js'
 import { interruptStreamingMessages } from './services/agents/chatSessions.js'
 import { failOrphans, listActiveRuns } from './services/agents/store.js'
 import { cleanupWorktree } from './services/agents/worktree.js'
-import { ensureStorage, projectPath } from './services/projects.js'
+import { registerShutdownHandler } from './lib/lifecycle.js'
+import { ensureSelfProject, ensureStorage, projectPath } from './services/projects.js'
 import { shutdownAll, startReaper } from './services/terminal/index.js'
 
 // Windows 传统控制台默认 GBK 代码页，切到 UTF-8 避免中文日志乱码
@@ -24,6 +25,8 @@ if (process.platform === 'win32') {
 ensureStorage()
 ensureSchema()
 ensureSeeded()
+// 内置自身项目：克隆仓库后开箱即可在 MonthDev 里开发 MonthDev
+ensureSelfProject()
 
 const app = await buildApp()
 startReaper()
@@ -52,6 +55,7 @@ async function shutdown(signal: string): Promise<void> {
   process.exit(0)
 }
 
+registerShutdownHandler(shutdown)
 process.on('SIGINT', () => void shutdown('SIGINT'))
 process.on('SIGTERM', () => void shutdown('SIGTERM'))
 

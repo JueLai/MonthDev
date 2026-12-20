@@ -111,7 +111,14 @@ watch(
     <div class="project-settings">
       <div class="project-settings__field">
         <span class="project-settings__label">项目名称</span>
-        <UiInput v-model="nameValue" placeholder="请输入项目名称" :disabled="busy" />
+        <UiInput
+          v-model="nameValue"
+          placeholder="请输入项目名称"
+          :disabled="busy || project?.source.type === 'self'"
+        />
+        <span v-if="project?.source.type === 'self'" class="project-settings__hint">
+          内置自身项目名称固定，可修改描述与 Logo
+        </span>
       </div>
 
       <div class="project-settings__logo">
@@ -125,7 +132,7 @@ watch(
             :disabled="busy"
           />
           <UiButton
-            v-if="project?.logo_url"
+            v-if="project?.logo_url && (project.source.type !== 'self' || project.logo_url.startsWith('/api/'))"
             variant="ghost"
             size="sm"
             :disabled="busy"
@@ -183,6 +190,12 @@ watch(
   font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.02em;
+}
+
+.project-settings__hint {
+  color: var(--text-subtle);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .project-settings__error {

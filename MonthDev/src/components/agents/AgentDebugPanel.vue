@@ -46,6 +46,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   delete: '删除',
   command: '命令',
   test: '验收',
+  plan: '计划',
 }
 
 function readProject(): string {
@@ -505,6 +506,11 @@ onMounted(() => {
 .tool__cat.is-test {
   background: var(--success-soft);
   color: var(--success);
+}
+
+.tool__cat.is-plan {
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .tool__name {

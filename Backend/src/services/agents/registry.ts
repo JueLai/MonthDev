@@ -36,9 +36,10 @@ export interface AgentInput {
 }
 
 const READ_TOOLS = ['list_files', 'read_file', 'search_code', 'git_status', 'git_diff']
+const BASE_TOOLS = [...READ_TOOLS, 'todo_write']
 
 const FULL_TOOLS = [
-  ...READ_TOOLS,
+  ...BASE_TOOLS,
   'write_file',
   'apply_patch',
   'delete_file',
@@ -58,7 +59,7 @@ const BUILTINS: Array<AgentInput & { id: string }> = [
     description: '阅读代码与历史运行，回答项目问题。',
     system_prompt:
       '你负责回答项目相关问题。只阅读代码与历史记录，不修改文件、不执行命令。回答时引用具体文件路径与关键代码，不确定的地方先查证。',
-    tools: [...READ_TOOLS, 'search_runs', 'record_decision', 'finish'],
+    tools: [...BASE_TOOLS, 'search_runs', 'record_decision', 'finish'],
     model_id: '',
   },
   {
@@ -69,7 +70,7 @@ const BUILTINS: Array<AgentInput & { id: string }> = [
     description: '理解需求并拆解为可验收的任务步骤。',
     system_prompt:
       '你负责把目标拆解为可执行的步骤。先阅读现有代码与历史决策，明确范围、依赖与验收标准，再给出顺序清晰的实施方案。不要修改文件。',
-    tools: [...READ_TOOLS, 'search_runs', 'record_decision', 'finish'],
+    tools: [...BASE_TOOLS, 'search_runs', 'record_decision', 'finish'],
     model_id: '',
   },
   {
@@ -91,7 +92,7 @@ const BUILTINS: Array<AgentInput & { id: string }> = [
     description: '运行测试与检查命令，确认验收项。',
     system_prompt:
       '你负责验证任务是否达标。优先运行项目已有测试或构建命令，检查边界与回归风险，逐项更新验收项，不改动业务代码。',
-    tools: [...READ_TOOLS, 'run_command', 'search_runs', 'update_acceptance', 'record_decision', 'finish'],
+    tools: [...BASE_TOOLS, 'run_command', 'search_runs', 'update_acceptance', 'record_decision', 'finish'],
     model_id: '',
   },
   {
@@ -102,7 +103,7 @@ const BUILTINS: Array<AgentInput & { id: string }> = [
     description: '审查改动质量、风险与遗漏。',
     system_prompt:
       '你负责代码审查。阅读改动与上下文，指出缺陷、风险与可简化之处，按严重程度排序；只做必要的小修复，不扩大改动范围。',
-    tools: [...READ_TOOLS, 'search_runs', 'update_acceptance', 'record_decision', 'finish'],
+    tools: [...BASE_TOOLS, 'search_runs', 'update_acceptance', 'record_decision', 'finish'],
     model_id: '',
   },
   {
@@ -113,7 +114,7 @@ const BUILTINS: Array<AgentInput & { id: string }> = [
     description: '执行构建、发布与运行状态检查。',
     system_prompt:
       '你负责构建、部署与运行检查。使用一次性命令完成操作，确认输出与退出码；不要启动长期运行的服务，不做与任务无关的系统变更。',
-    tools: [...READ_TOOLS, 'run_command', 'search_runs', 'update_acceptance', 'record_decision', 'finish'],
+    tools: [...BASE_TOOLS, 'run_command', 'search_runs', 'update_acceptance', 'record_decision', 'finish'],
     model_id: '',
   },
 ]

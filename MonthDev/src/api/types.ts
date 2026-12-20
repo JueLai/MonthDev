@@ -3,7 +3,7 @@ export interface Project {
   name: string
   description: string
   source: {
-    type: 'local' | 'git' | 'empty'
+    type: 'local' | 'git' | 'empty' | 'self'
     value: string
   }
   language: string

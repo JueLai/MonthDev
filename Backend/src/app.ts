@@ -15,6 +15,7 @@ import { giteaRoutes } from './routes/gitea.js'
 import { gitRoutes } from './routes/git.js'
 import { projectPanelRoutes } from './routes/projectPanel.js'
 import { projectRoutes } from './routes/projects.js'
+import { selfRoutes } from './routes/self.js'
 import { settingsRoutes } from './routes/settings.js'
 import { sshHostRoutes } from './routes/sshHosts.js'
 import { terminalRoutes } from './routes/terminal.js'
@@ -78,6 +79,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(agentRoutes, { prefix: '/api' })
   await app.register(agentRunRoutes, { prefix: '/api' })
   await app.register(settingsRoutes, { prefix: '/api' })
+  await app.register(selfRoutes, { prefix: '/api' })
 
   return app
 }

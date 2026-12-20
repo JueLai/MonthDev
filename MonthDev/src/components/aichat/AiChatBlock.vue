@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   FileText,
+  ListTodo,
   LoaderCircle,
   MessageCircleQuestionMark,
   Scissors,
@@ -95,6 +96,7 @@ function toolIcon(tool: string) {
   if (tool === 'write') return SquarePen
   if (tool === 'delete') return Trash2
   if (tool === 'question') return MessageCircleQuestionMark
+  if (tool === 'plan') return ListTodo
   return FileText
 }
 

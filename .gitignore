@@ -15,6 +15,7 @@ MonthDev/dist/
 # Node 后端
 Backend/node_modules/
 Backend/dist/
+Backend/.selfcheck-dist/
 Backend/*.log
 
 # Spike 验证工程（本地实验，不纳入版本控制）

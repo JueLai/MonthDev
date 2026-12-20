@@ -19,6 +19,12 @@ import {
   updateRepoAvatar,
 } from './gitea/index.js'
 
+/** 内置自举项目：直接指向当前运行的 MonthDev 仓库根目录 */
+export const SELF_PROJECT_ID = 'monthdev-self'
+export const SELF_PROJECT_SOURCE = 'self'
+/** 自身项目统计时忽略的本地运行目录，避免把其他项目与数据目录算进去 */
+const SELF_SCAN_IGNORED = ['WorkSpace', 'data', 'Env', '.selfcheck-dist', '.trae', '.screenshots']
+
 export const EXTENSION_LANGUAGES: Record<string, string> = {
   ts: 'TypeScript',
   tsx: 'TypeScript',
@@ -66,6 +72,8 @@ export interface ProjectDto {
 type ProjectRow = typeof projects.$inferSelect
 
 function toDict(row: ProjectRow): ProjectDto {
+  // 内置自身项目默认使用 MonthDev 自己的 Logo，上传自定义 Logo 后以自定义为准
+  const selfLogo = row.sourceType === SELF_PROJECT_SOURCE && !row.logoUrl ? '/favicon.svg' : row.logoUrl
   return {
     id: row.id,
     name: row.name,
@@ -73,7 +81,7 @@ function toDict(row: ProjectRow): ProjectDto {
     source: { type: row.sourceType, value: row.sourceValue },
     language: row.language,
     files: row.files,
-    logo_url: row.logoUrl,
+    logo_url: selfLogo,
     created_at: row.createdAt,
     updated_at: row.updatedAt,
   }
@@ -95,6 +103,7 @@ export function ensureStorage(): void {
 }
 
 export function loadProjects(): ProjectDto[] {
+  ensureSelfProject()
   return db.select().from(projects).orderBy(desc(projects.createdAt)).all().map(toDict)
 }
 
@@ -102,9 +111,59 @@ export function getProject(projectId: string): ProjectDto {
   return toDict(findRow(projectId))
 }
 
+export function isSelfProject(projectId: string): boolean {
+  const row = db
+    .select({ sourceType: projects.sourceType })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .get()
+  return row?.sourceType === SELF_PROJECT_SOURCE
+}
+
+/** 内置自身项目 id；正常情况下固定为 SELF_PROJECT_ID。 */
+export function selfProjectId(): string {
+  const row = db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(eq(projects.sourceType, SELF_PROJECT_SOURCE))
+    .get()
+  return row?.id ?? SELF_PROJECT_ID
+}
+
+/** 首次启动自动注册当前仓库为内置项目，开箱即可自举开发。 */
+export function ensureSelfProject(): void {
+  const existing = db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(eq(projects.sourceType, SELF_PROJECT_SOURCE))
+    .get()
+  if (existing) return
+  if (!statSync(settings.repoRoot, { throwIfNoEntry: false })?.isDirectory()) return
+
+  const timestamp = nowIso()
+  const row: ProjectRow = {
+    id: SELF_PROJECT_ID,
+    name: uniqueName('MonthDev'),
+    description: 'MonthDev 自身源码仓库（内置自举项目）',
+    sourceType: SELF_PROJECT_SOURCE,
+    sourceValue: settings.repoRoot,
+    language: 'TypeScript',
+    files: 0,
+    logoUrl: '',
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  }
+  db.insert(projects).values(row).run()
+  // 首次统计放到后台执行，不阻塞服务启动
+  void refreshProject(row.id).catch(() => {})
+}
+
 export function projectPath(projectId: string): string {
-  const project = getProject(projectId)
-  const root = path.resolve(settings.workspaceRoot, project.name)
+  const row = findRow(projectId)
+  const root =
+    row.sourceType === SELF_PROJECT_SOURCE
+      ? settings.repoRoot
+      : path.resolve(settings.workspaceRoot, row.name)
   if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
     throw new HttpError(404, '项目目录不存在')
   }
@@ -128,8 +187,12 @@ function uniqueName(base: string): string {
   return candidate
 }
 
-export async function scanStats(root: string): Promise<{ language: string; files: number }> {
+export async function scanStats(
+  root: string,
+  extraIgnored: string[] = []
+): Promise<{ language: string; files: number }> {
   const counts = new Map<string, number>()
+  const ignored = new Set([...settings.ignoredDirs, ...extraIgnored])
   let files = 0
 
   async function walk(dir: string): Promise<void> {
@@ -142,7 +205,7 @@ export async function scanStats(root: string): Promise<{ language: string; files
 
     for (const entry of entries) {
       if (entry.isDirectory()) {
-        if (settings.ignoredDirs.includes(entry.name)) continue
+        if (ignored.has(entry.name)) continue
         await walk(path.join(dir, entry.name))
       } else if (entry.isFile()) {
         files += 1
@@ -170,12 +233,13 @@ export async function scanStats(root: string): Promise<{ language: string; files
 
 export async function refreshProject(projectId: string): Promise<ProjectDto> {
   const row = findRow(projectId)
-  const root = path.join(settings.workspaceRoot, row.name)
+  const self = row.sourceType === SELF_PROJECT_SOURCE
+  const root = self ? settings.repoRoot : path.join(settings.workspaceRoot, row.name)
 
   let language = row.language
   let files = row.files
   if (statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
-    const stats = await scanStats(root)
+    const stats = await scanStats(root, self ? SELF_SCAN_IGNORED : [])
     language = stats.language
     files = stats.files
   }
@@ -352,6 +416,9 @@ export async function updateProject(
   if (input.name !== undefined) {
     const name = sanitizeName(input.name)
     if (name !== row.name) {
+      if (row.sourceType === SELF_PROJECT_SOURCE) {
+        throw new HttpError(400, '内置自身项目不支持重命名')
+      }
       // 只改大小写时目标目录就是当前目录，跳过同名目录判断
       const caseOnly = name.toLowerCase() === row.name.toLowerCase()
       const taken = db
@@ -384,6 +451,9 @@ export async function updateProject(
 
 export async function deleteProject(projectId: string, deleteFiles = true): Promise<void> {
   const row = findRow(projectId)
+  if (row.sourceType === SELF_PROJECT_SOURCE) {
+    throw new HttpError(400, '内置自身项目不能删除')
+  }
   const chatSessionIds = db
     .select({ id: aiChatSessions.id })
     .from(aiChatSessions)

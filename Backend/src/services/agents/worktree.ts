@@ -11,6 +11,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  realpathSync,
   rmdirSync,
   rmSync,
   symlinkSync,
@@ -78,14 +79,26 @@ function branchExists(root: string, branch: string): boolean {
   return git(root, ['rev-parse', '--verify', `refs/heads/${branch}`]).ok
 }
 
+function samePath(left: string, right: string): boolean {
+  const normalize = (value: string): string => {
+    try {
+      return realpathSync.native(value)
+    } catch {
+      return path.resolve(value)
+    }
+  }
+  const a = normalize(left)
+  const b = normalize(right)
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
 function ensureRepoRoot(root: string): void {
   const inside = git(root, ['rev-parse', '--is-inside-work-tree'])
   if (!inside.ok || inside.stdout !== 'true') {
     throw new HttpError(400, '项目不是 Git 仓库，无法创建隔离工作区')
   }
   const top = git(root, ['rev-parse', '--show-toplevel'])
-  const expected = path.resolve(root)
-  if (!top.ok || path.resolve(top.stdout) !== expected) {
+  if (!top.ok || !samePath(top.stdout, root)) {
     throw new HttpError(400, '仅支持以 Git 仓库根目录作为项目目录，无法创建隔离工作区')
   }
   if (!git(root, ['rev-parse', '--verify', 'HEAD']).ok) {

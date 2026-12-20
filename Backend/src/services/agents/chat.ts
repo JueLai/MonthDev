@@ -7,7 +7,7 @@ import { AsyncQueue } from '../../lib/asyncQueue.js'
 import { HttpError } from '../../lib/errors.js'
 import * as aiModels from '../aiModels.js'
 import { createExecution, type ProcessRunner } from '../execution/index.js'
-import { getProject, projectPath } from '../projects.js'
+import { getProject, isSelfProject, projectPath } from '../projects.js'
 import * as chatSessions from './chatSessions.js'
 import {
   buildModelMessages,
@@ -66,6 +66,7 @@ const CHAT_TOOLS = new Set([
   'git_status',
   'git_diff',
   'ask_user',
+  'todo_write',
 ])
 const TERMINAL_TOOLS = [
   'create_terminal',
@@ -90,13 +91,29 @@ const APPROVAL_TOOLS = new Set([
   'run_command',
   'run_in_terminal',
 ])
+/** 只读且无副作用的工具：模型同一轮返回多个时可并行执行 */
+const PARALLEL_READ_TOOLS = new Set([
+  'list_files',
+  'read_file',
+  'search_code',
+  'git_status',
+  'git_diff',
+])
 
-function toolDefs(mode: string, skill: SkillDef | null = null): Dict[] {
+function toolDefs(mode: string, skill: SkillDef | null = null, selfProject = false): Dict[] {
   const base = mode === 'agent' ? AGENT_TOOLS : CHAT_TOOLS
   const allowed =
     skill && skill.tools.length > 0
       ? new Set([...base].filter((name) => skill.tools.includes(name)))
-      : base
+      : new Set(base)
+  // 自举项目额外暴露 self_check：改动自身源码后可隔离验证
+  if (
+    selfProject &&
+    mode === 'agent' &&
+    (!skill || skill.tools.length === 0 || skill.tools.includes('self_check'))
+  ) {
+    allowed.add('self_check')
+  }
   return TOOL_DEFS.filter((item) => allowed.has(String((item.function as Dict).name)))
 }
 
@@ -585,6 +602,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   const { projectId, sessionId, message, images, references, payload, emit, signal } = options
   const root = projectPath(projectId)
   getProject(projectId)
+  const selfProject = isSelfProject(projectId)
 
   const requestedMode = String(payload.mode ?? 'agent')
   const approvalMode = String(payload.approval_mode ?? 'ask')
@@ -606,12 +624,20 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     removeTurnCheckpoints(sessionId, removedTurns)
   }
 
-  const provider = new OpenAICompatibleProvider(toolDefs(mode, skill), model)
-  const toolDefTokens = estimateTextTokens(JSON.stringify(toolDefs(mode, skill)))
+  const defs = toolDefs(mode, skill, selfProject)
+  const provider = new OpenAICompatibleProvider(defs, model)
+  const toolDefTokens = estimateTextTokens(JSON.stringify(defs))
   const environment = _runner.describe()
-  const basePrompt = buildChatPrompt(mode, environment, root, await gitSummary(root))
+  const basePrompt = buildChatPrompt(mode, environment, root, await gitSummary(root), selfProject)
+  // 当前打开文件只给轻量路径提示；技能声明 active_file 时已注入全文，不重复
+  const openFileHint =
+    activeFile && !(skill && skill.context.includes('active_file'))
+      ? `\n\n用户当前在编辑器中打开的文件：${activeFile}（仅路径提示；需要内容时用 read_file 读取，不要假设其内容）。`
+      : ''
   const rulesSection = buildRulesPromptSection(root)
-  const promptWithRules = rulesSection ? `${basePrompt}\n\n${rulesSection}` : basePrompt
+  const promptWithRules = rulesSection
+    ? `${basePrompt}${openFileHint}\n\n${rulesSection}`
+    : `${basePrompt}${openFileHint}`
   const systemText = skill ? `${promptWithRules}\n\n${buildSkillPromptSection(skill)}` : promptWithRules
   /** 单条工具结果的 token 上限，随模型触发阈值收紧 */
   const toolResultTokenLimit = Math.min(
@@ -867,12 +893,18 @@ async function runChat(options: TurnOptions): Promise<Dict> {
       }
 
       let canceled = false
-      for (const call of result.tool_calls) {
-        if (signal.aborted) {
-          canceled = true
-          break
-        }
-
+      const calls = result.tool_calls
+      const createContext = () =>
+        createToolContext({
+          run_id: sessionId,
+          project_id: projectId,
+          root,
+          task: {},
+          runner: _runner,
+          signal,
+          checkpoint: { sessionId, messageId: turn.userMessageId },
+        })
+      const emitToolStart = (call: ToolCall): void => {
         const [tool, title] = TOOL_META[call.name] ?? ['read', call.name]
         emitEvent({
           type: 'tool_start',
@@ -881,6 +913,61 @@ async function runChat(options: TurnOptions): Promise<Dict> {
           title,
           summary: toolSummary(call),
         })
+      }
+      const emitToolEnd = (call: ToolCall, outcome: ToolOutcome): void => {
+        emitEvent({
+          type: 'tool_end',
+          id: call.id,
+          tool: outcome.tool,
+          title: outcome.title,
+          summary: outcome.summary,
+          state: outcome.state,
+          detail: outcome.detail,
+        })
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: trimToolResult(outcome.result, toolResultTokenLimit),
+        })
+      }
+
+      for (let index = 0; index < calls.length; ) {
+        if (signal.aborted) {
+          canceled = true
+          break
+        }
+        const call = calls[index]
+        if (!call) break
+
+        // 连续的只读工具并行执行；写操作、命令与询问仍按顺序串行
+        if (!call.error && PARALLEL_READ_TOOLS.has(call.name)) {
+          const batch: ToolCall[] = []
+          while (index < calls.length) {
+            const next = calls[index]
+            if (!next || next.error || !PARALLEL_READ_TOOLS.has(next.name)) break
+            batch.push(next)
+            index += 1
+          }
+          for (const item of batch) emitToolStart(item)
+          const outcomes = await Promise.all(
+            batch.map((item) => executeTool(item.name, item.arguments ?? {}, createContext()))
+          )
+          for (let offset = 0; offset < batch.length; offset += 1) {
+            const item = batch[offset]
+            const outcome = outcomes[offset]
+            if (!item || !outcome) continue
+            emitToolEnd(item, outcome)
+          }
+          if (signal.aborted) {
+            canceled = true
+            break
+          }
+          continue
+        }
+
+        index += 1
+        const [tool, title] = TOOL_META[call.name] ?? ['read', call.name]
+        emitToolStart(call)
 
         let outcome: ToolOutcome
         if (call.error) {
@@ -930,39 +1017,15 @@ async function runChat(options: TurnOptions): Promise<Dict> {
               detail: { output: ['用户拒绝了本次操作'] },
             }
           } else {
-            const context = createToolContext({
-              run_id: sessionId,
-              project_id: projectId,
-              root,
-              task: {},
-              runner: _runner,
-              signal,
-              checkpoint: { sessionId, messageId: turn.userMessageId },
-            })
-            outcome = await executeTool(call.name, call.arguments, context)
+            outcome = await executeTool(call.name, call.arguments, createContext())
           }
         }
 
-        if (canceled) break
-
-        emitEvent({
-          type: 'tool_end',
-          id: call.id,
-          tool: outcome.tool,
-          title: outcome.title,
-          summary: outcome.summary,
-          state: outcome.state,
-          detail: outcome.detail,
-        })
+        emitToolEnd(call, outcome)
         if (signal.aborted) {
           canceled = true
           break
         }
-        messages.push({
-          role: 'tool',
-          tool_call_id: call.id,
-          content: trimToolResult(outcome.result, toolResultTokenLimit),
-        })
       }
 
       if (canceled) {

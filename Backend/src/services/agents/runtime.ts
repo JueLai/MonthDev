@@ -4,11 +4,13 @@ import path from 'node:path'
 
 import { settings } from '../../config.js'
 import { AsyncQueue, TIMEOUT } from '../../lib/asyncQueue.js'
+import { clipOutput } from '../../lib/output.js'
 import { HttpError } from '../../lib/errors.js'
 import { createExecution, type ProcessRunner, type WorkspaceManager } from '../execution/index.js'
 import * as aiModels from '../aiModels.js'
-import { getProject, projectPath } from '../projects.js'
+import { getProject, isSelfProject, projectPath } from '../projects.js'
 import { buildRulesPromptSection } from '../rules/loader.js'
+import { runSelfCheck } from '../selfcheck.js'
 import * as store from './store.js'
 import { buildAgentSystemPrompt, initialUserMessage } from './prompts.js'
 import { OpenAICompatibleProvider } from './providers.js'
@@ -147,10 +149,14 @@ export class AgentRuntime {
     if (!model.model || !model.api_key) {
       throw new HttpError(400, '未配置 Agent 模型，请先在模型菜单中接入模型')
     }
-    const provider = new OpenAICompatibleProvider(
-      resolveToolDefs(stored ? stored.tools : ALL_TOOL_NAMES),
-      model
-    )
+    const selfProject = isSelfProject(projectId)
+    const availableTools = selfProject
+      ? ALL_TOOL_NAMES
+      : ALL_TOOL_NAMES.filter((name) => name !== 'self_check')
+    const selectedTools = stored
+      ? stored.tools.filter((name) => availableTools.includes(name))
+      : availableTools
+    const provider = new OpenAICompatibleProvider(resolveToolDefs(selectedTools), model)
 
     if (store.findActiveRun(projectId, taskId)) {
       throw new HttpError(409, '该任务卡已有 Agent 在执行')
@@ -305,12 +311,14 @@ export class AgentRuntime {
   private async loop(live: LiveRun): Promise<void> {
     const environment = this.runner.describe()
     const gitSummary = await this.gitSummary(live.root)
+    const selfDev = isSelfProject(live.projectId)
     const baseSystem = buildAgentSystemPrompt(
       live.agent,
       live.task,
       environment,
       live.root,
-      gitSummary
+      gitSummary,
+      selfDev
     )
     const rulesSection = buildRulesPromptSection(live.projectRoot)
     const messages: Dict[] = [
@@ -493,8 +501,34 @@ export class AgentRuntime {
   // ------------------------------------------------------------ 内部工具
 
   private async verify(live: LiveRun): Promise<VerifyResult> {
-    this.emit(live, 'verify.started', { message: '开始自动验收（typecheck / build）' })
-    const result = await runVerification(live.root, this.runner, live.cancel.signal)
+    const selfDev = isSelfProject(live.projectId)
+    this.emit(live, 'verify.started', {
+      message: selfDev
+        ? '开始自举验收（typecheck / 隔离构建 / 影子实例冒烟 / 前端构建）'
+        : '开始自动验收（typecheck / build）',
+    })
+    let result: VerifyResult
+    if (selfDev) {
+      const selfCheck = await runSelfCheck(live.root, {
+        scope: 'all',
+        signal: live.cancel.signal,
+      })
+      result = {
+        passed: selfCheck.passed,
+        skipped: false,
+        items: selfCheck.steps.map((step) => ({
+          dir: step.dir,
+          script: step.name,
+          command: step.command,
+          exit_code: step.exit_code,
+          timed_out: step.timed_out,
+          ok: step.ok,
+          output: clipOutput(step.output, 2500),
+        })),
+      }
+    } else {
+      result = await runVerification(live.root, this.runner, live.cancel.signal)
+    }
     this.emit(live, 'verify.finished', {
       passed: result.passed,
       skipped: result.skipped,

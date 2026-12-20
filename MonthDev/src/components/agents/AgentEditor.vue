@@ -28,6 +28,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   delete: '删除',
   command: '命令',
   test: '验收',
+  plan: '计划',
 }
 
 const COLOR_LABELS: Record<string, string> = {
@@ -352,6 +353,11 @@ watch(
 .tool-toggle__cat.is-test {
   background: var(--success-soft);
   color: var(--success);
+}
+
+.tool-toggle__cat.is-plan {
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .tool-toggle__name {

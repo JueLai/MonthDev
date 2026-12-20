@@ -1053,9 +1053,7 @@ function submit() {
   }
   const activePath = editorStore.activePath || ''
   const activeFile =
-    skill?.context.includes('active_file') && activePath && activePath !== CONTROL_PANEL_PATH
-      ? activePath
-      : ''
+    activePath && activePath !== CONTROL_PANEL_PATH ? activePath : ''
   const edit = editingMessage.value
     ? {
         localId: editingMessage.value.id,

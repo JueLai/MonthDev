@@ -10,13 +10,32 @@ export interface PromptAgent {
   tools?: string[]
 }
 
+/** 自举开发模式提示词：当前项目就是正在运行的 MonthDev 自身仓库。 */
+export function buildSelfDevPromptSection(kind: 'chat' | 'task'): string {
+  const common = [
+    '## 自举开发模式（正在开发 MonthDev 自身）',
+    '当前项目是 MonthDev 的源码仓库，你正在修改运行中的 MonthDev 自己。改动要克制、聚焦，先读代码再动手。',
+    '代码结构：Backend/ 是 Fastify + SQLite 后端（src/routes 路由、src/services 业务、src/db 数据层）；MonthDev/ 是 Vue 3 前端（src/views 页面、src/components 组件、src/stores 状态、src/api 接口封装）。',
+    '- 生效方式：前端改动由 Vite 热更新即时生效；后端改动必须重新构建并重启后端才生效。',
+    '- 后端可能以 watch 模式运行：改动 Backend/src 会触发重启并中断当前对话/运行，因此不要依赖重启当前实例来验证改动。',
+    '- 验证方式：修改源码后调用 self_check 工具，它会依次执行后端 typecheck、隔离构建到 Backend/.selfcheck-dist、用临时数据目录与随机端口启动改后的后端并冒烟 /api/health、/api/projects、/api/agents，最后构建前端。根据返回结果修复问题，直到全部通过。',
+    '- 修改后端并自检通过后，提醒用户：使用 start-self.bat 启动时点击顶部的“重启后端”即可应用改动；否则请手动重启后端。',
+    '- 不要修改 data/、WorkSpace/、.env、node_modules/ 等本地运行数据或依赖目录。',
+  ]
+  if (kind === 'task') {
+    common.push('- 你正在独立的 Git worktree 中修改；self_check 会对这份工作区生效。完成后用 finish 结束任务。')
+  }
+  return common.join('\n')
+}
+
 /** 统一 Agent 的系统提示词：个人职责 + 运行环境 + 任务卡 + 与工具集匹配的执行规则。 */
 export function buildAgentSystemPrompt(
   agent: PromptAgent,
   task: Dict,
   environment: Record<string, string>,
   workspace: string,
-  gitSummary: string
+  gitSummary: string,
+  selfDev = false
 ): string {
   const name = String(agent.name ?? '').trim() || 'agent'
   const role = String(agent.role ?? '').trim() || '开发'
@@ -31,10 +50,18 @@ export function buildAgentSystemPrompt(
     rules.push(
       '大文件先 search_code 定位，再用 read_file 的 start_line/end_line 分批读取；返回 has_more 时按 hint 从 start_line 继续读取。'
     )
+    rules.push('相互独立的只读调用（list_files/read_file/search_code/git_status/git_diff）可在同一回合一次性发起，不必逐个等待。')
+  }
+  if (can('todo_write')) {
+    rules.push('任务需要 3 步及以上时用 todo_write 维护简短清单：开始一项置 in_progress、完成立即置 completed，每次提交完整清单。')
   }
   if (can('write_file') || can('apply_patch') || can('delete_file')) {
     rules.push('只修改 scope 中列出的模块或文件；outOfScope 明确排除的内容不要碰，改动保持最小。')
     rules.push('每次写文件后说明原因。')
+    rules.push(
+      'apply_patch 的 old_text 必须与文件完全一致且唯一；未匹配或不唯一时先 read_file 确认精确内容与行号，再缩小片段重试；同一处连续失败两次就换方案或说明原因，不要重复同样的调用。'
+    )
+    rules.push('不要为不可能发生的场景添加多余兜底、兼容层或抽象。')
   }
   if (can('run_command')) {
     rules.push('能运行验证命令时优先运行；命令在当前 Shell 执行，Windows 下使用 PowerShell 语法。')
@@ -47,26 +74,30 @@ export function buildAgentSystemPrompt(
     rules.push('全部完成后调用 finish 结束任务。')
   }
   rules.push('不要读取 .env、密钥、SSH 私钥等敏感文件，不要访问工作区外的路径。')
-  rules.push('工具报错时先修正参数或换一种做法，不要重复同样的失败调用。')
+  rules.push(
+    '区分失败类型：参数或环境错误可以调整后重试；命令被策略禁止或用户拒绝时不要绕过，说明原因并等待或询问；不要重复同样的失败调用。'
+  )
+  rules.push('最终回答先给结论与改动摘要，再列验证结果，不要复述内部思考过程。')
 
   const ruleText = rules.map((rule, index) => `${index + 1}. ${rule}`).join('\n')
 
   const sections = [`你是 ${name}（${role}），在项目工作区中执行任务。`]
   if (persona) sections.push(`职责说明：\n${persona}`)
 
-  sections.push(`运行环境：
+  const parts = [
+    `运行环境：
 - 操作系统：${environment.os ?? 'windows'}
 - 默认 Shell：${environment.shell ?? 'powershell'}
 - 工作区根目录：${workspace || '未指定'}
-- Git 状态：${gitSummary || '未检测到 Git 仓库'}
-
-任务卡：
-${taskJson}
-
-工作规则：
-${ruleText}
-
-请开始执行任务。`)
+- Git 状态：${gitSummary || '未检测到 Git 仓库'}`,
+    `任务卡：
+${taskJson}`,
+    `工作规则：
+${ruleText}`,
+  ]
+  if (selfDev) parts.push(buildSelfDevPromptSection('task'))
+  parts.push('请开始执行任务。')
+  sections.push(parts.join('\n\n'))
 
   return sections.join('\n\n')
 }
@@ -97,7 +128,8 @@ export function buildChatPrompt(
   mode: string,
   environment: Record<string, string>,
   workspace: string,
-  gitSummary: string
+  gitSummary: string,
+  selfDev = false
 ): string {
   let ability: string
   let rules: string
@@ -107,31 +139,32 @@ export function buildChatPrompt(
       '当前是 Chat 模式：你只能阅读代码和回答问题，不能修改文件或执行命令。' +
       '回答时引用文件路径与关键代码片段，帮助用户理解项目。需求不明确时可以用 ask_user 向用户提问。'
     rules =
-      '1. 使用 list_files / read_file / search_code / git_status / git_diff 了解代码。\n' +
+      '1. 使用 list_files / read_file / search_code / git_status / git_diff 了解代码；相互独立的只读调用可以在同一回合一次性发起。\n' +
       '2. 不要假设文件内容，先读取再回答。\n' +
       '3. 用户引用的文件只提供路径，不包含文件内容，需要时用 read_file 读取；大文件先用 search_code 定位，再用 start_line/end_line 分批读取，返回 has_more 时按 hint 继续。\n' +
       '4. 需求模糊或存在多种合理理解时，用 ask_user 向用户提问（1-4 个问题，每个问题给 2-4 个选项，可单选/多选），不要凭空猜测；能从代码中确认的内容不要问。\n' +
       '5. 回答保持简洁，必要时给出可复制的代码片段。\n' +
-      '6. 用中文回答。'
+      '6. 用中文回答：先给结论，再给必要依据，不要复述内部思考过程。'
   } else {
     ability =
       '当前是 Agent 模式：你可以读取代码、修改文件、执行命令，并创建和管理 Agent 终端来完成任务。' +
       '需求不明确时可以用 ask_user 向用户提问。' +
       '危险操作（写文件、删除文件、执行命令）可能需要用户审批，被拒绝时不要重复尝试。'
     rules =
-      '1. 先使用 list_files / read_file / search_code 了解代码，再进行修改。\n' +
+      '1. 先使用 list_files / read_file / search_code 了解代码，再进行修改；相互独立的只读调用（list_files/read_file/search_code/git_status/git_diff）可在同一回合一次性发起，不必逐个等待。\n' +
       '2. 用户引用的文件只提供路径，不包含文件内容；大文件先用 search_code 定位，再用 read_file 的 start_line/end_line 分批读取，返回 has_more 时按 hint 从 start_line 继续读取。\n' +
       '3. 需求模糊或存在多种合理方案（如框架、数据库、目录结构、命名、范围）时，用 ask_user 向用户提问（1-4 个问题），拿到回答后再动手；能从代码中确认的内容不要问，也不要在一次对话里反复追问。问题类型：type 默认 single 单选；可同时选择多个选项时用 type="multi"（如需要包含哪些功能）；需要用户自由描述规划、需求或想法时用 type="plan"（大文本框，不配选项）。用户未回答、跳过或取消时按合理的默认方案继续。\n' +
-      '4. 修改文件优先使用 apply_patch 做最小改动，确有必要才整体写入。\n' +
-      '5. 一次性命令优先用 run_command。脚手架和初始化命令优先使用非交互参数（例如 npm create vite@latest my-app -- --template vue-ts、npm create vue@latest my-app -- --typescript --router --pinia），不确定参数时先运行 --help 查看。\n' +
-      '6. 需要交互输入、构建、启动开发服务、运行测试或分步调试时，用 create_terminal 创建 Agent 终端，再用 run_in_terminal 执行；终端会出现在用户的终端列表中，用户可随时查看和接管。终端数量与关闭时机由你按任务需要决定，不再需要时用 close_terminal 关闭，不要留下无用终端。\n' +
-      '7. 如果 run_in_terminal 或 read_terminal 返回 awaiting_input 为 true，说明程序停在交互提示上：先用 read_terminal 查看当前提示，再用 send_terminal_input 发送文本或按键回答（enter、up、down、left、right、space、tab、escape、backspace、ctrl+c），例如 ["down","space","enter"] 或 ["my-app","enter"]；不要用 run_in_terminal 重复提交，卡住时发送 ctrl+c 中断。\n' +
-      '8. 每次工具调用后检查结果，失败时调整方案，不要重复同样的失败调用。\n' +
-      '9. 不要读取 .env、密钥、SSH 私钥等敏感文件，不要访问工作区外的路径。\n' +
-      '10. 完成后用中文简要说明改动内容与验证结果。'
+      '4. 多步骤任务（3 步及以上）用 todo_write 维护简短清单：开始一项置 in_progress、完成立即置 completed，每次提交完整清单。\n' +
+      '5. 修改文件优先使用 apply_patch 做最小改动，确有必要才整体写入；old_text 必须与文件完全一致且唯一，未匹配或不唯一时先 read_file 确认精确内容与行号，再缩小片段重试，同一处连续失败两次就换方案或说明原因，不要重复同样的调用；不要为不可能发生的场景添加多余兜底、兼容层或抽象。\n' +
+      '6. 一次性命令优先用 run_command。脚手架和初始化命令优先使用非交互参数（例如 npm create vite@latest my-app -- --template vue-ts、npm create vue@latest my-app -- --typescript --router --pinia），不确定参数时先运行 --help 查看。\n' +
+      '7. 需要交互输入、构建、启动开发服务、运行测试或分步调试时，用 create_terminal 创建 Agent 终端，再用 run_in_terminal 执行；终端会出现在用户的终端列表中，用户可随时查看和接管。终端数量与关闭时机由你按任务需要决定，不再需要时用 close_terminal 关闭，不要留下无用终端。\n' +
+      '8. 如果 run_in_terminal 或 read_terminal 返回 awaiting_input 为 true，说明程序停在交互提示上：先用 read_terminal 查看当前提示，再用 send_terminal_input 发送文本或按键回答（enter、up、down、left、right、space、tab、escape、backspace、ctrl+c），例如 ["down","space","enter"] 或 ["my-app","enter"]；不要用 run_in_terminal 重复提交，卡住时发送 ctrl+c 中断。\n' +
+      '9. 每次工具调用后检查结果：参数或环境错误可以调整后重试；命令被策略禁止或用户拒绝时不要绕过，说明原因并等待或询问；不要重复同样的失败调用。\n' +
+      '10. 不要读取 .env、密钥、SSH 私钥等敏感文件，不要访问工作区外的路径。\n' +
+      '11. 完成后用中文给出结果：先给结论与改动摘要，再列验证结果，不要复述内部思考过程。'
   }
 
-  return renderPrompt('chat', {
+  const prompt = renderPrompt('chat', {
     modeAbility: ability,
     modeRules: rules,
     os: environment.os ?? 'windows',
@@ -139,4 +172,5 @@ export function buildChatPrompt(
     workspace: workspace || '',
     gitSummary: gitSummary || '未检测到 Git 仓库',
   })
+  return selfDev ? `${prompt}\n\n${buildSelfDevPromptSection('chat')}` : prompt
 }

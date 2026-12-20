@@ -146,8 +146,12 @@ onMounted(() => {
               {{ project.description || project.source.value || '空白项目' }}
             </p>
             <div class="project-card__meta">
+              <span
+                v-if="project.source.type === 'self'"
+                class="project-card__tag project-card__tag--self"
+                title="内置自举项目：可直接在 MonthDev 里开发 MonthDev 自身"
+              >自举</span>
               <span class="project-card__tag">{{ project.language }}</span>
-              <span>{{ project.files }} 个文件</span>
               <span>{{ formatRelativeTime(project.updated_at) }}</span>
             </div>
           </RouterLink>
@@ -163,6 +167,7 @@ onMounted(() => {
               <Settings :size="14" />
             </button>
             <button
+              v-if="project.source.type !== 'self'"
               type="button"
               class="project-card__action is-danger"
               :aria-label="`删除项目 ${project.name}`"
@@ -420,18 +425,25 @@ onMounted(() => {
   color: var(--text-muted);
   font-size: 14px;
   line-height: 1.6;
-  word-break: break-all;
+  overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
 
 .project-card__meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
   margin-top: auto;
   color: var(--text-muted);
   font-size: 12px;
+  line-height: 1.5;
+}
+
+.project-card__meta > * {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .project-card__tag {
@@ -440,6 +452,11 @@ onMounted(() => {
   background: var(--surface-hover);
   color: var(--text);
   font-weight: 500;
+}
+
+.project-card__tag--self {
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 @media (prefers-reduced-motion: reduce) {

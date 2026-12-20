@@ -928,7 +928,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
           model_id: modelId,
           session_id: sessionId,
           ...(skill ? { skill_id: skill.id } : {}),
-          ...(activeFile && skill?.context.includes('active_file') ? { active_file: activeFile } : {}),
+          ...(activeFile ? { active_file: activeFile } : {}),
           ...(editServerId ? { edit_message_id: editServerId } : {}),
         },
         onEvent,

@@ -10,7 +10,10 @@ import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileS
 import path from 'node:path'
 
 import { settings } from '../../config.js'
+import { clipOutput, summarizeOutput } from '../../lib/output.js'
 import type { CommandResult, ProcessRunner } from '../execution/index.js'
+import { isSelfProject } from '../projects.js'
+import { runSelfCheck } from '../selfcheck.js'
 import * as terminalService from '../terminal/index.js'
 import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
 import { backupFile } from './checkpoints.js'
@@ -357,6 +360,55 @@ export const TOOL_DEFS: Dict[] = [
   {
     type: 'function',
     function: {
+      name: 'self_check',
+      description:
+        'Validate changes to MonthDev itself (the built-in self-hosted project): backend typecheck, isolated build, boot the changed backend as an isolated shadow instance on a temporary port and data dir and smoke-test /api/health, /api/projects and /api/agents, then build the frontend. Use after editing this project, especially after Backend changes. It does not restart the running instance and may take 1-3 minutes.',
+      parameters: {
+        type: 'object',
+        properties: {
+          scope: {
+            type: 'string',
+            enum: ['all', 'backend', 'frontend'],
+            description: 'Which checks to run, default all',
+          },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'todo_write',
+      description:
+        'Maintain a concise task checklist for multi-step work (3+ steps). Send the complete list every time; it replaces the previous one. Keep at most one item in_progress. Mark items completed immediately as you finish them. Use for planning and progress, not for trivial single-step tasks.',
+      parameters: {
+        type: 'object',
+        properties: {
+          todos: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 20,
+            items: {
+              type: 'object',
+              properties: {
+                text: { type: 'string', description: 'Short task description' },
+                status: {
+                  type: 'string',
+                  enum: ['pending', 'in_progress', 'completed'],
+                },
+              },
+              required: ['text', 'status'],
+            },
+          },
+        },
+        required: ['todos'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'finish',
       description: 'Finish the run with a handoff summary and next steps.',
       parameters: {
@@ -393,6 +445,8 @@ export const TOOL_META: Record<string, [string, string]> = {
   search_runs: ['search', '搜索历史运行'],
   update_acceptance: ['test', '更新验收项'],
   record_decision: ['read', '记录决策'],
+  self_check: ['test', '自举校验'],
+  todo_write: ['plan', '更新任务清单'],
   finish: ['test', '完成任务'],
 }
 
@@ -828,6 +882,59 @@ function buildUnifiedDiff(oldText: string, newText: string, file: string, contex
   return lines
 }
 
+function lineNumberOf(text: string, index: number): number {
+  let line = 1
+  for (let cursor = 0; cursor < index && cursor < text.length; cursor += 1) {
+    if (text.charCodeAt(cursor) === 10) line += 1
+  }
+  return line
+}
+
+function occurrenceLineNumbers(text: string, needle: string, limit = 8): number[] {
+  const lines: number[] = []
+  let from = 0
+  while (lines.length < limit) {
+    const index = text.indexOf(needle, from)
+    if (index === -1) break
+    lines.push(lineNumberOf(text, index))
+    from = index + Math.max(1, needle.length)
+  }
+  return lines
+}
+
+function normalizeNewlines(text: string, eol: '\r\n' | '\n'): string {
+  return text.replace(/\r\n|\r|\n/g, '\n').replace(/\n/g, eol)
+}
+
+/** 未匹配时给出文件中最接近 old_text 首行的位置与真实片段，帮助模型重新定位。 */
+function buildPatchMissHint(fileText: string, oldText: string): string {
+  const fileLines = fileText.replace(/\r\n|\r/g, '\n').split('\n')
+  const oldLines = oldText
+    .replace(/\r\n|\r/g, '\n')
+    .split('\n')
+    .map((line) => line.trimEnd())
+  const anchor = oldLines.find((line) => line.trim().length > 0)?.trim() ?? ''
+  if (!anchor) return ''
+  const candidates: number[] = []
+  for (let index = 0; index < fileLines.length; index += 1) {
+    const line = (fileLines[index] ?? '').trimEnd()
+    if (line.trim() === anchor || line.trimEnd().endsWith(anchor) || line.includes(anchor)) {
+      candidates.push(index + 1)
+      if (candidates.length >= 3) break
+    }
+  }
+  if (candidates.length === 0) return ''
+  return candidates
+    .map((lineNo) => {
+      const snippet = fileLines
+        .slice(lineNo - 1, lineNo - 1 + Math.min(Math.max(oldLines.length, 1), 4))
+        .join('\n')
+        .slice(0, 240)
+      return `可能位置：第 ${lineNo} 行附近，文件实际内容：\n${snippet}`
+    })
+    .join('\n')
+}
+
 function buildDiff(
   oldText: string,
   newText: string,
@@ -1194,16 +1301,49 @@ export async function executeTool(
       const newText = String(args.new_text ?? '')
       if (!oldText) throw new ToolError('old_text 不能为空')
       const old = readText(target)
-      const occurrences = old.split(oldText).length - 1
-      if (occurrences !== 1) throw new ToolError(`old_text 出现 ${occurrences} 次，必须唯一匹配`)
-      const content = old.replace(oldText, newText)
+
+      let needle = oldText
+      let normalized = false
+      let occurrences = old.split(needle).length - 1
+      // 仅换行符风格不一致时自动按文件换行符归一化后再匹配
+      if (occurrences === 0) {
+        const eol: '\r\n' | '\n' = old.includes('\r\n') ? '\r\n' : '\n'
+        const candidate = normalizeNewlines(oldText, eol)
+        if (candidate !== oldText && old.split(candidate).length - 1 === 1) {
+          needle = candidate
+          occurrences = 1
+          normalized = true
+        }
+      }
+      if (occurrences === 0) {
+        const hint = buildPatchMissHint(old, oldText)
+        throw new ToolError(
+          [
+            'old_text 未在文件中找到。',
+            ...(hint ? [hint] : []),
+            '请先 read_file 读取目标行，确认缩进、空行与精确内容后再缩小 old_text 重试；连续两次失败请换更小片段或改用 write_file。',
+          ].join('\n')
+        )
+      }
+      if (occurrences > 1) {
+        const lines = occurrenceLineNumbers(old, needle, 8)
+        throw new ToolError(
+          `old_text 出现 ${occurrences} 次（行：${lines.join('、')}${occurrences > lines.length ? ' 等' : ''}），必须唯一匹配。请补充上下文行使其唯一，或改用 write_file。`
+        )
+      }
+      const content = old.replace(needle, () => newText)
       checkpointBeforeWrite(ctx, target)
       writeFileSync(target, content, 'utf8')
       const relative = relativePath(ctx.root, target)
       ctx.changed_files.add(relative)
       const { diff, additions, deletions } = buildDiff(old, content, relative)
       return toolOutcome({
-        result: { path: relative, additions, deletions },
+        result: {
+          path: relative,
+          additions,
+          deletions,
+          ...(normalized ? { note: 'old_text 的换行符已按文件风格自动归一化' } : {}),
+        },
         tool,
         title,
         summary: `${relative} +${additions} −${deletions}`,
@@ -1247,14 +1387,17 @@ export async function executeTool(
       )
       const result = await ctx.runner.run(command, cwd, timeout, ctx.signal)
       if (ctx.signal?.aborted) throw new ToolError('命令已停止')
-      const output = textLines(`${result.stdout}\n${result.stderr}`.trim())
+      const summary = summarizeOutput(result.stdout, result.stderr)
+      const output = summary.excerpt ? summary.excerpt.split(/\r\n|\r|\n/) : []
       return toolOutcome({
         result: {
           command,
           cwd: relativePath(ctx.root, cwd) || '.',
           exit_code: result.exit_code,
-          stdout: result.stdout,
-          stderr: result.stderr,
+          stdout: clipOutput(result.stdout),
+          stderr: clipOutput(result.stderr),
+          error_lines: summary.error_lines,
+          excerpt: summary.excerpt,
           timed_out: result.timed_out,
         },
         tool,
@@ -1546,6 +1689,70 @@ export async function executeTool(
         title,
         summary: decisionTitle,
         detail: { output: [content] },
+      })
+    }
+
+    if (name === 'self_check') {
+      if (!isSelfProject(ctx.project_id)) {
+        throw new ToolError('self_check 只能在 MonthDev 自身项目中使用')
+      }
+      const rawScope = String(args.scope ?? 'all').trim().toLowerCase()
+      const scope = rawScope === 'backend' || rawScope === 'frontend' ? rawScope : 'all'
+      const result = await runSelfCheck(ctx.root, { scope, signal: ctx.signal })
+      const failed = result.steps.filter((step) => !step.ok)
+      const output = result.steps.flatMap((step) => [
+        `${step.ok ? '[通过]' : '[失败]'} ${step.name} · ${step.command}${step.timed_out ? ' · 超时' : ''}`,
+        ...(step.output ? [step.output] : []),
+      ])
+      return toolOutcome({
+        result: {
+          passed: result.passed,
+          steps: result.steps.map((step) => ({
+            name: step.name,
+            ok: step.ok,
+            exit_code: step.exit_code,
+            timed_out: step.timed_out,
+            duration_ms: step.duration_ms,
+            output: clipOutput(step.output, 3500),
+          })),
+        },
+        tool,
+        title,
+        summary: result.passed
+          ? '自举校验全部通过'
+          : `自举校验未通过：${failed.map((step) => step.name).join('、') || '无可用检查项'}`,
+        detail: { output },
+        state: result.passed ? 'done' : 'error',
+      })
+    }
+
+    if (name === 'todo_write') {
+      const raw = Array.isArray(args.todos) ? (args.todos as unknown[]) : []
+      if (raw.length === 0) throw new ToolError('todos 必须是非空数组')
+      if (raw.length > 20) throw new ToolError('todos 最多 20 项')
+      const allowed = new Set(['pending', 'in_progress', 'completed'])
+      const todos = raw.map((item, index) => {
+        const value = (item ?? {}) as Dict
+        const text = String(value.text ?? '').trim()
+        if (!text) throw new ToolError(`第 ${index + 1} 项缺少 text`)
+        const status = String(value.status ?? 'pending')
+        return {
+          text: text.slice(0, 200),
+          status: allowed.has(status) ? status : 'pending',
+        }
+      })
+      const completed = todos.filter((item) => item.status === 'completed').length
+      const lines = todos.map((item) => {
+        const mark = item.status === 'completed' ? '☑' : item.status === 'in_progress' ? '◐' : '☐'
+        return `${mark} ${item.text}`
+      })
+      return toolOutcome({
+        result: { ok: true, total: todos.length, completed, todos },
+        tool,
+        title,
+        summary: `${completed}/${todos.length} 已完成`,
+        detail: { output: lines },
+        state: 'done',
       })
     }
 
