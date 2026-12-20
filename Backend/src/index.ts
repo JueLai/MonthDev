@@ -45,10 +45,14 @@ for (const stale of orphanRuns) {
 
 async function shutdown(signal: string): Promise<void> {
   app.log.info(`收到 ${signal}，正在关闭`)
+  // 兜底：优雅关闭若被长连接等内容卡住，也不允许拖住进程（否则自举重启无法生效）
+  setTimeout(() => process.exit(0), 3000)
   try {
     await shutdownAll()
     await shutdownApiTests()
     await app.close()
+  } catch (error) {
+    app.log.warn({ err: error }, `${signal} 关闭过程中出错，继续退出`)
   } finally {
     closeDatabase()
   }

@@ -26,6 +26,9 @@ export async function buildApp(): Promise<FastifyInstance> {
     logger: { level: settings.debug ? 'debug' : 'info' },
     // 写文件接口的请求体包含整段文件内容，默认 1MB 不够
     bodyLimit: Math.max(settings.maxFileSize * 4, 16 * 1024 * 1024),
+    // 关闭时直接断开所有连接：文件树监听等 SSE 长连接会让 app.close() 一直等待，
+    // 导致自举重启时后端进程退不掉
+    forceCloseConnections: true,
   })
 
   await app.register(cors, {
