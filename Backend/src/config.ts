@@ -93,6 +93,7 @@ const EnvSchema = z.object({
   CHAT_CONTEXT_TOOL_RESULT_TOKENS: z.coerce.number().int().positive().default(8000),
   CHAT_CONTEXT_KEEP_TOOL_RESULTS: z.coerce.number().int().min(0).default(3),
   CHAT_CONTEXT_KEEP_IMAGE_TURNS: z.coerce.number().int().min(0).default(2),
+  CHAT_CONTEXT_IMAGE_TOKEN_BUDGET: z.coerce.number().int().min(0).default(24000),
   CHAT_CONTEXT_KEEP_RECENT_RATIO: z.coerce.number().min(0.1).max(0.6).default(0.35),
   CHAT_CONTEXT_SUMMARY_TOKENS: z.coerce.number().int().positive().default(2048),
 })
@@ -195,6 +196,7 @@ export const settings = {
   chatContextToolResultTokens: parsed.CHAT_CONTEXT_TOOL_RESULT_TOKENS,
   chatContextKeepToolResults: parsed.CHAT_CONTEXT_KEEP_TOOL_RESULTS,
   chatContextKeepImageTurns: parsed.CHAT_CONTEXT_KEEP_IMAGE_TURNS,
+  chatContextImageTokenBudget: parsed.CHAT_CONTEXT_IMAGE_TOKEN_BUDGET,
   chatContextKeepRecentRatio: parsed.CHAT_CONTEXT_KEEP_RECENT_RATIO,
   chatContextSummaryTokens: parsed.CHAT_CONTEXT_SUMMARY_TOKENS,
 }

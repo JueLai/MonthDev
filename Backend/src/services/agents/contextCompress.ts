@@ -204,20 +204,48 @@ function estimateHistoryItemTokens(item: HistoryItem): number {
 }
 
 /**
- * 历史消息转模型消息：
- * 只保留最近若干轮用户消息的图片，更早的图片替换为文字占位；同时按字符上限截断。
+ * 选择历史中保留原图的用户消息。
+ * 默认「追加式」：已有图片一律保留，历史只追加不改写，前缀缓存可以持续命中；
+ * 只有图片估算 token 超过预算时才批量回收较旧图片（滞回：一次回收到预算的一半，避免每轮都改写）。
  */
-export function historyToMessages(history: HistoryItem[]): Dict[] {
-  const keepImages = new Set<number>()
+function selectKeptImageSeqs(history: HistoryItem[]): Set<number> {
+  const kept = new Set<number>()
+  const withImages = history.filter((item) => item.role === 'user' && item.images.length > 0)
+  if (withImages.length === 0) return kept
+
+  // 记忆下限：最近若干轮用户消息的图片无条件保留
+  const floor = new Set<number>()
   let userTurns = 0
   for (let index = history.length - 1; index >= 0; index -= 1) {
     const item = history[index]
     if (!item || item.role !== 'user') continue
     userTurns += 1
-    if (userTurns <= settings.chatContextKeepImageTurns && item.images.length > 0) {
-      keepImages.add(item.seq)
+    if (userTurns <= settings.chatContextKeepImageTurns) floor.add(item.seq)
+  }
+
+  const totalTokens = withImages.reduce((sum, item) => sum + item.images.length, 0) * IMAGE_TOKEN_ESTIMATE
+  const budget = settings.chatContextImageTokenBudget
+  const cap = totalTokens <= budget ? totalTokens : Math.floor(budget / 2)
+
+  let acc = 0
+  for (let index = withImages.length - 1; index >= 0; index -= 1) {
+    const item = withImages[index]
+    if (!item) continue
+    const cost = item.images.length * IMAGE_TOKEN_ESTIMATE
+    if (floor.has(item.seq) || acc + cost <= cap) {
+      kept.add(item.seq)
+      acc += cost
     }
   }
+  return kept
+}
+
+/**
+ * 历史消息转模型消息：
+ * 按 selectKeptImageSeqs 决定哪些图片保留原图，被回收的替换为文字占位；同时按字符上限截断。
+ */
+export function historyToMessages(history: HistoryItem[]): Dict[] {
+  const keepImages = selectKeptImageSeqs(history)
 
   const messages: Dict[] = []
   for (const item of history) {
