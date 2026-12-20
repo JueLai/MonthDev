@@ -14,7 +14,7 @@ import path from 'node:path'
 import { settings } from '../config.js'
 import { HttpError } from '../lib/errors.js'
 import { relativeTo, resolveWithin, validateName } from '../lib/paths.js'
-import { projectPath, refreshProject } from './projects.js'
+import { isSelfProject, projectPath, refreshProject, SELF_IGNORED_DIRS } from './projects.js'
 
 export function resolvePath(projectId: string, relative: string): string {
   const root = projectPath(projectId)
@@ -102,6 +102,7 @@ export interface TreeNode {
 
 export async function buildTree(projectId: string): Promise<TreeNode[]> {
   const root = projectPath(projectId)
+  const self = isSelfProject(projectId)
   const budget = { count: 0 }
 
   async function walk(current: string, relative: string, depth: number): Promise<TreeNode[]> {
@@ -121,6 +122,10 @@ export async function buildTree(projectId: string): Promise<TreeNode[]> {
       const { entry } = item
 
       if (entry.isDirectory() && settings.ignoredDirs.includes(entry.name)) continue
+      // 自身项目不展示工作区里的其他项目、运行数据与本地配置
+      if (entry.isDirectory() && self && relative === '' && SELF_IGNORED_DIRS.includes(entry.name)) {
+        continue
+      }
       if (entry.isFile() && ['.pyc', '.log'].includes(path.extname(entry.name).toLowerCase())) {
         continue
       }

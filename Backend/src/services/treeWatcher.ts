@@ -4,7 +4,7 @@ import { statSync, watch, type FSWatcher } from 'node:fs'
 import path from 'node:path'
 
 import { settings } from '../config.js'
-import { projectPath } from './projects.js'
+import { isSelfProject, projectPath, SELF_IGNORED_DIRS } from './projects.js'
 
 const DEBOUNCE_MS = 300
 
@@ -17,9 +17,11 @@ interface ProjectWatch {
 const watches = new Map<string, ProjectWatch>()
 
 /** 忽略不进入文件树的目录与文件，避免依赖安装、日志写入等触发刷新。 */
-function isIgnored(relative: string): boolean {
+function isIgnored(relative: string, self = false): boolean {
   if (!relative) return false
   const segments = relative.split(/[\\/]/).filter(Boolean)
+  const top = segments[0]
+  if (self && top && SELF_IGNORED_DIRS.includes(top)) return true
   if (segments.some((segment) => settings.ignoredDirs.includes(segment))) return true
   const extension = path.extname(relative).toLowerCase()
   return extension === '.pyc' || extension === '.log'
@@ -56,10 +58,11 @@ function closeWatchers(entry: ProjectWatch): void {
 }
 
 function openWatchers(projectId: string, root: string, entry: ProjectWatch): void {
+  const self = isSelfProject(projectId)
   try {
     const watcher = watch(root, { recursive: true }, (eventType, filename) => {
       const relative = filename?.toString() ?? ''
-      if (!relative || isIgnored(relative)) return
+      if (!relative || isIgnored(relative, self)) return
       if (isContentOnlyChange(root, relative, eventType)) return
       notifyLater(entry)
     })

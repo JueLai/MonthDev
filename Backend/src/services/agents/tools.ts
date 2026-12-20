@@ -12,7 +12,7 @@ import path from 'node:path'
 import { settings } from '../../config.js'
 import { clipOutput, summarizeOutput } from '../../lib/output.js'
 import type { CommandResult, ProcessRunner } from '../execution/index.js'
-import { isSelfProject } from '../projects.js'
+import { isSelfProject, SELF_IGNORED_DIRS } from '../projects.js'
 import { runSelfCheck } from '../selfcheck.js'
 import * as terminalService from '../terminal/index.js'
 import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
@@ -965,8 +965,9 @@ function buildDiff(
 
 // ---------------------------------------------------------------- 文件遍历
 
-function walkFiles(start: string): string[] {
+function walkFiles(start: string, selfRoot = false): string[] {
   const files: string[] = []
+  const base = path.resolve(start)
 
   const walk = (dir: string): void => {
     let entries
@@ -978,11 +979,13 @@ function walkFiles(start: string): string[] {
       return
     }
 
+    const atRoot = selfRoot && path.resolve(dir) === base
     for (const entry of entries) {
       if (files.length >= 5000) return
       const target = path.join(dir, entry.name)
       if (entry.isDirectory()) {
         if (IGNORED_DIRS.has(entry.name)) continue
+        if (atRoot && SELF_IGNORED_DIRS.includes(entry.name)) continue
         walk(target)
       } else if (!isSensitive(target)) {
         files.push(target)
@@ -1100,6 +1103,7 @@ export async function executeTool(
       }
       const depth = Math.max(1, Math.min(Number(args.depth ?? 0) || 2, 4))
       const lines: string[] = []
+      const selfProject = isSelfProject(ctx.project_id)
 
       const walk = (current: string, level: number): void => {
         if (level > depth || lines.length >= 200) return
@@ -1120,10 +1124,12 @@ export async function executeTool(
               : 0
         })
 
+        const atProjectRoot = path.resolve(current) === path.resolve(ctx.root)
         for (const entry of entries) {
           const child = path.join(current, entry.name)
           if (entry.isDirectory()) {
             if (IGNORED_DIRS.has(entry.name)) continue
+            if (selfProject && atProjectRoot && SELF_IGNORED_DIRS.includes(entry.name)) continue
             lines.push(`${relativePath(ctx.root, child)}/`)
             walk(child, level + 1)
           } else {
@@ -1231,8 +1237,9 @@ export async function executeTool(
       const glob = String(args.glob ?? '').trim()
       const matcher = glob ? globToRegExp(glob) : null
       const matches: Dict[] = []
+      const selfRoot = isSelfProject(ctx.project_id) && path.resolve(start) === path.resolve(ctx.root)
 
-      for (const file of walkFiles(start)) {
+      for (const file of walkFiles(start, selfRoot)) {
         if (matcher) {
           const name = path.basename(file)
           const relative = relativePath(ctx.root, file)

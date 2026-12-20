@@ -6,7 +6,7 @@ import { settings } from '../config.js'
 import { HttpError } from '../lib/errors.js'
 import { defaultBranch, git } from '../lib/git.js'
 import { normalizeRelative, resolveWithin } from '../lib/paths.js'
-import { projectPath } from './projects.js'
+import { isSelfProject, projectPath, SELF_IGNORED_DIRS } from './projects.js'
 
 const MAX_SCAN_DIRS = 20000
 
@@ -49,6 +49,7 @@ export async function scanProject(
   projectId: string
 ): Promise<{ repos: string[]; ignores: string[] }> {
   const root = projectPath(projectId)
+  const self = isSelfProject(projectId)
   const repos: string[] = []
   const ignores: string[] = []
   let visited = 0
@@ -75,6 +76,8 @@ export async function scanProject(
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       if (settings.ignoredDirs.includes(entry.name)) continue
+      // 自身项目的仓库根包含本地工作区与运行数据，不把里面的其他仓库算进来
+      if (self && relative === '' && SELF_IGNORED_DIRS.includes(entry.name)) continue
       await walk(path.join(dir, entry.name))
     }
   }

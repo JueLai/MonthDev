@@ -22,8 +22,8 @@ import {
 /** 内置自举项目：直接指向当前运行的 MonthDev 仓库根目录 */
 export const SELF_PROJECT_ID = 'monthdev-self'
 export const SELF_PROJECT_SOURCE = 'self'
-/** 自身项目统计时忽略的本地运行目录，避免把其他项目与数据目录算进去 */
-const SELF_SCAN_IGNORED = ['WorkSpace', 'data', 'Env', '.selfcheck-dist', '.trae', '.screenshots']
+/** 自身项目顶层需要忽略的本地目录：其他项目、运行时数据与本地配置不属于 MonthDev 仓库内容 */
+export const SELF_IGNORED_DIRS = ['WorkSpace', 'data', 'Env', '.selfcheck-dist', '.trae', '.screenshots']
 
 export const EXTENSION_LANGUAGES: Record<string, string> = {
   ts: 'TypeScript',
@@ -239,7 +239,7 @@ export async function refreshProject(projectId: string): Promise<ProjectDto> {
   let language = row.language
   let files = row.files
   if (statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
-    const stats = await scanStats(root, self ? SELF_SCAN_IGNORED : [])
+    const stats = await scanStats(root, self ? SELF_IGNORED_DIRS : [])
     language = stats.language
     files = stats.files
   }

@@ -5,7 +5,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { settings } from '../config.js'
-import { EXTENSION_LANGUAGES, projectPath } from './projects.js'
+import { EXTENSION_LANGUAGES, isSelfProject, projectPath, SELF_IGNORED_DIRS } from './projects.js'
 
 const CONFIG_RELATIVE = '.monthdev/size.json'
 const MAX_FILES = 60_000
@@ -149,7 +149,12 @@ async function fileLines(target: string, size: number): Promise<number | null> {
   }
 }
 
-async function scan(root: string, config: SizeConfig, excludes: Set<string>): Promise<ProjectStats> {
+async function scan(
+  root: string,
+  config: SizeConfig,
+  excludes: Set<string>,
+  topLevelIgnores: string[] = []
+): Promise<ProjectStats> {
   const started = Date.now()
   const languages = new Map<string, LanguageStat>()
   let totalBytes = 0
@@ -185,6 +190,8 @@ async function scan(root: string, config: SizeConfig, excludes: Set<string>): Pr
 
       if (entry.isDirectory()) {
         if (isExcluded(entry.name, childRelative, excludes)) continue
+        // 自身项目不统计工作区中的其他项目与运行时数据
+        if (relative === '' && topLevelIgnores.includes(entry.name)) continue
         await walk(path.join(directory, entry.name), childRelative)
         continue
       }
@@ -243,7 +250,12 @@ export async function getProjectStats(projectId: string, force = false): Promise
   if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.data
 
   const { config } = readConfig(root)
-  const stats = await scan(root, config, effectiveExcludes(config))
+  const stats = await scan(
+    root,
+    config,
+    effectiveExcludes(config),
+    isSelfProject(projectId) ? SELF_IGNORED_DIRS : []
+  )
   cache.set(projectId, { at: Date.now(), data: stats })
   return stats
 }
