@@ -261,11 +261,9 @@ function cleanRefs(refs: string[]) {
           <span
             v-if="commit.pushed !== null"
             class="commit__push"
-            :class="commit.pushed ? 'is-pushed' : 'is-pending'"
-            :title="commit.pushed ? '已推送到远端' : '尚未推送到远端'"
-          >
-            {{ commit.pushed ? '已推送' : '未推送' }}
-          </span>
+            :class="commit.pushed ? 'is-remote' : 'is-local'"
+            :title="commit.pushed ? '已推送到远程仓库' : '仅本地提交，尚未推送到远程'"
+          ></span>
           <span class="commit__time">{{ formatRelativeTime(commit.authored_at) }}</span>
         </span>
         <span v-else class="commit__main">
@@ -278,11 +276,9 @@ function cleanRefs(refs: string[]) {
             <span
               v-if="commit.pushed !== null"
               class="commit__push"
-              :class="commit.pushed ? 'is-pushed' : 'is-pending'"
-              :title="commit.pushed ? '已推送到远端' : '尚未推送到远端'"
-            >
-              {{ commit.pushed ? '已推送' : '未推送' }}
-            </span>
+              :class="commit.pushed ? 'is-remote' : 'is-local'"
+              :title="commit.pushed ? '已推送到远程仓库' : '仅本地提交，尚未推送到远程'"
+            ></span>
             <span class="commit__time">{{ formatRelativeTime(commit.authored_at) }}</span>
           </span>
         </span>
@@ -521,24 +517,21 @@ function cleanRefs(refs: string[]) {
   flex-shrink: 0;
 }
 
-/* 推送状态：未推送用警示色，已推送保持低调 */
+/* 推送状态圆点：蓝色 = 仅本地提交，绿色 = 已推送到远程 */
 .commit__push {
   flex-shrink: 0;
-  padding: 0 5px;
-  border-radius: 3px;
-  font-size: 10px;
-  line-height: 15px;
-  white-space: nowrap;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 
-.commit__push.is-pending {
-  background: var(--warning-soft);
-  color: var(--warning);
+.commit__push.is-remote {
+  background: var(--success);
 }
 
-.commit__push.is-pushed {
-  background: var(--surface-muted);
-  color: var(--text-subtle);
+.commit__push.is-local {
+  background: var(--accent);
 }
 
 .commit__main {
