@@ -6,6 +6,7 @@ import {
   ChevronDown,
   FileText,
   LoaderCircle,
+  MessageCircleQuestionMark,
   Scissors,
   Search,
   Square,
@@ -93,13 +94,22 @@ function toolIcon(tool: string) {
   if (tool === 'search') return Search
   if (tool === 'write') return SquarePen
   if (tool === 'delete') return Trash2
+  if (tool === 'question') return MessageCircleQuestionMark
   return FileText
 }
 
-/** 是否包含可折叠的下发输出（命令、输出日志或改动差异） */
+/** ask_user 工具的问答状态，存在时在工具卡片内渲染交互问答面板 */
+const questionState = computed(() => {
+  const block = props.block
+  if (block.type !== 'tool') return null
+  return block.question ?? null
+})
+
+/** 是否包含可折叠的下发输出（命令、输出日志或改动差异）；问答内容单独渲染，不重复展示 */
 const hasDetail = computed(() => {
   const block = props.block
   if (block.type !== 'tool') return false
+  if (block.question) return false
   const detail = block.detail
   return Boolean(detail?.command || detail?.output?.length || detail?.diff?.length)
 })
@@ -316,6 +326,38 @@ watch(
         >
           拒绝
         </button>
+      </div>
+    </div>
+
+    <div
+      v-if="questionState && questionState.state !== 'pending'"
+      class="ai-chat__question"
+    >
+      <div
+        v-for="(item, qIndex) in questionState.questions"
+        :key="qIndex"
+        class="ai-chat__question-item"
+      >
+        <div class="ai-chat__question-head">
+          <span v-if="item.header" class="ai-chat__question-tag">{{ item.header }}</span>
+          <span class="ai-chat__question-text">{{ item.question }}</span>
+        </div>
+
+        <div v-if="questionState.state === 'answered'" class="ai-chat__question-result">
+          <span
+            v-for="(answer, aIndex) in questionState.answers[qIndex] ?? []"
+            :key="aIndex"
+            class="ai-chat__question-answer-chip"
+          >
+            {{ answer }}
+          </span>
+          <span v-if="!questionState.answers[qIndex]?.length" class="ai-chat__question-muted">
+            未回答
+          </span>
+        </div>
+        <div v-else class="ai-chat__question-result">
+          <span class="ai-chat__question-muted">已取消回答</span>
+        </div>
       </div>
     </div>
 
@@ -774,6 +816,70 @@ watch(
 
 .ai-chat__reject:hover {
   background: var(--danger-soft);
+}
+
+/* ask_user 问答结果：交互弹窗位于输入框上方，这里只展示已提交的回答 */
+.ai-chat__question {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.ai-chat__question-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ai-chat__question-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ai-chat__question-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.ai-chat__question-text {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.ai-chat__question-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ai-chat__question-answer-chip {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.ai-chat__question-muted {
+  color: var(--text-subtle);
+  font-size: 11.5px;
 }
 
 .ai-chat__cmd,

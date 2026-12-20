@@ -51,6 +51,11 @@ const ModelTestSchema = z.object({
 
 const ApprovalSchema = z.object({ approved: z.boolean() })
 
+const QuestionAnswersSchema = z.object({
+  answers: z.array(z.array(z.string().max(2000)).max(10)).max(8).default([]),
+  canceled: z.boolean().default(false),
+})
+
 const ImageSchema = z.string().max(8_000_000)
 
 const ReferenceSchema = z.object({
@@ -251,6 +256,13 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     const { approvalId } = request.params as { approvalId: string }
     const body = parseBody(ApprovalSchema, request.body ?? {})
     chatService.resolveApproval(approvalId, body.approved)
+    return reply.code(204).send()
+  })
+
+  app.post('/chat/questions/:questionId', async (request, reply) => {
+    const { questionId } = request.params as { questionId: string }
+    const body = parseBody(QuestionAnswersSchema, request.body ?? {})
+    chatService.resolveQuestion(questionId, body.answers, body.canceled)
     return reply.code(204).send()
   })
 

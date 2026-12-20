@@ -244,6 +244,57 @@ export const TOOL_DEFS: Dict[] = [
   {
     type: 'function',
     function: {
+      name: 'ask_user',
+      description:
+        'Ask the user clarifying questions with selectable options and wait for their answers. Use when requirements are ambiguous or there are multiple reasonable approaches (e.g. framework, database, naming, scope). Each question has a type: single (default, pick one option), multi (pick multiple options at once), or plan (large free-form text box for the user to describe a plan, requirements or ideas; options are not needed). Users may also type a custom answer for single/multi, and may skip any or all questions and submit, in which case selected will be empty: treat unanswered questions as no preference and proceed with a reasonable default. Do not use for things you can determine by reading the codebase.',
+      parameters: {
+        type: 'object',
+        properties: {
+          questions: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 4,
+            description: 'Questions to ask, 1-4 items',
+            items: {
+              type: 'object',
+              properties: {
+                question: { type: 'string', description: 'The complete question to ask' },
+                header: {
+                  type: 'string',
+                  description: 'Short label shown as a chip, max 12 chars, e.g. 数据库',
+                },
+                type: {
+                  type: 'string',
+                  enum: ['single', 'multi', 'plan'],
+                  description:
+                    'Question type: single = pick one option (default); multi = pick multiple options (use for "choose all that apply", required features, etc.); plan = large free-form text box, no options, use when asking the user to describe a plan, requirements or ideas freely',
+                },
+                options: {
+                  type: 'array',
+                  maxItems: 4,
+                  description:
+                    'Selectable options for single/multi questions, 2-4 recommended; omit for plan questions. Users can still type a custom answer for single/multi',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      label: { type: 'string', description: 'Option label, 1-5 words' },
+                      description: { type: 'string', description: 'Short explanation of the option' },
+                    },
+                    required: ['label'],
+                  },
+                },
+              },
+              required: ['question'],
+            },
+          },
+        },
+        required: ['questions'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'git_status',
       description: 'Show git status --short for the workspace.',
       parameters: { type: 'object', properties: {}, required: [] },
@@ -336,6 +387,7 @@ export const TOOL_META: Record<string, [string, string]> = {
   read_terminal: ['command', '读取终端'],
   list_terminals: ['read', '终端列表'],
   close_terminal: ['command', '关闭终端'],
+  ask_user: ['question', '询问用户'],
   git_status: ['command', 'Git 状态'],
   git_diff: ['command', 'Git 差异'],
   search_runs: ['search', '搜索历史运行'],
@@ -402,6 +454,62 @@ export class ToolError extends Error {
     super(message)
     this.name = 'ToolError'
   }
+}
+
+export type AskUserQuestionType = 'single' | 'multi' | 'plan'
+
+export interface AskUserQuestionInput {
+  question: string
+  header?: string
+  /** single 单选 / multi 多选 / plan 规划自由文本 */
+  type: AskUserQuestionType
+  /** 兼容旧字段，type 为 multi 时同步置为 true */
+  multi_select?: boolean
+  options: Array<{ label: string; description?: string }>
+}
+
+/** 清洗 ask_user 的问题参数，非法结构抛 ToolError。 */
+export function normalizeQuestions(raw: unknown): AskUserQuestionInput[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new ToolError('questions 必须是非空数组')
+  }
+  if (raw.length > 4) throw new ToolError('一次最多询问 4 个问题')
+
+  return raw.map((item, index) => {
+    const value = (item ?? {}) as Dict
+    const question = String(value.question ?? '').trim()
+    if (!question) throw new ToolError(`第 ${index + 1} 个问题缺少 question`)
+
+    const header = String(value.header ?? '').trim().slice(0, 24)
+    const rawType = String(value.type ?? '').trim().toLowerCase()
+    let type: AskUserQuestionType = 'single'
+    if (rawType === 'plan' || rawType === 'textarea' || rawType === 'free') {
+      type = 'plan'
+    } else if (rawType === 'multi' || rawType === 'multiple' || value.multi_select) {
+      type = 'multi'
+    }
+
+    const options: Array<{ label: string; description?: string }> = []
+    // 规划问答只使用大文本框，忽略多余的选项
+    if (type !== 'plan' && Array.isArray(value.options)) {
+      for (const option of value.options) {
+        const obj = (option ?? {}) as Dict
+        const label = String(obj.label ?? '').trim().slice(0, 80)
+        if (!label) continue
+        const description = String(obj.description ?? '').trim().slice(0, 300)
+        options.push(description ? { label, description } : { label })
+        if (options.length >= 4) break
+      }
+    }
+
+    return {
+      question: question.slice(0, 500),
+      ...(header ? { header } : {}),
+      type,
+      ...(type === 'multi' ? { multi_select: true } : {}),
+      options,
+    }
+  })
 }
 
 export interface ToolContext {
@@ -1462,6 +1570,11 @@ export async function executeTool(
         next_steps: ctx.next_steps,
         open_questions: ctx.open_questions,
       })
+    }
+
+    if (name === 'ask_user') {
+      // ask_user 需要前端交互，由代码页对话循环单独处理
+      throw new ToolError('ask_user 只能在代码页 AI 对话中使用')
     }
 
     throw new ToolError(`未知工具：${name}`)

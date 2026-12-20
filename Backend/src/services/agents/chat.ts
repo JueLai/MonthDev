@@ -30,13 +30,26 @@ import { buildChatPrompt, buildSkillPromptSection } from './prompts.js'
 import { checkCommandPolicy } from './commandPolicy.js'
 import { buildRulesPromptSection } from '../rules/loader.js'
 import { OpenAICompatibleProvider } from './providers.js'
-import { TOOL_DEFS, TOOL_META, createToolContext, executeTool } from './tools.js'
-import { type Dict, type ProviderResult, type ToolCall, type ToolOutcome } from './types.js'
+import {
+  TOOL_DEFS,
+  TOOL_META,
+  createToolContext,
+  executeTool,
+  normalizeQuestions,
+} from './tools.js'
+import {
+  toolOutcome,
+  type Dict,
+  type ProviderResult,
+  type ToolCall,
+  type ToolOutcome,
+} from './types.js'
 import { buildSkillContext } from '../skills/context.js'
 import { getSkill } from '../skills/loader.js'
 import type { SkillDef } from '../skills/types.js'
 
 const APPROVAL_TIMEOUT = 600
+const QUESTION_TIMEOUT = 600
 const PERSIST_INTERVAL = 1000
 const TITLE_TIMEOUT_MS = 10_000
 const TITLE_WAIT_MS = 2500
@@ -44,7 +57,14 @@ const TITLE_MAX_LENGTH = 20
 /** 自动摘要失败后的冷却时间，避免每轮都重复失败请求。 */
 const SUMMARY_RETRY_COOLDOWN = 60_000
 
-const CHAT_TOOLS = new Set(['list_files', 'read_file', 'search_code', 'git_status', 'git_diff'])
+const CHAT_TOOLS = new Set([
+  'list_files',
+  'read_file',
+  'search_code',
+  'git_status',
+  'git_diff',
+  'ask_user',
+])
 const TERMINAL_TOOLS = [
   'create_terminal',
   'run_in_terminal',
@@ -88,7 +108,18 @@ interface PendingApproval {
   resolve: (approved: boolean) => void
 }
 
+interface QuestionResult {
+  answers: string[][]
+  canceled: boolean
+  timeout: boolean
+}
+
+interface PendingQuestion {
+  resolve: (result: QuestionResult) => void
+}
+
 const _pending = new Map<string, PendingApproval>()
+const _questions = new Map<string, PendingQuestion>()
 /** 正在回复中的会话，避免同一会话并发写入消息。 */
 const _busySessions = new Set<string>()
 /** 会话摘要失败后的冷却截止时间，仅用于自动压缩。 */
@@ -118,11 +149,133 @@ function waitApproval(approvalId: string, signal: AbortSignal): Promise<boolean>
   })
 }
 
+/** 提交用户对 ask_user 问题的回答，取消时忽略 answers。 */
+export function resolveQuestion(questionId: string, answers: string[][], canceled: boolean): void {
+  const item = _questions.get(questionId)
+  if (!item) throw new HttpError(404, '问答请求不存在或已结束')
+  item.resolve({ answers: canceled ? [] : answers, canceled, timeout: false })
+}
+
+function waitQuestion(questionId: string, signal: AbortSignal): Promise<QuestionResult> {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (result: QuestionResult): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+      resolve(result)
+    }
+    const onAbort = (): void => finish({ answers: [], canceled: true, timeout: false })
+    const timer = setTimeout(
+      () => finish({ answers: [], canceled: true, timeout: true }),
+      QUESTION_TIMEOUT * 1000
+    )
+    signal.addEventListener('abort', onAbort, { once: true })
+    _questions.set(questionId, { resolve: finish })
+  })
+}
+
+/** 执行 ask_user：发出问题事件并挂起，等待用户在前端作答或取消。 */
+async function askUser(
+  call: ToolCall,
+  tool: string,
+  title: string,
+  emit: (event: Dict) => void,
+  signal: AbortSignal
+): Promise<ToolOutcome> {
+  const args = call.arguments ?? {}
+  if (signal.aborted) {
+    return { ...errorOutcome('对话已停止'), tool, title, summary: '已停止' }
+  }
+
+  let questions: ReturnType<typeof normalizeQuestions>
+  try {
+    questions = normalizeQuestions(args.questions)
+  } catch (error) {
+    const message = (error as Error).message
+    return {
+      ...errorOutcome(message),
+      tool,
+      title,
+      summary: message,
+      detail: { output: [message] },
+    }
+  }
+
+  const questionId = randomUUID().replace(/-/g, '').slice(0, 12)
+  emit({
+    type: 'question_required',
+    question_id: questionId,
+    id: call.id,
+    tool,
+    title,
+    summary: questions[0]?.question ?? '',
+    questions,
+  })
+
+  const result = await waitQuestion(questionId, signal)
+  _questions.delete(questionId)
+  if (!signal.aborted) {
+    emit({
+      type: 'question_result',
+      question_id: questionId,
+      answers: result.answers,
+      canceled: result.canceled,
+    })
+  }
+
+  const lines: string[] = []
+  questions.forEach((item, index) => {
+    const selected = result.answers[index] ?? []
+    lines.push(`${index + 1}. ${item.question}`)
+    lines.push(`   回答：${selected.length ? selected.join('、') : '（未回答）'}`)
+  })
+
+  if (result.canceled) {
+    const message = result.timeout ? '等待用户回答超时' : '用户取消了回答'
+    return {
+      result: { answered: false, canceled: true, timeout: result.timeout },
+      tool,
+      title,
+      summary: message,
+      detail: { output: lines.length ? [message, ...lines] : [message] },
+      state: 'done',
+      finished: false,
+      finish_summary: '',
+      verification: '',
+      next_steps: '',
+      open_questions: [],
+      progress: null,
+      acceptance: null,
+    }
+  }
+
+  return toolOutcome({
+    result: {
+      answered: true,
+      answers: questions.map((item, index) => ({
+        question: item.question,
+        selected: result.answers[index] ?? [],
+      })),
+    },
+    tool,
+    title,
+    summary: `${questions.length} 个问题已回答`,
+    detail: { output: lines },
+  })
+}
+
 function toolSummary(call: ToolCall): string {
   const args = call.arguments ?? {}
   if (call.name === 'send_terminal_input' && Array.isArray(args.keys)) {
     const keys = (args.keys as unknown[]).map((item) => String(item)).join(' ').trim()
     if (keys) return keys.slice(0, 120)
+  }
+  if (call.name === 'ask_user' && Array.isArray(args.questions)) {
+    const first = args.questions[0] as Dict | undefined
+    const question = String(first?.question ?? '').trim()
+    if (question) return question.slice(0, 120)
   }
   for (const key of ['path', 'command', 'pattern', 'query', 'title', 'session_id']) {
     const value = args[key]
@@ -229,6 +382,30 @@ function applyAssistantEvent(blocks: Dict[], event: Dict): void {
     }
     return
   }
+  if (event.type === 'question_required') {
+    const block = findToolBlock(blocks, event.id)
+    if (block) {
+      block.question = {
+        id: event.question_id,
+        state: 'pending',
+        questions: event.questions ?? [],
+        answers: [],
+      }
+      if (event.summary) block.summary = event.summary
+    }
+    return
+  }
+  if (event.type === 'question_result') {
+    for (const block of blocks) {
+      if (block.type !== 'tool') continue
+      const question = block.question as Dict | null
+      if (question && question.id === event.question_id) {
+        question.state = event.canceled ? 'canceled' : 'answered'
+        question.answers = event.answers ?? []
+      }
+    }
+    return
+  }
   if (event.type === 'context_compacted') {
     blocks.push({
       type: 'compaction',
@@ -246,6 +423,8 @@ function settleBlocks(blocks: Dict[]): void {
     if (block.state === 'running') block.state = 'stopped'
     const approval = block.approval as Dict | null
     if (approval && approval.state === 'pending') approval.state = 'canceled'
+    const question = block.question as Dict | null
+    if (question && question.state === 'pending') question.state = 'canceled'
   }
 }
 
@@ -676,6 +855,8 @@ async function runChat(options: TurnOptions): Promise<Dict> {
         let outcome: ToolOutcome
         if (call.error) {
           outcome = { ...errorOutcome(call.error), tool, title }
+        } else if (call.name === 'ask_user') {
+          outcome = await askUser(call, tool, title, emitEvent, signal)
         } else {
           const args = call.arguments ?? {}
           const commandText =

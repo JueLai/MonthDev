@@ -108,6 +108,30 @@ export interface AiDiffLine {
   text: string
 }
 
+export interface AiChatQuestionOption {
+  label: string
+  description?: string
+}
+
+export type AiChatQuestionType = 'single' | 'multi' | 'plan'
+
+export interface AiChatQuestionItem {
+  question: string
+  header?: string
+  /** single 单选 / multi 多选 / plan 规划自由文本 */
+  type?: AiChatQuestionType
+  multi_select?: boolean
+  options: AiChatQuestionOption[]
+}
+
+export interface AiChatQuestion {
+  id: string
+  state: 'pending' | 'answered' | 'canceled'
+  questions: AiChatQuestionItem[]
+  /** 与 questions 按下标对齐，每项为用户选择的标签或自定义文本 */
+  answers: string[][]
+}
+
 export interface AiToolDetail {
   path?: string
   command?: string
@@ -146,6 +170,21 @@ export type AiChatEvent =
       detail: AiToolDetail | null
     }
   | { type: 'approval_result'; approval_id: string; approved: boolean }
+  | {
+      type: 'question_required'
+      question_id: string
+      id: string
+      tool: string
+      title: string
+      summary: string
+      questions: AiChatQuestionItem[]
+    }
+  | {
+      type: 'question_result'
+      question_id: string
+      answers: string[][]
+      canceled: boolean
+    }
   | {
       type: 'context_compacted'
       scope: 'history' | 'turn'
@@ -393,4 +432,15 @@ export function streamAiChat(
 
 export function resolveAiApproval(approvalId: string, approved: boolean): Promise<void> {
   return api.post<void>(`/chat/approvals/${encodeURIComponent(approvalId)}`, { approved })
+}
+
+export function resolveAiQuestion(
+  questionId: string,
+  answers: string[][],
+  canceled = false,
+): Promise<void> {
+  return api.post<void>(`/chat/questions/${encodeURIComponent(questionId)}`, {
+    answers,
+    canceled,
+  })
 }

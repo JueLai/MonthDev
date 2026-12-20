@@ -12,6 +12,7 @@ import {
   listAiModels,
   renameAiChatSession,
   resolveAiApproval,
+  resolveAiQuestion,
   rewindAiChatSession,
   setAiChatSessionPinned,
   retryAiChat,
@@ -22,6 +23,8 @@ import {
   type AiChatEvent,
   type AiChatMessageDto,
   type AiChatMode,
+  type AiChatQuestion,
+  type AiChatQuestionItem,
   type AiChatReference,
   type AiChatRewindResult,
   type AiChatSession,
@@ -59,6 +62,8 @@ export type AiChatBlock =
       state: 'running' | 'done' | 'error' | 'stopped'
       detail: AiToolDetail | null
       approval: AiToolApproval | null
+      /** ask_user 工具的交互问答状态 */
+      question: AiChatQuestion | null
     }
 
 export interface AiChatMessage {
@@ -167,6 +172,62 @@ function normalizeApproval(raw: unknown): AiToolApproval | null {
   return { id, state }
 }
 
+/** 还原 ask_user 工具的问答状态，非法结构返回 null。 */
+function normalizeQuestion(raw: unknown): AiChatQuestion | null {
+  if (!raw || typeof raw !== 'object') return null
+  const value = raw as Record<string, unknown>
+  const id = String(value.id ?? '').trim()
+  if (!id) return null
+  const state = value.state
+  const rawQuestions = Array.isArray(value.questions) ? value.questions : []
+  const questions = rawQuestions
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null
+      const q = item as Record<string, unknown>
+      const question = String(q.question ?? '').trim()
+      if (!question) return null
+      const rawOptions = Array.isArray(q.options) ? q.options : []
+      const options = rawOptions
+        .map((option) => {
+          if (!option || typeof option !== 'object') return null
+          const opt = option as Record<string, unknown>
+          const label = String(opt.label ?? '').trim()
+          if (!label) return null
+          const description = String(opt.description ?? '').trim()
+          return description ? { label, description } : { label }
+        })
+        .filter((option): option is { label: string; description?: string } => Boolean(option))
+      const header = String(q.header ?? '').trim()
+      const rawType = String(q.type ?? '').trim().toLowerCase()
+      const type: AiChatQuestionItem['type'] =
+        rawType === 'plan'
+          ? 'plan'
+          : rawType === 'multi' || q.multi_select
+            ? 'multi'
+            : 'single'
+      return {
+        question,
+        ...(header ? { header } : {}),
+        type,
+        ...(type === 'multi' ? { multi_select: true } : {}),
+        options: type === 'plan' ? [] : options,
+      }
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+  if (!questions.length) return null
+  const answers = Array.isArray(value.answers)
+    ? value.answers.map((item) =>
+        Array.isArray(item) ? item.map((entry) => String(entry)) : [],
+      )
+    : []
+  return {
+    id,
+    state: state === 'answered' || state === 'canceled' ? state : 'pending',
+    questions,
+    answers,
+  }
+}
+
 /** 还原后端落库的渲染块 JSON，非法项直接丢弃。 */
 function normalizeBlocks(raw: unknown): AiChatBlock[] {
   if (!Array.isArray(raw)) return []
@@ -203,6 +264,7 @@ function normalizeBlocks(raw: unknown): AiChatBlock[] {
       state: state === 'running' || state === 'error' || state === 'stopped' ? state : 'done',
       detail: value.detail && typeof value.detail === 'object' ? (value.detail as AiToolDetail) : null,
       approval: normalizeApproval(value.approval),
+      question: normalizeQuestion(value.question),
     })
   }
   return result
@@ -260,6 +322,7 @@ function messageFromDto(item: AiChatMessageDto): AiChatMessage {
     if (block.type !== 'tool') continue
     if (block.state === 'running') block.state = 'stopped'
     if (block.approval?.state === 'pending') block.approval.state = 'canceled'
+    if (block.question?.state === 'pending') block.question.state = 'canceled'
   }
   const started = Date.parse(item.created_at)
   const updated = Date.parse(item.updated_at)
@@ -546,6 +609,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
       if (block.type !== 'tool') continue
       if (block.state === 'running') block.state = 'stopped'
       if (block.approval?.state === 'pending') block.approval.state = 'canceled'
+      if (block.question?.state === 'pending') block.question.state = 'canceled'
     }
     if (errorText && !message.error) message.error = errorText
   }
@@ -560,7 +624,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
         message.blocks.some(
           (block) =>
             block.type === 'tool' &&
-            (block.state === 'running' || block.approval?.state === 'pending'),
+            (block.state === 'running' ||
+              block.approval?.state === 'pending' ||
+              block.question?.state === 'pending'),
         )
       if (active) settleMessage(message, errorText)
     }
@@ -616,6 +682,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
           state: 'running',
           detail: null,
           approval: null,
+          question: null,
         })
         return
       }
@@ -653,6 +720,31 @@ export const useAiChatStore = defineStore('aiChat', () => {
         for (const item of message.blocks) {
           if (item.type === 'tool' && item.approval?.id === event.approval_id) {
             item.approval.state = event.approved ? 'approved' : 'rejected'
+          }
+        }
+        return
+      }
+      if (event.type === 'question_required') {
+        const block = message.blocks.find(
+          (item): item is Extract<AiChatBlock, { type: 'tool' }> =>
+            item.type === 'tool' && item.id === event.id,
+        )
+        if (block) {
+          block.question = {
+            id: event.question_id,
+            state: 'pending',
+            questions: event.questions ?? [],
+            answers: [],
+          }
+          if (event.summary) block.summary = event.summary
+        }
+        return
+      }
+      if (event.type === 'question_result') {
+        for (const item of message.blocks) {
+          if (item.type === 'tool' && item.question?.id === event.question_id) {
+            item.question.state = event.canceled ? 'canceled' : 'answered'
+            item.question.answers = event.answers ?? []
           }
         }
         return
@@ -995,6 +1087,33 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
   }
 
+  async function answerQuestion(
+    projectId: string,
+    questionId: string,
+    answers: string[][],
+    canceled = false,
+  ) {
+    let target: Extract<AiChatBlock, { type: 'tool' }> | undefined
+    for (const message of messages(projectId)) {
+      target = message.blocks.find(
+        (item): item is Extract<AiChatBlock, { type: 'tool' }> =>
+          item.type === 'tool' && item.question?.id === questionId,
+      )
+      if (target) break
+    }
+    const question = target?.question
+    if (question) {
+      question.state = canceled ? 'canceled' : 'answered'
+      if (!canceled) question.answers = answers
+    }
+    try {
+      await resolveAiQuestion(questionId, answers, canceled)
+    } catch (error) {
+      if (question) question.state = 'pending'
+      throw error
+    }
+  }
+
   return {
     models,
     selectedModelId,
@@ -1027,6 +1146,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     rewind,
     stop,
     approve,
+    answerQuestion,
   }
 })
 
