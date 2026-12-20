@@ -77,7 +77,7 @@ const EnvSchema = z.object({
   AGENT_MODEL: z.string().default(''),
   AGENT_TEMPERATURE: z.coerce.number().default(0.2),
   AGENT_MAX_STEPS: z.coerce.number().int().positive().default(30),
-  CHAT_MAX_STEPS: z.coerce.number().int().positive().default(50),
+  CHAT_MAX_STEPS: z.coerce.number().int().positive().default(200),
   AGENT_TIMEOUT: z.coerce.number().int().positive().default(900),
   AGENT_COMMAND_TIMEOUT: z.coerce.number().int().positive().default(120),
   AGENT_MAX_OUTPUT: z.coerce.number().int().positive().default(200_000),
