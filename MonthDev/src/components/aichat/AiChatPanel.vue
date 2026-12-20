@@ -55,6 +55,7 @@ import { useEditorStore } from '../../stores/editor'
 import { useToastStore } from '../../stores/toast'
 import { CONTROL_PANEL_PATH, type FileNode } from '../../types/editor'
 import { buildSessionMarkdown, sessionExportFileName } from '../../utils/aiChatExport'
+import { collapseHeight, collapseWidth } from '../../utils/collapse'
 
 interface EditorSelection {
   path: string
@@ -1574,22 +1575,24 @@ onMounted(async () => {
                   :class="{ 'is-collapsed': !processExpanded(view) }"
                 />
               </button>
-              <div v-if="processExpanded(view)" class="ai-chat__process-body">
-                <template
-                  v-for="entry in view.process"
-                  :key="entry.block.type === 'tool' ? entry.block.id : entry.index"
-                >
-                  <AiChatBlockItem
-                    :block="entry.block"
-                    :streaming="
-                      view.message.streaming && entry.index === view.message.blocks.length - 1
-                    "
-                    @approve="decide"
-                    @open-file="emit('open-file', $event)"
-                    @open-diff="emit('open-diff', $event)"
-                  />
-                </template>
-              </div>
+              <Transition v-bind="collapseHeight">
+                <div v-if="processExpanded(view)" class="ai-chat__process-body">
+                  <template
+                    v-for="entry in view.process"
+                    :key="entry.block.type === 'tool' ? entry.block.id : entry.index"
+                  >
+                    <AiChatBlockItem
+                      :block="entry.block"
+                      :streaming="
+                        view.message.streaming && entry.index === view.message.blocks.length - 1
+                      "
+                      @approve="decide"
+                      @open-file="emit('open-file', $event)"
+                      @open-diff="emit('open-diff', $event)"
+                    />
+                  </template>
+                </div>
+              </Transition>
             </div>
 
             <template v-for="entry in view.answer" :key="entry.index">
@@ -1918,7 +1921,8 @@ onMounted(async () => {
       </UiDialog>
     </aside>
 
-    <template v-if="sessionsOpen">
+    <Transition v-bind="collapseWidth">
+      <div v-if="sessionsOpen" class="ai-chat__sessions-dock">
       <div
         class="ai-chat__sessions-splitter"
         role="separator"
@@ -2024,13 +2028,20 @@ onMounted(async () => {
           <p v-if="!sessions.length" class="ai-chat__sessions-empty">暂无历史会话</p>
         </div>
       </aside>
-    </template>
+      </div>
+    </Transition>
   </div>
 </template>
 
 <style scoped>
 /* 对话框与会话列表共用的外层容器，横向 flex 排布 */
 .ai-chat-shell {
+  display: flex;
+  flex-shrink: 0;
+  min-height: 0;
+}
+
+.ai-chat__sessions-dock {
   display: flex;
   flex-shrink: 0;
   min-height: 0;

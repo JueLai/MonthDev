@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { HttpResponse, RunRecord } from '../../api/apiTests'
 import UiButton from '../ui/UiButton.vue'
 import UiDialog from '../ui/UiDialog.vue'
+import { collapseHeight } from '../../utils/collapse'
 
 const props = defineProps<{
   visible: boolean
@@ -102,21 +103,23 @@ function assertionText(item: HttpResponse) {
             <span class="report__meta">{{ record.setup.elapsed_ms }} ms</span>
             <span class="report__meta">{{ assertionText(record.setup) }}</span>
           </div>
-          <div v-if="expanded.has('setup')" class="report__detail">
-            <div v-if="record.setup.error" class="report__error">{{ record.setup.error }}</div>
-            <div
-              v-for="(assertion, index) in record.setup.assertions.items"
-              :key="index"
-              class="report__assert"
-              :class="{ 'is-fail': !assertion.ok }"
-            >
-              <span class="report__dot" />
-              {{ assertion.label }}
-              <span class="report__assert-detail">
-                {{ assertion.ok ? assertion.actual : `期望 ${assertion.expected}，实际 ${assertion.actual}` }}
-              </span>
+          <Transition v-bind="collapseHeight">
+            <div v-if="expanded.has('setup')" class="report__detail">
+              <div v-if="record.setup.error" class="report__error">{{ record.setup.error }}</div>
+              <div
+                v-for="(assertion, index) in record.setup.assertions.items"
+                :key="index"
+                class="report__assert"
+                :class="{ 'is-fail': !assertion.ok }"
+              >
+                <span class="report__dot" />
+                {{ assertion.label }}
+                <span class="report__assert-detail">
+                  {{ assertion.ok ? assertion.actual : `期望 ${assertion.expected}，实际 ${assertion.actual}` }}
+                </span>
+              </div>
             </div>
-          </div>
+          </Transition>
         </div>
 
         <div
@@ -132,24 +135,26 @@ function assertionText(item: HttpResponse) {
             <span class="report__meta">{{ sizeText(item.size ?? 0) }}</span>
             <span class="report__meta">{{ assertionText(item) }}</span>
           </div>
-          <div
-            v-if="expanded.has(item.request_id || String(index))"
-            class="report__detail"
-          >
-            <div v-if="item.error" class="report__error">{{ item.error }}</div>
+          <Transition v-bind="collapseHeight">
             <div
-              v-for="(assertion, position) in item.assertions?.items ?? []"
-              :key="position"
-              class="report__assert"
-              :class="{ 'is-fail': !assertion.ok }"
+              v-if="expanded.has(item.request_id || String(index))"
+              class="report__detail"
             >
-              <span class="report__dot" />
-              {{ assertion.label }}
-              <span class="report__assert-detail">
-                {{ assertion.ok ? assertion.actual : `期望 ${assertion.expected}，实际 ${assertion.actual}` }}
-              </span>
+              <div v-if="item.error" class="report__error">{{ item.error }}</div>
+              <div
+                v-for="(assertion, position) in item.assertions?.items ?? []"
+                :key="position"
+                class="report__assert"
+                :class="{ 'is-fail': !assertion.ok }"
+              >
+                <span class="report__dot" />
+                {{ assertion.label }}
+                <span class="report__assert-detail">
+                  {{ assertion.ok ? assertion.actual : `期望 ${assertion.expected}，实际 ${assertion.actual}` }}
+                </span>
+              </div>
             </div>
-          </div>
+          </Transition>
         </div>
       </div>
     </template>

@@ -15,6 +15,7 @@ import {
 } from 'lucide-vue-next'
 import MarkdownIt from 'markdown-it'
 import type { AiChatBlock as ChatBlock } from '../../stores/aiChat'
+import { collapseHeight } from '../../utils/collapse'
 
 const props = withDefaults(
   defineProps<{
@@ -214,7 +215,9 @@ watch(
         :class="{ 'is-collapsed': !expanded }"
       />
     </button>
-    <div v-if="expanded" class="ai-chat__think-body">{{ block.text }}</div>
+    <Transition v-bind="collapseHeight">
+      <div v-if="expanded" class="ai-chat__think-body">{{ block.text }}</div>
+    </Transition>
   </div>
 
   <div v-else-if="block.type === 'compaction'" class="ai-chat__compaction">
@@ -295,22 +298,24 @@ watch(
       </div>
     </div>
 
-    <template v-if="hasDetail && expanded">
-      <pre v-if="block.detail?.command" class="ai-chat__cmd">{{ block.detail.command }}</pre>
-      <pre v-if="block.detail?.output?.length" class="ai-chat__out">{{
-        block.detail.output.join('\n')
-      }}</pre>
-      <div v-if="block.detail?.diff?.length" class="ai-chat__diff">
-        <div
-          v-for="(line, lineIndex) in block.detail.diff"
-          :key="lineIndex"
-          class="ai-chat__diff-line"
-          :class="`is-${line.type}`"
-        >
-          {{ line.text }}
+    <Transition v-bind="collapseHeight">
+      <div v-if="hasDetail && expanded" class="ai-chat__tool-detail">
+        <pre v-if="block.detail?.command" class="ai-chat__cmd">{{ block.detail.command }}</pre>
+        <pre v-if="block.detail?.output?.length" class="ai-chat__out">{{
+          block.detail.output.join('\n')
+        }}</pre>
+        <div v-if="block.detail?.diff?.length" class="ai-chat__diff">
+          <div
+            v-for="(line, lineIndex) in block.detail.diff"
+            :key="lineIndex"
+            class="ai-chat__diff-line"
+            :class="`is-${line.type}`"
+          >
+            {{ line.text }}
+          </div>
         </div>
       </div>
-    </template>
+    </Transition>
   </div>
 </template>
 

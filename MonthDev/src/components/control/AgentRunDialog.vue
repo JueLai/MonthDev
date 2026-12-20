@@ -13,6 +13,7 @@ import UiConfirmDialog from '../ui/UiConfirmDialog.vue'
 import UiDialog from '../ui/UiDialog.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import { getErrorMessage } from '../../api/client'
+import { collapseHeight } from '../../utils/collapse'
 import {
   discardAgentRun,
   fetchAgentRunDiff,
@@ -545,19 +546,21 @@ onMounted(() => {
           </template>
         </div>
 
-        <div v-if="showDiff" class="run-dialog__diff">
-          <div class="run-dialog__diff-head">
-            <span>{{ diff?.branch || '运行分支' }} · {{ diff?.files.length ?? 0 }} 个文件</span>
-            <button type="button" class="run-dialog__link" @click="showDiff = false">
-              收起 diff
-            </button>
+        <Transition v-bind="collapseHeight">
+          <div v-if="showDiff" class="run-dialog__diff">
+            <div class="run-dialog__diff-head">
+              <span>{{ diff?.branch || '运行分支' }} · {{ diff?.files.length ?? 0 }} 个文件</span>
+              <button type="button" class="run-dialog__link" @click="showDiff = false">
+                收起 diff
+              </button>
+            </div>
+            <div v-if="diff?.files.length" class="run-dialog__files">
+              <span v-for="file in diff.files" :key="file" class="run-dialog__file">{{ file }}</span>
+            </div>
+            <pre v-if="diff?.diff" class="run-dialog__diff-body">{{ diff.diff }}</pre>
+            <div v-else class="run-dialog__empty">没有代码差异</div>
           </div>
-          <div v-if="diff?.files.length" class="run-dialog__files">
-            <span v-for="file in diff.files" :key="file" class="run-dialog__file">{{ file }}</span>
-          </div>
-          <pre v-if="diff?.diff" class="run-dialog__diff-body">{{ diff.diff }}</pre>
-          <div v-else class="run-dialog__empty">没有代码差异</div>
-        </div>
+        </Transition>
       </template>
     </div>
 

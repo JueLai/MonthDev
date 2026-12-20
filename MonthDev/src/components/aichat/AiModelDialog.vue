@@ -7,6 +7,7 @@ import UiInput from '../ui/UiInput.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import { getErrorMessage } from '../../api/client'
 import { testAiModel, type AiModelConfig } from '../../api/aiChat'
+import { collapseHeight } from '../../utils/collapse'
 import { useAiChatStore } from '../../stores/aiChat'
 import { useToastStore } from '../../stores/toast'
 
@@ -319,6 +320,7 @@ watch(
               <ChevronDown class="model-advanced__chevron" :class="{ 'is-open': showAdvanced }" :size="13" />
             </button>
 
+            <Transition v-bind="collapseHeight">
             <div v-if="showAdvanced" class="model-advanced__body">
               <label class="model-field">
                 <span class="model-field__name">温度</span>
@@ -360,6 +362,7 @@ watch(
                 思考模式与推理强度；留空或选默认时使用服务端默认值。思考模式下温度不生效。
               </p>
             </div>
+            </Transition>
           </div>
         </div>
 

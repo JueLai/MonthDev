@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, FileText, GitCommitHorizontal, LoaderCircle, X 
 import type { CommitDetail } from '../../api/git'
 import { formatRelativeTime } from '../../utils/time'
 import { renderMarkdown } from '../../utils/markdown'
+import { collapseHeight } from '../../utils/collapse'
 import PatchView from './PatchView.vue'
 import UiAvatar from '../ui/UiAvatar.vue'
 
@@ -79,29 +80,31 @@ onBeforeUnmount(() => {
             <ChevronUp v-else :size="14" />
           </button>
         </div>
-        <div v-show="!summaryCollapsed" class="detail__summary-body">
-          <div v-if="detail.body" class="detail__body" v-html="renderMarkdown(detail.body)" />
-          <div class="detail__meta">
-            <UiAvatar
-              :src="detail.author_avatar"
-              :name="detail.author_name"
-              :size="24"
-            />
-            <div class="detail__author">
-              <span>{{ detail.author_name }}</span>
-              <span>{{ detail.author_email }}</span>
+        <Transition v-bind="collapseHeight">
+          <div v-if="!summaryCollapsed" class="detail__summary-body">
+            <div v-if="detail.body" class="detail__body" v-html="renderMarkdown(detail.body)" />
+            <div class="detail__meta">
+              <UiAvatar
+                :src="detail.author_avatar"
+                :name="detail.author_name"
+                :size="24"
+              />
+              <div class="detail__author">
+                <span>{{ detail.author_name }}</span>
+                <span>{{ detail.author_email }}</span>
+              </div>
+              <span class="detail__date" :title="detail.authored_at">
+                {{ formatRelativeTime(detail.authored_at) }}
+              </span>
             </div>
-            <span class="detail__date" :title="detail.authored_at">
-              {{ formatRelativeTime(detail.authored_at) }}
-            </span>
+            <div class="detail__stats">
+              <span>{{ detail.files_changed }} 个文件</span>
+              <span class="is-add">+{{ detail.insertions }}</span>
+              <span class="is-del">-{{ detail.deletions }}</span>
+              <span class="detail__full-sha">{{ detail.sha }}</span>
+            </div>
           </div>
-          <div class="detail__stats">
-            <span>{{ detail.files_changed }} 个文件</span>
-            <span class="is-add">+{{ detail.insertions }}</span>
-            <span class="is-del">-{{ detail.deletions }}</span>
-            <span class="detail__full-sha">{{ detail.sha }}</span>
-          </div>
-        </div>
+        </Transition>
       </section>
 
       <section class="detail__files">

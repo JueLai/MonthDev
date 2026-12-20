@@ -8,6 +8,7 @@ import UiConfirmDialog from '../ui/UiConfirmDialog.vue'
 import UiInput from '../ui/UiInput.vue'
 import UiTextarea from '../ui/UiTextarea.vue'
 import { getErrorMessage } from '../../api/client'
+import { collapseHeight } from '../../utils/collapse'
 import {
   createProjectTask,
   deleteProjectTask,
@@ -203,20 +204,22 @@ watch(
         </UiButton>
       </div>
 
-      <div v-if="aiOpen" class="tasks__ai">
-        <UiTextarea v-model="aiGoal" :rows="3" placeholder="描述目标，AI 会拆成可执行决策" />
-        <div class="tasks__ai-actions">
-          <UiButton
-            variant="primary"
-            size="sm"
-            :loading="aiBusy"
-            :disabled="!aiGoal.trim()"
-            @click="generate"
-          >
-            生成决策
-          </UiButton>
+      <Transition v-bind="collapseHeight">
+        <div v-if="aiOpen" class="tasks__ai">
+          <UiTextarea v-model="aiGoal" :rows="3" placeholder="描述目标，AI 会拆成可执行决策" />
+          <div class="tasks__ai-actions">
+            <UiButton
+              variant="primary"
+              size="sm"
+              :loading="aiBusy"
+              :disabled="!aiGoal.trim()"
+              @click="generate"
+            >
+              生成决策
+            </UiButton>
+          </div>
         </div>
-      </div>
+      </Transition>
 
       <div v-if="loading && !tasks.length" class="tasks__state">加载中…</div>
       <div v-else-if="!tasks.length" class="tasks__state">暂无决策</div>

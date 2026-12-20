@@ -12,6 +12,7 @@ import {
 import MarkdownIt from 'markdown-it'
 import UiButton from '../ui/UiButton.vue'
 import { getErrorMessage } from '../../api/client'
+import { collapseHeight } from '../../utils/collapse'
 import type { TerminalChatMode } from '../../api/terminal'
 import { useTerminalChatStore } from '../../stores/terminalChat'
 import { useToastStore } from '../../stores/toast'
@@ -240,10 +241,15 @@ watch(
                   </span>
                 </button>
               </div>
-              <template v-if="isExpanded(blockKey(message.id, index))">
-                <pre v-if="block.step.output" class="term-chat__out">{{ block.step.output }}</pre>
-                <p v-if="block.step.error" class="term-chat__err">{{ block.step.error }}</p>
-              </template>
+              <Transition v-bind="collapseHeight">
+                <div
+                  v-if="isExpanded(blockKey(message.id, index))"
+                  class="term-chat__step-body"
+                >
+                  <pre v-if="block.step.output" class="term-chat__out">{{ block.step.output }}</pre>
+                  <p v-if="block.step.error" class="term-chat__err">{{ block.step.error }}</p>
+                </div>
+              </Transition>
             </div>
 
             <div v-else class="term-chat__step">
@@ -284,13 +290,17 @@ watch(
                   {{ isExecuted(message.id, index) ? '已运行' : '运行' }}
                 </button>
               </div>
-              <pre
-                v-if="
-                  outputs[blockKey(message.id, index)] &&
-                  isExpanded(blockKey(message.id, index))
-                "
-                class="term-chat__out"
-              >{{ outputs[blockKey(message.id, index)] }}</pre>
+              <Transition v-bind="collapseHeight">
+                <div
+                  v-if="
+                    outputs[blockKey(message.id, index)] &&
+                    isExpanded(blockKey(message.id, index))
+                  "
+                  class="term-chat__step-body"
+                >
+                  <pre class="term-chat__out">{{ outputs[blockKey(message.id, index)] }}</pre>
+                </div>
+              </Transition>
             </div>
           </template>
 
