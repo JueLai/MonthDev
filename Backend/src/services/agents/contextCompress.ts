@@ -118,11 +118,37 @@ function clipTextToTokens(text: string, maxTokens: number): string {
 
 // ------------------------------------------------------------ 预算
 
-/** 解析有效上下文窗口：模型配置优先，未配置时回退全局默认。 */
-export function resolveContextWindow(model: Dict): number {
+/** 已知模型族的上下文窗口，用于模型未显式配置 context_window 时兜底推断。 */
+const KNOWN_MODEL_WINDOWS: Array<{ pattern: RegExp; tokens: number; label: string }> = [
+  { pattern: /deepseek/i, tokens: 128_000, label: 'DeepSeek' },
+]
+
+export interface ContextWindowDetail {
+  tokens: number
+  /** model=模型显式配置；inferred=按已知模型族推断；default=服务端默认值 */
+  source: 'model' | 'inferred' | 'default'
+  /** 推断来源说明，例如 DeepSeek；未推断时为空串 */
+  label: string
+}
+
+/**
+ * 解析有效上下文窗口：模型配置优先，其次按已知模型族推断，最后回退全局默认。
+ * 未配置时直接回退默认窗口会让使用率被严重低估，自动压缩也永远不触发。
+ */
+export function resolveContextWindowDetail(model: Dict): ContextWindowDetail {
   const configured = Number(model.context_window)
-  if (Number.isFinite(configured) && configured >= 1000) return Math.round(configured)
-  return settings.chatContextWindow
+  if (Number.isFinite(configured) && configured >= 1000) {
+    return { tokens: Math.round(configured), source: 'model', label: '' }
+  }
+  const name = `${String(model.model ?? '')} ${String(model.name ?? '')}`
+  const known = KNOWN_MODEL_WINDOWS.find((item) => item.pattern.test(name))
+  if (known) return { tokens: known.tokens, source: 'inferred', label: known.label }
+  return { tokens: settings.chatContextWindow, source: 'default', label: '' }
+}
+
+/** 解析有效上下文窗口（仅取 token 数）。 */
+export function resolveContextWindow(model: Dict): number {
+  return resolveContextWindowDetail(model).tokens
 }
 
 /** 计算压缩触发阈值：模型绝对阈值优先，其次按窗口比例并扣除输出预留与安全余量。 */

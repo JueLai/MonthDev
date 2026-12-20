@@ -134,6 +134,18 @@ function shareText(value: number): string {
 
 const contextWindowLabel = computed(() => `${Math.round(contextWindow.value / 1000)}K`)
 
+/** 上下文窗口来源说明：模型未显式配置时提示是推断值还是服务端默认值 */
+const contextWindowNote = computed(() => {
+  const source = props.model?.context_window_source
+  if (!source || source === 'model') return ''
+  const tokens = contextWindowLabel.value
+  if (source === 'inferred') {
+    const label = props.model?.context_window_label || '已知模型族'
+    return `模型未配置上下文长度，已按 ${label} 推断为 ${tokens}`
+  }
+  return `模型未配置上下文长度，暂按服务端默认 ${tokens} 计算`
+})
+
 const RING_RADIUS = 6
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
 const ringDash = computed(() => (contextPercent.value / 100) * RING_CIRCUMFERENCE)
@@ -299,6 +311,9 @@ const throughputText = computed(() => {
             <span class="ai-chat__context-pop-value">
               {{ contextPercent }}% of {{ contextWindowLabel }}
             </span>
+            <span v-if="contextWindowNote" class="ai-chat__context-note">
+              {{ contextWindowNote }}
+            </span>
             <div class="ai-chat__context-list">
               <div class="ai-chat__context-row">
                 <span>系统提示词</span>
@@ -331,6 +346,9 @@ const throughputText = computed(() => {
                 <span>{{ formatNumber(breakdown.total) }}</span>
               </div>
             </div>
+            <span class="ai-chat__context-note">
+              当前上下文取最近一次模型请求的输入 token（含本轮工具结果），不跨步累加；新的一轮会按历史消息重建
+            </span>
             <button
               type="button"
               class="ai-chat__context-compact"
@@ -588,6 +606,14 @@ const throughputText = computed(() => {
   color: var(--text);
   font-size: 13px;
   font-weight: 600;
+}
+
+.ai-chat__context-note {
+  color: var(--text-subtle);
+  font-size: 10px;
+  line-height: 1.5;
+  max-width: 220px;
+  white-space: normal;
 }
 
 .ai-chat__context-list {

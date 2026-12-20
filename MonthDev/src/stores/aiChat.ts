@@ -715,6 +715,15 @@ export const useAiChatStore = defineStore('aiChat', () => {
         appendThink(message, event.text)
         return
       }
+      if (event.type === 'context') {
+        // 每一步模型响应后实时更新当前上下文占用，运行中即可看到增长
+        if (event.context_tokens > 0) {
+          message.contextTokens = event.context_tokens
+          message.contextSystemTokens = event.context_system_tokens ?? 0
+          message.contextToolTokens = event.context_tool_tokens ?? 0
+        }
+        return
+      }
       if (event.type === 'tool_start') {
         message.blocks.push({
           type: 'tool',

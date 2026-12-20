@@ -22,8 +22,12 @@ export interface AiModelConfig extends AiModelOptions {
   base_url: string
   model: string
   has_api_key: boolean
-  /** 实际生效的上下文窗口（模型未配置时回退服务端默认值） */
+  /** 实际生效的上下文窗口（模型未配置时按已知模型族推断，最后回退服务端默认值） */
   effective_context_window?: number
+  /** 生效窗口的来源：model=模型配置 / inferred=按模型族推断 / default=服务端默认 */
+  context_window_source?: 'model' | 'inferred' | 'default'
+  /** 推断来源说明，例如 DeepSeek；非推断时为空串 */
+  context_window_label?: string
   created_at: string
 }
 
@@ -154,6 +158,12 @@ export type AiChatEvent =
   | { type: 'turn'; user_message_id: string; assistant_message_id: string }
   | { type: 'delta'; text: string }
   | { type: 'think_delta'; text: string }
+  | {
+      type: 'context'
+      context_tokens: number
+      context_system_tokens: number
+      context_tool_tokens: number
+    }
   | { type: 'tool_start'; id: string; tool: string; title: string; summary: string }
   | {
       type: 'tool_end'

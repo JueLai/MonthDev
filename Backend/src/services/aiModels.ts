@@ -9,6 +9,7 @@ import { db } from '../db/client.js'
 import { aiModels } from '../db/schema.js'
 import { HttpError } from '../lib/errors.js'
 import { decryptSecret, encryptSecret } from '../lib/fernet.js'
+import { resolveContextWindowDetail } from './agents/contextCompress.js'
 
 type Row = typeof aiModels.$inferSelect
 type Dict = Record<string, unknown>
@@ -42,6 +43,11 @@ function nowIso(): string {
 }
 
 function toDict(row: Row, apiKey?: string): Dict {
+  const window = resolveContextWindowDetail({
+    model: row.model,
+    name: row.name,
+    context_window: row.contextWindow,
+  })
   const data: Dict = {
     id: row.id,
     name: row.name,
@@ -54,8 +60,12 @@ function toDict(row: Row, apiKey?: string): Dict {
     context_window: row.contextWindow ?? null,
     compact_ratio: row.compactRatio ?? null,
     compact_tokens: row.compactTokens ?? null,
-    /** 实际生效的上下文窗口：模型未填时回退服务端默认值 */
-    effective_context_window: row.contextWindow ?? settings.chatContextWindow,
+    /** 实际生效的上下文窗口：模型未配置时按已知模型族推断，最后回退服务端默认值 */
+    effective_context_window: window.tokens,
+    /** 生效窗口的来源：model / inferred / default */
+    context_window_source: window.source,
+    /** 推断来源说明，如 DeepSeek；非推断时为空串 */
+    context_window_label: window.label,
     thinking: row.thinking || '',
     reasoning_effort: row.reasoningEffort || '',
     created_at: row.createdAt,

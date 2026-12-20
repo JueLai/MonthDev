@@ -884,6 +884,15 @@ async function runChat(options: TurnOptions): Promise<Dict> {
         contextSystemTokens = Math.round(breakdown.system * ratio)
         contextToolTokens = Math.round(breakdown.tool * ratio)
       }
+      // 每次模型响应后立刻上报当前上下文占用，运行中界面也能看到实时增长
+      if (result.input_tokens > 0) {
+        emitEvent({
+          type: 'context',
+          context_tokens: contextTokens,
+          context_system_tokens: contextSystemTokens,
+          context_tool_tokens: contextToolTokens,
+        })
+      }
       if (result.content) reply = result.content
       anchorTokens = result.input_tokens
       anchorIndex = messages.length
