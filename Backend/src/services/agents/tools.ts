@@ -17,6 +17,7 @@ import { runSelfCheck } from '../selfcheck.js'
 import { isSupervisedSelfDev, savePendingResume, scheduleSelfRestart } from '../selfRestart.js'
 import * as terminalService from '../terminal/index.js'
 import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
+import { webFetch, webSearch } from './web.js'
 import { backupFile } from './checkpoints.js'
 import { checkCommandPolicy } from './commandPolicy.js'
 import { toolOutcome, type Dict, type ToolOutcome } from './types.js'
@@ -402,6 +403,48 @@ export const TOOL_DEFS: Dict[] = [
   {
     type: 'function',
     function: {
+      name: 'web_search',
+      description:
+        'Search the public web (Bing HTML results, no API key needed) and return the top results with title, url and snippet. Use it to look up how other tools or projects implement something. Follow up with web_fetch to read a specific page.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Search keywords' },
+          count: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 10,
+            description: 'How many results to return, default 5',
+          },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'web_fetch',
+      description:
+        'Fetch a public http(s) URL and return its readable text (HTML tags stripped, scripts and styles removed). Use after web_search to read a specific page.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'Absolute http(s) URL' },
+          max_chars: {
+            type: 'integer',
+            minimum: 500,
+            maximum: 40000,
+            description: 'Maximum characters returned, default 8000',
+          },
+        },
+        required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'todo_write',
       description:
         'Maintain a concise task checklist for multi-step work (3+ steps). Send the complete list every time; it replaces the previous one. Keep at most one item in_progress. Mark items completed immediately as you finish them. Use for planning and progress, not for trivial single-step tasks.',
@@ -470,6 +513,8 @@ export const TOOL_META: Record<string, [string, string]> = {
   record_decision: ['read', '记录决策'],
   self_check: ['test', '自举校验'],
   restart_backend: ['command', '重启后端'],
+  web_search: ['search', '联网搜索'],
+  web_fetch: ['read', '抓取网页'],
   todo_write: ['plan', '更新任务清单'],
   finish: ['test', '完成任务'],
 }
@@ -1753,6 +1798,46 @@ export async function executeTool(
         title,
         summary: decisionTitle,
         detail: { output: [content] },
+      })
+    }
+
+    if (name === 'web_search') {
+      const query = String(args.query ?? '').trim()
+      if (!query) throw new ToolError('query 不能为空')
+      const count = Math.max(1, Math.min(Number(args.count ?? 0) || 5, 10))
+      const results = await webSearch(query, count, ctx.signal)
+      return toolOutcome({
+        result: { query, results },
+        tool,
+        title,
+        summary: `${results.length} 条结果`,
+        detail: {
+          output: results.flatMap((item) => [item.title, item.url, item.snippet, '']),
+        },
+        state: 'done',
+      })
+    }
+
+    if (name === 'web_fetch') {
+      const target = String(args.url ?? '').trim()
+      if (!target) throw new ToolError('url 不能为空')
+      const maxChars = Math.max(500, Math.min(Number(args.max_chars ?? 0) || 8000, 40_000))
+      const page = await webFetch(target, maxChars, ctx.signal)
+      if (page.status >= 400) throw new ToolError(`抓取失败：HTTP ${page.status}`)
+      return toolOutcome({
+        result: {
+          url: page.url,
+          status: page.status,
+          content_type: page.content_type,
+          title: page.title,
+          content: page.content,
+          truncated: page.truncated,
+        },
+        tool,
+        title,
+        summary: `${page.title || page.url} · ${page.content.length} 字符`,
+        detail: { output: [page.content] },
+        state: 'done',
       })
     }
 

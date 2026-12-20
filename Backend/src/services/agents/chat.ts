@@ -67,6 +67,8 @@ const CHAT_TOOLS = new Set([
   'git_diff',
   'ask_user',
   'todo_write',
+  'web_search',
+  'web_fetch',
 ])
 const TERMINAL_TOOLS = [
   'create_terminal',
