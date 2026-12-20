@@ -28,6 +28,8 @@ let runStart = 0
 let lastFrame = 0
 let observer: ResizeObserver | null = null
 let disposed = false
+let autoRunPending = true
+let autoRunTimer = 0
 let textRgb: [number, number, number] = [15, 17, 21]
 let accentRgb: [number, number, number] = [37, 99, 235]
 let purpleRgb: [number, number, number] = [130, 80, 223]
@@ -73,7 +75,7 @@ function readPalette() {
   purpleRgb = parseColor(styles.getPropertyValue('--cat-purple'), purpleRgb)
 }
 
-/** 把文字栅格化成方块像素，悬停时像素会逐列溶解、下落后重新聚合 */
+/** 把文字栅格化成方块像素，首次出现自动播放一次，悬停时像素会逐列溶解、下落后重新聚合 */
 function rebuild() {
   const el = canvas.value
   if (!el || disposed) return
@@ -134,6 +136,7 @@ function rebuild() {
   }
 
   drawFrame(performance.now(), true)
+  if (autoRunPending) scheduleAutoRun()
 }
 
 const DISSOLVE_MS = 460
@@ -141,6 +144,7 @@ const HIDDEN_MS = 160
 const REGATHER_MS = 560
 const DELAY_MS = 680
 const RUN_MS = DELAY_MS + DISSOLVE_MS + HIDDEN_MS + REGATHER_MS + 60
+const AUTO_RUN_DELAY = 80
 
 function easeOutCubic(t: number) {
   const p = 1 - t
@@ -242,12 +246,23 @@ function startLoop() {
   if (!raf) raf = requestAnimationFrame(tick)
 }
 
-function onEnter() {
+function runAnimation() {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
   phase = 'run'
   runStart = performance.now()
   lastFrame = 0
   startLoop()
+}
+
+/** 首次出现时等尺寸稳定（宽度过渡、字体加载完成）后再自动播放一次 */
+function scheduleAutoRun() {
+  window.clearTimeout(autoRunTimer)
+  autoRunTimer = window.setTimeout(() => {
+    autoRunTimer = 0
+    if (disposed || !autoRunPending) return
+    autoRunPending = false
+    runAnimation()
+  }, AUTO_RUN_DELAY)
 }
 
 function onLeave() {
@@ -278,6 +293,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true
+  window.clearTimeout(autoRunTimer)
   if (raf) cancelAnimationFrame(raf)
   raf = 0
   observer?.disconnect()
@@ -292,7 +308,7 @@ onBeforeUnmount(() => {
       class="ai-brand__canvas"
       :style="{ height: `${pixelHeight}px` }"
       aria-hidden="true"
-      @pointerenter="onEnter"
+      @pointerenter="runAnimation"
       @pointerleave="onLeave"
     />
   </div>
