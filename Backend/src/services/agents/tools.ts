@@ -14,6 +14,7 @@ import { clipOutput, summarizeOutput } from '../../lib/output.js'
 import type { CommandResult, ProcessRunner } from '../execution/index.js'
 import { isSelfProject, SELF_IGNORED_DIRS } from '../projects.js'
 import { runSelfCheck } from '../selfcheck.js'
+import { isSupervisedSelfDev, savePendingResume, scheduleSelfRestart } from '../selfRestart.js'
 import * as terminalService from '../terminal/index.js'
 import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
 import { backupFile } from './checkpoints.js'
@@ -34,6 +35,9 @@ const SENSITIVE_SUFFIXES = new Set(['.pem', '.key', '.pfx', '.p12'])
 const READ_FILE_MAX_LINES = 200
 /** read_file 单次返回内容的最大字符数，避免单行超长文件一次撑爆上下文 */
 const READ_FILE_MAX_CHARS = 24_000
+/** restart_backend 的默认续接消息：重启会打断当前轮次，靠这条消息让 AI 接着干 */
+const DEFAULT_RESUME_PROMPT =
+  '后端已重启完成，新构建已生效。上一轮回答被重启中断，请确认当前状态后继续完成刚才未完成的工作。'
 
 export const TOOL_DEFS: Dict[] = [
   {
@@ -379,6 +383,25 @@ export const TOOL_DEFS: Dict[] = [
   {
     type: 'function',
     function: {
+      name: 'restart_backend',
+      description:
+        'Rebuild and restart the running MonthDev backend (self-hosted supervised mode only, i.e. started by start-self.bat). This kills the current turn: your reply is interrupted, and once the backend is back up it automatically sends `resume_prompt` back to you in the same session so you can continue. Call it right after self_check passes for Backend changes instead of asking the user to restart manually. Do not call it twice for the same change.',
+      parameters: {
+        type: 'object',
+        properties: {
+          resume_prompt: {
+            type: 'string',
+            description:
+              'Message automatically sent back to you after the restart, e.g. what to verify or do next. Defaults to continuing the interrupted work.',
+          },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'todo_write',
       description:
         'Maintain a concise task checklist for multi-step work (3+ steps). Send the complete list every time; it replaces the previous one. Keep at most one item in_progress. Mark items completed immediately as you finish them. Use for planning and progress, not for trivial single-step tasks.',
@@ -446,6 +469,7 @@ export const TOOL_META: Record<string, [string, string]> = {
   update_acceptance: ['test', '更新验收项'],
   record_decision: ['read', '记录决策'],
   self_check: ['test', '自举校验'],
+  restart_backend: ['command', '重启后端'],
   todo_write: ['plan', '更新任务清单'],
   finish: ['test', '完成任务'],
 }
@@ -578,6 +602,8 @@ export interface ToolContext {
   checkpoint?: { sessionId: string; messageId: string }
   /** 代码页对话：一次性命令要登记成终端面板可见的只读条目 */
   readonly_terminal?: boolean
+  /** 代码页对话本轮参数：restart_backend 靠它在重启后复现同样的对话上下文 */
+  turn_payload?: Record<string, string>
   acceptance: Dict[]
   changed_files: Set<string>
   decisions: Dict[]
@@ -597,6 +623,7 @@ export function createToolContext(init: {
   signal?: AbortSignal
   checkpoint?: { sessionId: string; messageId: string }
   readonly_terminal?: boolean
+  turn_payload?: Record<string, string>
   acceptance?: Dict[]
   changed_files?: Set<string>
   decisions?: Dict[]
@@ -610,6 +637,7 @@ export function createToolContext(init: {
     signal: init.signal,
     checkpoint: init.checkpoint,
     readonly_terminal: init.readonly_terminal,
+    turn_payload: init.turn_payload,
     acceptance: init.acceptance ?? [],
     changed_files: init.changed_files ?? new Set<string>(),
     decisions: init.decisions ?? [],
@@ -1759,6 +1787,43 @@ export async function executeTool(
           : `自举校验未通过：${failed.map((step) => step.name).join('、') || '无可用检查项'}`,
         detail: { output },
         state: result.passed ? 'done' : 'error',
+      })
+    }
+
+    if (name === 'restart_backend') {
+      if (!isSelfProject(ctx.project_id)) {
+        throw new ToolError('restart_backend 只能在 MonthDev 自身项目中使用')
+      }
+      if (!isSupervisedSelfDev()) {
+        throw new ToolError(
+          '当前不是自举监督模式启动（需用 start-self.bat），无法自重启；请让用户手动重启后端'
+        )
+      }
+      const sessionId = ctx.checkpoint?.sessionId ?? ''
+      if (!sessionId) throw new ToolError('缺少会话上下文，无法安排重启后的自动续接')
+      const resumePrompt = String(args.resume_prompt ?? '').trim().slice(0, 2000) || DEFAULT_RESUME_PROMPT
+      // 先落库续接请求：重启会杀掉当前进程，只有落库的数据能把“接着干”带过重启
+      savePendingResume({
+        project_id: ctx.project_id,
+        session_id: sessionId,
+        message: resumePrompt,
+        payload: ctx.turn_payload ?? {},
+      })
+      // 留一点时间让本次工具结果落库与 SSE 收尾，再真正重启
+      scheduleSelfRestart(1200)
+      return toolOutcome({
+        result: { ok: true, restarting: true, resume_prompt: resumePrompt },
+        tool,
+        title,
+        summary: '后端即将重启，重启完成后自动续接',
+        detail: {
+          output: [
+            '监督进程会重新 typecheck + build 并拉起后端（约 20-60 秒）。',
+            '本轮回答会被中断；重启完成后会自动在同一会话发送下面这条消息：',
+            resumePrompt,
+          ],
+        },
+        state: 'done',
       })
     }
 

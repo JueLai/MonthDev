@@ -19,7 +19,7 @@ export function buildSelfDevPromptSection(kind: 'chat' | 'task'): string {
     '- 生效方式：前端改动由 Vite 热更新即时生效；后端改动必须重新构建并重启后端才生效。',
     '- 后端可能以 watch 模式运行：改动 Backend/src 会触发重启并中断当前对话/运行，因此不要依赖重启当前实例来验证改动。',
     '- 验证方式：修改源码后调用 self_check 工具，它会依次执行后端 typecheck、隔离构建到 Backend/.selfcheck-dist、用临时数据目录与随机端口启动改后的后端并冒烟 /api/health、/api/projects、/api/agents，最后构建前端。根据返回结果修复问题，直到全部通过。',
-    '- 修改后端并自检通过后，提醒用户：使用 start-self.bat 启动时点击顶部的“重启后端”即可应用改动；否则请手动重启后端。',
+    '- 修改后端并自检通过后用 restart_backend 工具让运行中的后端重启生效（仅自举监督模式可用）：重启会打断当前这一轮回答，重启完成后会自动在同一会话发回一条消息让你接着干，所以调用前先把改动保存好，并把接下来要做的事写进 resume_prompt。工具不可用时，提醒用户点击顶部的“重启后端”或手动重启。',
     '- 不要修改 data/、WorkSpace/、.env、node_modules/ 等本地运行数据或依赖目录。',
   ]
   if (kind === 'task') {

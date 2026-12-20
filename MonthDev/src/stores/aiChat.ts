@@ -821,49 +821,113 @@ export const useAiChatStore = defineStore('aiChat', () => {
     projectId: string,
     assistantId: string,
     invoke: (onEvent: (event: AiChatEvent) => void, signal: AbortSignal) => Promise<void>,
+    sessionId = '',
   ) {
     busy.value = { ...busy.value, [projectId]: true }
 
     const controller = new AbortController()
     controllers[projectId] = controller
+    let reconnected = false
     try {
       await invoke((event) => applyEvent(projectId, assistantId, event), controller.signal)
     } catch (error) {
       const aborted = controller.signal.aborted
-      patchMessage(projectId, assistantId, (message) => {
-        if (aborted) {
-          settleMessage(message, '已停止')
-          return
-        }
-        settleMessage(message)
-        message.error = error instanceof Error ? error.message : '请求失败，请稍后重试'
-      })
-    } finally {
-      if (controllers[projectId] === controller) {
-        delete controllers[projectId]
-        busy.value = { ...busy.value, [projectId]: false }
+      if (!aborted) {
+        // 连接意外断开可能是后端重启：先让出占用，再等后端恢复并续接，避免误报“请求失败”
+        releaseBusy(projectId, controller)
+        reconnected = await waitForLiveTurn(projectId, sessionId)
       }
-      patchMessage(projectId, assistantId, (message) => {
-        if (controller.signal.aborted) settleMessage(message, '已停止')
-        message.streaming = false
-      })
+      if (!reconnected) {
+        patchMessage(projectId, assistantId, (message) => {
+          if (aborted) {
+            settleMessage(message, '已停止')
+            return
+          }
+          settleMessage(message)
+          message.error = error instanceof Error ? error.message : '请求失败，请稍后重试'
+        })
+      }
+    } finally {
+      const owned = controllers[projectId] === controller
+      releaseBusy(projectId, controller)
+      if (owned) {
+        patchMessage(projectId, assistantId, (message) => {
+          if (controller.signal.aborted) settleMessage(message, '已停止')
+          message.streaming = false
+        })
+      }
       void refreshSessions(projectId).catch(() => undefined)
     }
+  }
+
+  /** 释放某个流占用的 busy 标记；被新的流接管时不动。 */
+  function releaseBusy(projectId: string, controller: AbortController) {
+    if (controllers[projectId] !== controller) return
+    delete controllers[projectId]
+    busy.value = { ...busy.value, [projectId]: false }
+  }
+
+  /**
+   * 连接断开后轮询等待后端恢复（例如自举重启要重新构建，可能要几十秒）：
+   * 一旦该会话又有正在进行的回答就自动续接；若后端已恢复且这一轮已被收尾（没有续接），
+   * 直接以数据库内容为准刷新会话，不再苦等。
+   */
+  async function waitForLiveTurn(
+    projectId: string,
+    sessionId: string,
+    attempts = 45,
+    intervalMs = 2000,
+  ): Promise<boolean> {
+    if (!sessionId) return false
+    let settled = 0
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      const live = await getLiveAiChatTurn(sessionId).catch(() => null)
+      if (live?.active) {
+        settled = 0
+        const resumed = await resumeLiveTurn(projectId, sessionId).catch(() => false)
+        if (resumed) return true
+      } else if (live) {
+        const detail = await getAiChatSession(sessionId).catch(() => null)
+        const tail = detail?.messages.filter((item) => item.role === 'assistant').at(-1)
+        if (detail && tail && tail.status !== 'streaming') {
+          settled += 1
+          // 连续两次确认，避免重启刚完成、续接轮次还没启动的瞬间误判
+          if (settled >= 2) {
+            chats.value = { ...chats.value, [sessionId]: detail.messages.map(messageFromDto) }
+            return true
+          }
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, intervalMs))
+    }
+    return false
   }
 
   /**
    * 页面刷新或连接中断后，续接该会话仍在服务端进行的回答。
    * 服务端会从头回放整轮事件，所以先清掉已落库的半成品内容，避免与回放叠加。
+   * 本地找不到该轮回答时（例如重启后自动续接是全新的一轮）先从服务端重新拉一次会话。
    */
-  async function resumeLiveTurn(projectId: string, sessionId: string): Promise<void> {
-    if (!sessionId || busy.value[projectId]) return
-    if (activeSessionId(projectId) !== sessionId) return
+  async function resumeLiveTurn(projectId: string, sessionId: string): Promise<boolean> {
+    if (!sessionId || busy.value[projectId]) return false
+    if (activeSessionId(projectId) !== sessionId) return false
     const live = await getLiveAiChatTurn(sessionId)
-    if (!live.active || !live.turn_id || busy.value[projectId]) return
-    const assistant = chats.value[sessionId]?.find(
+    if (!live.active || !live.turn_id || busy.value[projectId]) return false
+    let assistant = chats.value[sessionId]?.find(
       (item) => item.serverId === live.assistant_message_id,
     )
-    if (!assistant) return
+    if (!assistant) {
+      const detail = await getAiChatSession(sessionId).catch(() => null)
+      if (!detail) return false
+      chats.value = {
+        ...chats.value,
+        [sessionId]: detail.messages.map(messageFromDto),
+      }
+      assistant = chats.value[sessionId]?.find(
+        (item) => item.serverId === live.assistant_message_id,
+      )
+    }
+    if (!assistant) return false
 
     assistant.blocks = []
     assistant.text = ''
@@ -898,6 +962,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
       })
       void refreshSessions(projectId).catch(() => undefined)
     }
+    return true
   }
 
   /**
@@ -1017,6 +1082,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
         onEvent,
         signal,
       ),
+      sessionId,
     )
   }
 
@@ -1080,6 +1146,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
           onEvent,
           signal,
         ),
+        sessionId,
       )
       return
     }
@@ -1103,6 +1170,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
         onEvent,
         signal,
       ),
+      sessionId,
     )
   }
 

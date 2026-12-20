@@ -3,13 +3,8 @@
 import type { FastifyInstance } from 'fastify'
 
 import { HttpError } from '../lib/errors.js'
-import { requestShutdown } from '../lib/lifecycle.js'
 import { selfProjectId } from '../services/projects.js'
-
-/** 只有经 scripts/self-dev.mjs 监督启动时，才允许后端自请重启。 */
-function isSupervisedSelfDev(): boolean {
-  return Boolean(process.send) && process.env.MONTHDEV_SELF_DEV === '1'
-}
+import { isSupervisedSelfDev, scheduleSelfRestart } from '../services/selfRestart.js'
 
 export async function selfRoutes(app: FastifyInstance): Promise<void> {
   app.get('/self/status', async () => ({
@@ -23,9 +18,6 @@ export async function selfRoutes(app: FastifyInstance): Promise<void> {
     }
     reply.code(202).send({ ok: true, message: '后端正在重启' })
     // 先让响应发出去，再通知监督进程重启；监督进程会重新构建并拉起后端
-    setTimeout(() => {
-      process.send?.({ type: 'restart' })
-      setTimeout(() => requestShutdown('restart'), 100)
-    }, 100)
+    scheduleSelfRestart(100)
   })
 }

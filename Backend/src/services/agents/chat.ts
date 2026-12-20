@@ -7,6 +7,7 @@ import { HttpError } from '../../lib/errors.js'
 import * as aiModels from '../aiModels.js'
 import { createExecution, type ProcessRunner } from '../execution/index.js'
 import { getProject, isSelfProject, projectPath } from '../projects.js'
+import type { PendingResume } from '../selfRestart.js'
 import * as chatSessions from './chatSessions.js'
 import {
   buildModelMessages,
@@ -105,13 +106,12 @@ function toolDefs(mode: string, skill: SkillDef | null = null, selfProject = fal
     skill && skill.tools.length > 0
       ? new Set([...base].filter((name) => skill.tools.includes(name)))
       : new Set(base)
-  // 自举项目额外暴露 self_check：改动自身源码后可隔离验证
-  if (
-    selfProject &&
-    mode === 'agent' &&
-    (!skill || skill.tools.length === 0 || skill.tools.includes('self_check'))
-  ) {
-    allowed.add('self_check')
+  // 自举项目额外暴露 self_check / restart_backend：改完自身源码可隔离验证并重启生效
+  if (selfProject && mode === 'agent') {
+    const allowedBySkill = (name: string): boolean =>
+      !skill || skill.tools.length === 0 || skill.tools.includes(name)
+    if (allowedBySkill('self_check')) allowed.add('self_check')
+    if (allowedBySkill('restart_backend')) allowed.add('restart_backend')
   }
   return TOOL_DEFS.filter((item) => allowed.has(String((item.function as Dict).name)))
 }
@@ -904,6 +904,13 @@ async function runChat(options: TurnOptions): Promise<Dict> {
           signal,
           checkpoint: { sessionId, messageId: turn.userMessageId },
           readonly_terminal: true,
+          turn_payload: {
+            mode,
+            approval_mode: approvalMode,
+            model_id: modelId,
+            skill_id: skillId,
+            active_file: activeFile,
+          },
         })
       const emitToolStart = (call: ToolCall): void => {
         const [tool, title] = TOOL_META[call.name] ?? ['read', call.name]
@@ -1299,6 +1306,18 @@ export function startTurn(
   void executeTurn(turn, projectId, message, images, references, payload)
 
   return { turn_id: turn.id, session_id: sessionId }
+}
+
+/**
+ * 自举重启后自动续接：用重启前落库的会话与参数，在同一条会话里再发起一轮回答，
+ * 让被重启打断的工作接着干。参数不合法时抛 HttpError，由调用方记录日志。
+ */
+export function resumePendingTurn(record: PendingResume): { turn_id: string; session_id: string } {
+  return startTurn(record.project_id, {
+    ...record.payload,
+    message: record.message,
+    session_id: record.session_id,
+  })
 }
 
 /** 真正执行一轮回答：事件全部缓冲在轮次里，SSE 客户端只是旁听者。 */

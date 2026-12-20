@@ -955,13 +955,41 @@ export function countMessagesFrom(sessionId: string, fromSeq: number): number {
   return Number(row?.value ?? 0)
 }
 
-/** 服务重启时把遗留的 streaming 消息收尾为 stopped。 */
+/** 把中断消息的渲染块还原成文本，供重启后续接的上下文看到中断前的进度。 */
+function partialContent(blocks: Dict[] | null): string {
+  const parts: string[] = []
+  for (const block of blocks ?? []) {
+    if (!block || typeof block !== 'object') continue
+    if (block.type === 'text') {
+      const text = String(block.text ?? '').trim()
+      if (text) parts.push(text)
+    } else if (block.type === 'tool') {
+      const title = String(block.title ?? '').trim() || String(block.tool ?? '')
+      const summary = String(block.summary ?? '').trim()
+      if (title) parts.push(`【工具】${title}${summary ? `：${summary}` : ''}`)
+    }
+  }
+  return parts.join('\n').slice(0, 6000)
+}
+
+/** 服务重启时把遗留的 streaming 消息收尾为 stopped，并把已生成的内容落到 content。 */
 export function interruptStreamingMessages(): number {
   const timestamp = nowIso()
-  const result = db
-    .update(aiChatMessages)
-    .set({ status: 'stopped', error: '服务重启，对话已中断', updatedAt: timestamp })
+  const rows = db
+    .select({ id: aiChatMessages.id, blocks: aiChatMessages.blocks })
+    .from(aiChatMessages)
     .where(eq(aiChatMessages.status, 'streaming'))
-    .run()
-  return Number(result.changes ?? 0)
+    .all()
+  for (const row of rows) {
+    db.update(aiChatMessages)
+      .set({
+        status: 'stopped',
+        error: '服务重启，对话已中断',
+        content: partialContent(row.blocks as unknown as Dict[] | null),
+        updatedAt: timestamp,
+      })
+      .where(eq(aiChatMessages.id, row.id))
+      .run()
+  }
+  return rows.length
 }
