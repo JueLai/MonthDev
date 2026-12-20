@@ -165,6 +165,7 @@ export class OpenAICompatibleProvider {
 
   /** 一次性调用，返回完整结果。 */
   async complete(messages: Dict[], signal?: AbortSignal): Promise<ProviderResult> {
+    const startedAt = Date.now()
     const response = await this.post(messages, false, signal)
 
     if (response.status >= 400) {
@@ -235,6 +236,7 @@ export class OpenAICompatibleProvider {
       output_tokens: usage.output,
       cache_hit_tokens: usage.cacheHit,
       cache_miss_tokens: usage.cacheMiss,
+      duration_ms: Math.max(0, Date.now() - startedAt),
     }
   }
 
@@ -245,6 +247,7 @@ export class OpenAICompatibleProvider {
     signal?: AbortSignal,
     onReasoningDelta?: ((text: string) => void) | null
   ): Promise<ProviderResult> {
+    const startedAt = Date.now()
     const response = await this.post(messages, true, signal)
 
     if (response.status >= 400) {
@@ -362,6 +365,7 @@ export class OpenAICompatibleProvider {
       output_tokens: usage.output,
       cache_hit_tokens: usage.cacheHit,
       cache_miss_tokens: usage.cacheMiss,
+      duration_ms: Math.max(0, Date.now() - startedAt),
     }
   }
 }

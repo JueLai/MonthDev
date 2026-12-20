@@ -144,6 +144,20 @@ const costTitle = computed(() => {
 function formatNumber(value: number): string {
   return value.toLocaleString('zh-CN')
 }
+
+/** 输出吞吐速度（tokens/s）：输出 token 数 / 本轮模型 API 调用累计耗时 */
+const throughput = computed(() => {
+  const output = usage.value.output
+  const ms = props.message.apiDurationMs ?? 0
+  if (output <= 0 || ms <= 0) return null
+  return output / (ms / 1000)
+})
+
+const throughputText = computed(() => {
+  const value = throughput.value
+  if (value === null) return '—'
+  return value >= 100 ? value.toFixed(0) : value.toFixed(1)
+})
 </script>
 
 <template>
@@ -197,6 +211,10 @@ function formatNumber(value: number): string {
             <div class="ai-chat__usage-row">
               <span>输出</span>
               <span>{{ formatNumber(usage.output) }}</span>
+            </div>
+            <div class="ai-chat__usage-row" title="输出 token 数 ÷ 模型 API 调用耗时">
+              <span>吞吐速度</span>
+              <span>{{ throughput === null ? '—' : `${throughputText} tokens/s` }}</span>
             </div>
             <div class="ai-chat__usage-row">
               <span>缓存命中</span>

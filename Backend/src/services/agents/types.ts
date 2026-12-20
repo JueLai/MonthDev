@@ -28,6 +28,8 @@ export interface ProviderResult {
   cache_hit_tokens: number
   /** 输入 token 中未命中缓存的部分 */
   cache_miss_tokens: number
+  /** 本次模型 API 调用耗时（毫秒），用于计算 tokens 吞吐速度 */
+  duration_ms: number
 }
 
 export interface ToolOutcome {

@@ -265,6 +265,7 @@ export const aiChatMessages = sqliteTable(
     cacheHitTokens: integer('cache_hit_tokens').notNull().default(0),
     cacheMissTokens: integer('cache_miss_tokens').notNull().default(0),
     contextTokens: integer('context_tokens').notNull().default(0),
+    apiDurationMs: integer('api_duration_ms').notNull().default(0),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },

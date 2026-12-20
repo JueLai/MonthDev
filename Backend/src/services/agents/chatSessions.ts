@@ -77,6 +77,7 @@ export interface ChatMessageDto {
   cache_hit_tokens: number
   cache_miss_tokens: number
   context_tokens: number
+  api_duration_ms: number
   created_at: string
   updated_at: string
 }
@@ -241,6 +242,7 @@ function messageToDto(row: MessageRow): ChatMessageDto {
     cache_hit_tokens: row.cacheHitTokens,
     cache_miss_tokens: row.cacheMissTokens,
     context_tokens: row.contextTokens,
+    api_duration_ms: row.apiDurationMs,
     created_at: row.createdAt,
     updated_at: row.updatedAt,
   }
@@ -596,6 +598,7 @@ export interface FinishTurnInput {
   cacheHitTokens: number
   cacheMissTokens: number
   contextTokens: number
+  apiDurationMs: number
   modelId: string
 }
 
@@ -614,6 +617,7 @@ export function finishTurn(input: FinishTurnInput): void {
         cacheHitTokens: input.cacheHitTokens,
         cacheMissTokens: input.cacheMissTokens,
         contextTokens: input.contextTokens,
+        apiDurationMs: input.apiDurationMs,
         modelId: input.modelId,
         updatedAt: timestamp,
       })

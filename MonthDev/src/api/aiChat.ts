@@ -86,6 +86,8 @@ export interface AiChatMessageDto {
   cache_hit_tokens: number
   cache_miss_tokens: number
   context_tokens: number
+  /** 本轮模型 API 调用累计耗时（毫秒） */
+  api_duration_ms: number
   created_at: string
   updated_at: string
 }
@@ -163,6 +165,8 @@ export type AiChatEvent =
       cache_hit_tokens?: number
       cache_miss_tokens?: number
       context_tokens?: number
+      /** 本轮模型 API 调用累计耗时（毫秒） */
+      api_duration_ms?: number
       model_id?: string
     }
   | { type: 'error'; message: string }

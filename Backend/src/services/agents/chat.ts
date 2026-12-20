@@ -555,6 +555,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   let cacheHitTokens = 0
   let cacheMissTokens = 0
   let contextTokens = 0
+  let apiDurationMs = 0
   let reply = ''
   let status = 'done'
   let error = ''
@@ -643,6 +644,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
       tokensOut += result.output_tokens
       cacheHitTokens += result.cache_hit_tokens
       cacheMissTokens += result.cache_miss_tokens
+      apiDurationMs += result.duration_ms
       // 上下文占用取最后一次模型调用的输入 token 数
       if (result.input_tokens > 0) contextTokens = result.input_tokens
       if (result.content) reply = result.content
@@ -794,6 +796,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     cacheHitTokens,
     cacheMissTokens,
     contextTokens,
+    apiDurationMs,
     modelId,
   })
 
@@ -808,6 +811,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     cache_hit_tokens: cacheHitTokens,
     cache_miss_tokens: cacheMissTokens,
     context_tokens: contextTokens,
+    api_duration_ms: apiDurationMs,
     model_id: modelId,
   }
 }

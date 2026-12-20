@@ -84,6 +84,8 @@ export interface AiChatMessage {
   cacheMissTokens?: number
   /** 最后一次模型调用时的上下文 token 数 */
   contextTokens?: number
+  /** 本轮模型 API 调用累计耗时（毫秒），用于计算吞吐速度 */
+  apiDurationMs?: number
   /** 本轮开始时间戳，用于流式过程中计算已耗时 */
   startedAt?: number
   /** 本轮执行总耗时（毫秒），结束后写入 */
@@ -287,6 +289,7 @@ function messageFromDto(item: AiChatMessageDto): AiChatMessage {
           cacheHitTokens: item.cache_hit_tokens || 0,
           cacheMissTokens: item.cache_miss_tokens || 0,
           contextTokens: item.context_tokens || item.tokens_in || 0,
+          apiDurationMs: item.api_duration_ms || 0,
         }
       : {}),
     ...(Number.isFinite(started) ? { startedAt: started } : {}),
@@ -676,6 +679,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
         message.cacheHitTokens = event.cache_hit_tokens ?? 0
         message.cacheMissTokens = event.cache_miss_tokens ?? 0
         message.contextTokens = event.context_tokens ?? message.inputTokens
+        message.apiDurationMs = event.api_duration_ms ?? 0
         if (event.model_id) message.modelId = event.model_id
         return
       }
