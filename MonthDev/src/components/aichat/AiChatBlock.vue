@@ -18,6 +18,7 @@ import {
 import MarkdownIt from 'markdown-it'
 import type { AiChatBlock as ChatBlock } from '../../stores/aiChat'
 import { collapseHeight } from '../../utils/collapse'
+import { vStickBottom } from '../../utils/stickBottom'
 
 const props = withDefaults(
   defineProps<{
@@ -33,6 +34,7 @@ const emit = defineEmits<{
   (e: 'open-file', path: string): void
   (e: 'open-diff', payload: { path: string; original: string; modified: string }): void
   (e: 'open-terminal', sessionId: string): void
+  (e: 'preview-image', src: string): void
 }>()
 
 const PATH_EXT_RE =
@@ -79,6 +81,14 @@ function handleTextClick(event: MouseEvent) {
   const target = event.target instanceof Element ? event.target.closest('code.ai-chat__code-path') : null
   if (!target) return
   emit('open-file', (target.textContent ?? '').trim())
+}
+
+/** 双击正文中的图片时交给外层放大预览 */
+function handleTextDblclick(event: MouseEvent) {
+  const target = event.target instanceof Element ? event.target.closest('img') : null
+  const src = target?.getAttribute('src') ?? ''
+  if (!src) return
+  emit('preview-image', src)
 }
 
 /** 块内折叠状态默认收起，点击 header 展开/收起 */
@@ -221,6 +231,7 @@ watch(
     class="ai-chat__text"
     v-html="renderText(block.text)"
     @click="handleTextClick"
+    @dblclick="handleTextDblclick"
   />
 
   <div v-else-if="block.type === 'think'" class="ai-chat__think">
@@ -240,7 +251,7 @@ watch(
       />
     </button>
     <Transition v-bind="collapseHeight">
-      <div v-if="expanded" class="ai-chat__think-body">{{ block.text }}</div>
+      <div v-if="expanded" v-stick-bottom class="ai-chat__think-body">{{ block.text }}</div>
     </Transition>
   </div>
 
@@ -365,11 +376,13 @@ watch(
 
     <Transition v-bind="collapseHeight">
       <div v-if="hasDetail && expanded" class="ai-chat__tool-detail">
-        <pre v-if="block.detail?.command" class="ai-chat__cmd">{{ block.detail.command }}</pre>
-        <pre v-if="block.detail?.output?.length" class="ai-chat__out">{{
+        <pre v-if="block.detail?.command" v-stick-bottom class="ai-chat__cmd">{{
+          block.detail.command
+        }}</pre>
+        <pre v-if="block.detail?.output?.length" v-stick-bottom class="ai-chat__out">{{
           block.detail.output.join('\n')
         }}</pre>
-        <div v-if="block.detail?.diff?.length" class="ai-chat__diff">
+        <div v-if="block.detail?.diff?.length" v-stick-bottom class="ai-chat__diff">
           <div
             v-for="(line, lineIndex) in block.detail.diff"
             :key="lineIndex"
@@ -425,6 +438,15 @@ watch(
 
 .ai-chat__text :deep(p:last-child) {
   margin-bottom: 0;
+}
+
+.ai-chat__text :deep(img) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 6px 0;
+  border-radius: 8px;
+  cursor: zoom-in;
 }
 
 /* 对话内 Markdown 标题收敛到正文字号附近，避免占用过多垂直空间 */
