@@ -7,6 +7,7 @@ import {
   deleteAiModel,
   forkAiChatSession,
   getAiChatSession,
+  getLiveAiChatTurn,
   listAiChatSessions,
   listAiChatSkills,
   listAiModels,
@@ -16,7 +17,9 @@ import {
   rewindAiChatSession,
   setAiChatSessionPinned,
   retryAiChat,
+  stopAiChatTurn,
   streamAiChat,
+  streamAiChatTurn,
   updateAiModel,
   type AiApprovalMode,
   type AiChatCompactResult,
@@ -396,7 +399,10 @@ export const useAiChatStore = defineStore('aiChat', () => {
   const approvalModes = ref<Record<string, AiApprovalMode>>(
     readRecord(APPROVAL_MODES_KEY, ['auto', 'ask']),
   )
-  const controllers: Record<string, AbortController> = {}
+  // 热更新会重新执行 setup：连接表挂到 hot.data 上，否则旧流丢失 controller 后既无法中断、也回不到正确状态
+  const controllers: Record<string, AbortController> =
+    (import.meta.hot?.data.aiChatControllers as Record<string, AbortController> | undefined) ?? {}
+  if (import.meta.hot) import.meta.hot.data.aiChatControllers = controllers
 
   function selectModel(modelId: string) {
     selectedModelId.value = modelId
@@ -514,6 +520,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
       ...chats.value,
       [sessionId]: detail.messages.map(messageFromDto),
     }
+    // 页面刷新或连接中断后，若该会话仍有正在进行的回答，自动续接事件流
+    void resumeLiveTurn(detail.project_id, sessionId).catch(() => undefined)
   }
 
   /** 首次进入项目：拉取会话列表并恢复上次选中的会话（没有则选最近一条）。 */
@@ -843,6 +851,79 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
   }
 
+  /**
+   * 页面刷新或连接中断后，续接该会话仍在服务端进行的回答。
+   * 服务端会从头回放整轮事件，所以先清掉已落库的半成品内容，避免与回放叠加。
+   */
+  async function resumeLiveTurn(projectId: string, sessionId: string): Promise<void> {
+    if (!sessionId || busy.value[projectId]) return
+    if (activeSessionId(projectId) !== sessionId) return
+    const live = await getLiveAiChatTurn(sessionId)
+    if (!live.active || !live.turn_id || busy.value[projectId]) return
+    const assistant = chats.value[sessionId]?.find(
+      (item) => item.serverId === live.assistant_message_id,
+    )
+    if (!assistant) return
+
+    assistant.blocks = []
+    assistant.text = ''
+    assistant.error = ''
+    assistant.streaming = true
+    assistant.startedAt = assistant.startedAt ?? Date.now()
+
+    busy.value = { ...busy.value, [projectId]: true }
+    const controller = new AbortController()
+    controllers[projectId] = controller
+    try {
+      await streamAiChatTurn(
+        live.turn_id,
+        (event) => applyEvent(projectId, assistant.id, event),
+        controller.signal,
+      )
+    } catch {
+      // 续接失败（轮次刚好结束被回收等）：以数据库内容为准重新拉一次会话
+      if (!controller.signal.aborted) {
+        const detail = await getAiChatSession(sessionId).catch(() => null)
+        if (detail) {
+          chats.value = { ...chats.value, [sessionId]: detail.messages.map(messageFromDto) }
+        }
+      }
+    } finally {
+      if (controllers[projectId] === controller) {
+        delete controllers[projectId]
+        busy.value = { ...busy.value, [projectId]: false }
+      }
+      patchMessage(projectId, assistant.id, (message) => {
+        message.streaming = false
+      })
+      void refreshSessions(projectId).catch(() => undefined)
+    }
+  }
+
+  /**
+   * 前端热更新后重新接上仍在进行的回答。
+   * 热更新只保留 state，旧的流与新 store 已经脱节：先断开旧连接（后端与连接解耦，会继续跑完），
+   * 再从服务端回放续接；没有可续接的轮次时，把遗留的“进行中”标记收尾，避免界面卡住。
+   */
+  async function reconnectAfterHmr(): Promise<void> {
+    const projectIds = Object.keys(controllers)
+    if (!projectIds.length) return
+    for (const projectId of projectIds) {
+      controllers[projectId]?.abort()
+      delete controllers[projectId]
+      busy.value = { ...busy.value, [projectId]: false }
+    }
+    for (const projectId of projectIds) {
+      const sessionId = activeSessionId(projectId)
+      if (!sessionId) continue
+      await resumeLiveTurn(projectId, sessionId).catch(() => undefined)
+      if (busy.value[projectId]) continue
+      for (const message of chats.value[sessionId] ?? []) {
+        if (message.streaming) message.streaming = false
+      }
+    }
+  }
+
   async function send(
     projectId: string,
     text: string,
@@ -1087,6 +1168,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
 
   function stop(projectId: string) {
+    // 回答已与连接解耦，必须显式通知后端中断，否则它会继续跑完
+    const sessionId = activeSessionId(projectId)
+    if (sessionId) void stopAiChatTurn(sessionId).catch(() => undefined)
     const controller = controllers[projectId]
     if (!controller) return
     controller.abort()
@@ -1173,6 +1257,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     stop,
     approve,
     answerQuestion,
+    reconnectAfterHmr,
   }
 })
 

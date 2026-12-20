@@ -271,15 +271,41 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     const payload = parseBody(ChatSchema, request.body ?? {}) as Dict
 
     // 校验在写出 SSE 头之前完成，失败时仍返回普通 JSON 错误
-    const controller = new AbortController()
-    const frames = chatService.startStream(projectId, payload, controller.signal)
+    const { turn_id: turnId } = chatService.startTurn(projectId, payload)
+    const frames = chatService.subscribeTurn(turnId)
 
-    beginSse(reply, controller)
+    beginSse(reply)
     try {
       await pipeSse(reply, frames)
     } catch (error) {
       request.log.error(error)
     }
+  })
+
+  /** 会话当前是否有正在进行的回答，供前端刷新后决定是否续接。 */
+  app.get('/chat/sessions/:sessionId/live', async (request) => {
+    const { sessionId } = request.params as { sessionId: string }
+    return chatService.liveTurn(sessionId)
+  })
+
+  /** 续接一轮仍在进行的回答：从头发送回全部事件，再实时跟随到结束。 */
+  app.get('/chat/turns/:turnId/stream', async (request, reply) => {
+    const { turnId } = request.params as { turnId: string }
+    if (!chatService.turnExists(turnId)) throw new HttpError(404, '该回答已结束')
+    const frames = chatService.subscribeTurn(turnId)
+    beginSse(reply)
+    try {
+      await pipeSse(reply, frames)
+    } catch (error) {
+      request.log.error(error)
+    }
+  })
+
+  /** 主动停止会话当前正在进行的回答（不再依赖前端断开连接）。 */
+  app.post('/chat/sessions/:sessionId/stop', async (request, reply) => {
+    const { sessionId } = request.params as { sessionId: string }
+    chatService.stopTurn(sessionId)
+    return reply.code(204).send()
   })
 
   app.post('/projects/:projectId/chat/retry', async (request, reply) => {
@@ -302,12 +328,15 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     }
 
     // 先通过流创建的全部校验，再截断旧消息，避免重试启动失败时丢失原对话
-    const controller = new AbortController()
-    const frames = chatService.startStream(projectId, payload, controller.signal)
-    const removedTurns = chatSessions.listUserMessageIdsFrom(body.session_id, target.userSeq)
-    chatSessions.truncateFromUserMessage(body.session_id, target.userSeq)
-    removeTurnCheckpoints(body.session_id, removedTurns)
-    beginSse(reply, controller)
+    const { turn_id: turnId } = chatService.startTurn(projectId, payload, {
+      beforeRun: () => {
+        const removedTurns = chatSessions.listUserMessageIdsFrom(body.session_id, target.userSeq)
+        chatSessions.truncateFromUserMessage(body.session_id, target.userSeq)
+        removeTurnCheckpoints(body.session_id, removedTurns)
+      },
+    })
+    const frames = chatService.subscribeTurn(turnId)
+    beginSse(reply)
     try {
       await pipeSse(reply, frames)
     } catch (error) {

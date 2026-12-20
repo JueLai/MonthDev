@@ -3,7 +3,6 @@
 import { randomUUID } from 'node:crypto'
 
 import { settings } from '../../config.js'
-import { AsyncQueue } from '../../lib/asyncQueue.js'
 import { HttpError } from '../../lib/errors.js'
 import * as aiModels from '../aiModels.js'
 import { createExecution, type ProcessRunner } from '../execution/index.js'
@@ -1169,12 +1168,86 @@ function referenceList(raw: unknown): chatSessions.ChatReference[] {
   return result
 }
 
-/** 校验参数后返回 SSE 事件流；校验失败直接抛 HttpError。 */
-export function startStream(
+/** 一轮回答的运行实例：生命周期与 HTTP 连接解耦，连接断开后仍继续跑完。 */
+interface LiveTurn {
+  id: string
+  sessionId: string
+  /** 本轮全部事件，供页面刷新后从头发送回前端重建视图 */
+  events: Dict[]
+  finished: boolean
+  userMessageId: string
+  assistantMessageId: string
+  controller: AbortController
+  waiters: Set<() => void>
+}
+
+/** 单轮事件缓冲上限，防止超长轮次把内存撑爆。 */
+const TURN_EVENT_LIMIT = 20_000
+/** 轮次结束后继续保留的时间，供刷新后的页面回放收尾事件。 */
+const TURN_KEEP_MS = 120_000
+
+const _turns = new Map<string, LiveTurn>()
+const _sessionTurn = new Map<string, string>()
+
+function wakeTurn(turn: LiveTurn): void {
+  for (const wake of turn.waiters) wake()
+  turn.waiters.clear()
+}
+
+function waitTurn(turn: LiveTurn): Promise<void> {
+  return new Promise((resolve) => turn.waiters.add(resolve))
+}
+
+function recordTurnEvent(turn: LiveTurn, event: Dict): void {
+  if (event.type === 'turn') {
+    turn.userMessageId = String(event.user_message_id ?? '')
+    turn.assistantMessageId = String(event.assistant_message_id ?? '')
+  }
+  if (turn.events.length < TURN_EVENT_LIMIT) turn.events.push(event)
+  wakeTurn(turn)
+}
+
+export interface LiveTurnInfo {
+  active: boolean
+  turn_id: string
+  user_message_id: string
+  assistant_message_id: string
+}
+
+/** 查询会话当前是否有正在进行的回答，供前端刷新后判断能否续接。 */
+export function liveTurn(sessionId: string): LiveTurnInfo {
+  const turnId = _sessionTurn.get(sessionId) ?? ''
+  const turn = turnId ? _turns.get(turnId) : undefined
+  if (!turn || turn.finished) {
+    return { active: false, turn_id: '', user_message_id: '', assistant_message_id: '' }
+  }
+  return {
+    active: true,
+    turn_id: turn.id,
+    user_message_id: turn.userMessageId,
+    assistant_message_id: turn.assistantMessageId,
+  }
+}
+
+/** 轮次是否仍可回放（含结束后的一小段保留期）。 */
+export function turnExists(turnId: string): boolean {
+  return _turns.has(turnId)
+}
+
+/** 停止会话当前正在进行的回答；由后端主动中断，而不是依赖断开连接。 */
+export function stopTurn(sessionId: string): void {
+  const turnId = _sessionTurn.get(sessionId) ?? ''
+  const turn = turnId ? _turns.get(turnId) : undefined
+  if (!turn || turn.finished) return
+  turn.controller.abort()
+}
+
+/** 校验参数后启动一轮回答，校验失败直接抛 HttpError。 */
+export function startTurn(
   projectId: string,
   payload: Dict,
-  signal?: AbortSignal
-): AsyncGenerator<string> {
+  options: { beforeRun?: () => void } = {}
+): { turn_id: string; session_id: string } {
   const message = String(payload.message ?? '').trim()
   const images = imageList(payload.images)
   const references = referenceList(payload.references)
@@ -1208,58 +1281,73 @@ export function startStream(
   const sessionId = requested || chatSessions.newSessionId()
   _busySessions.add(sessionId)
 
-  return stream(projectId, sessionId, message, images, references, payload, signal)
+  const turn: LiveTurn = {
+    id: randomUUID().replace(/-/g, '').slice(0, 16),
+    sessionId,
+    events: [],
+    finished: false,
+    userMessageId: '',
+    assistantMessageId: '',
+    controller: new AbortController(),
+    waiters: new Set(),
+  }
+  _turns.set(turn.id, turn)
+  _sessionTurn.set(sessionId, turn.id)
+
+  // 先用全部校验，再让调用方做数据变更，最后才真正开跑，避免重试失败时丢失原对话
+  options.beforeRun?.()
+  void executeTurn(turn, projectId, message, images, references, payload)
+
+  return { turn_id: turn.id, session_id: sessionId }
 }
 
-async function* stream(
+/** 真正执行一轮回答：事件全部缓冲在轮次里，SSE 客户端只是旁听者。 */
+async function executeTurn(
+  turn: LiveTurn,
   projectId: string,
-  sessionId: string,
   message: string,
   images: string[],
   references: chatSessions.ChatReference[],
-  payload: Dict,
-  external?: AbortSignal
-): AsyncGenerator<string> {
-  const controller = new AbortController()
-  const onAbort = (): void => controller.abort()
-  external?.addEventListener('abort', onAbort, { once: true })
-  if (external?.aborted) controller.abort()
-
-  const queue = new AsyncQueue<Dict | null>()
-  const emit = (event: Dict | null): void => {
-    queue.push(event)
-  }
-
-  void (async () => {
-    try {
-      const result = await runChat({
-        projectId,
-        sessionId,
-        message,
-        images,
-        references,
-        payload,
-        emit,
-        signal: controller.signal,
-      })
-      emit({ type: 'done', ...result })
-    } catch (error) {
-      if (error instanceof HttpError) emit({ type: 'error', message: error.message })
-      else emit({ type: 'error', message: `AI 调用失败：${(error as Error).message}` })
-    } finally {
-      _busySessions.delete(sessionId)
-      emit(null)
-    }
-  })()
-
+  payload: Dict
+): Promise<void> {
+  const emit = (event: Dict): void => recordTurnEvent(turn, event)
   try {
-    while (true) {
-      const event = await queue.take()
-      if (event === null) break
-      yield `data: ${JSON.stringify(event)}\n\n`
-    }
+    const result = await runChat({
+      projectId,
+      sessionId: turn.sessionId,
+      message,
+      images,
+      references,
+      payload,
+      emit,
+      signal: turn.controller.signal,
+    })
+    emit({ type: 'done', ...result })
+  } catch (error) {
+    if (error instanceof HttpError) emit({ type: 'error', message: error.message })
+    else emit({ type: 'error', message: `AI 调用失败：${(error as Error).message}` })
   } finally {
-    controller.abort()
-    external?.removeEventListener('abort', onAbort)
+    _busySessions.delete(turn.sessionId)
+    if (_sessionTurn.get(turn.sessionId) === turn.id) _sessionTurn.delete(turn.sessionId)
+    turn.finished = true
+    wakeTurn(turn)
+    // 结束后保留一段时间供刷新后的页面回放，避免刚结束就刷新拿不到收尾事件
+    const timer = setTimeout(() => _turns.delete(turn.id), TURN_KEEP_MS)
+    timer.unref?.()
+  }
+}
+
+/** 订阅一轮回答：从头发送已缓冲事件，再实时跟随到结束。 */
+export async function* subscribeTurn(turnId: string): AsyncGenerator<string> {
+  const turn = _turns.get(turnId)
+  if (!turn) throw new HttpError(404, '该回答已结束')
+  let index = 0
+  while (true) {
+    while (index < turn.events.length) {
+      yield `data: ${JSON.stringify(turn.events[index])}\n\n`
+      index += 1
+    }
+    if (turn.finished && index >= turn.events.length) break
+    await waitTurn(turn)
   }
 }

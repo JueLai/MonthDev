@@ -1,4 +1,4 @@
-import { api, postStream } from './client'
+import { api, getStream, postStream } from './client'
 
 export type AiThinkingMode = '' | 'enabled' | 'disabled'
 export type AiReasoningEffort = '' | 'low' | 'medium' | 'high' | 'max'
@@ -434,6 +434,36 @@ export function streamAiChat(
     (data) => onEvent(data as AiChatEvent),
     signal,
   )
+}
+
+/** 会话当前是否有正在进行的回答，供页面刷新后决定是否续接。 */
+export interface AiChatLiveTurn {
+  active: boolean
+  turn_id: string
+  user_message_id: string
+  assistant_message_id: string
+}
+
+export function getLiveAiChatTurn(sessionId: string): Promise<AiChatLiveTurn> {
+  return api.get<AiChatLiveTurn>(`/chat/sessions/${encodeURIComponent(sessionId)}/live`)
+}
+
+/** 续接一轮仍在进行的回答：服务端从头发送全部事件，再实时跟随到结束。 */
+export function streamAiChatTurn(
+  turnId: string,
+  onEvent: (event: AiChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return getStream(
+    `/chat/turns/${encodeURIComponent(turnId)}/stream`,
+    (data) => onEvent(data as AiChatEvent),
+    signal,
+  )
+}
+
+/** 主动停止会话当前正在进行的回答（由后端中断，不依赖断开连接）。 */
+export function stopAiChatTurn(sessionId: string): Promise<void> {
+  return api.post<void>(`/chat/sessions/${encodeURIComponent(sessionId)}/stop`, {})
 }
 
 export function resolveAiApproval(approvalId: string, approved: boolean): Promise<void> {
