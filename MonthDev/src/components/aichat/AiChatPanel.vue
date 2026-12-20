@@ -819,9 +819,26 @@ function openFilePicker() {
   })
 }
 
-async function scrollToBottom() {
+/** 距离底部多少像素内仍视作“停在底部”，用于流式输出的自动跟随 */
+const STICK_BOTTOM_THRESHOLD = 48
+
+/** 是否停在底部：用户上翻后不再自动跟随，避免打断阅读 */
+const stickBottom = ref(true)
+
+function handleScroll() {
+  const el = scroller.value
+  if (!el) return
+  stickBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_BOTTOM_THRESHOLD
+}
+
+/** 滚动到底部；force 为 false 时仅在用户本就位于底部附近时跟随 */
+async function scrollToBottom(force = true) {
   await nextTick()
-  if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+  const el = scroller.value
+  if (!el) return
+  if (!force && !stickBottom.value) return
+  el.scrollTop = el.scrollHeight
+  stickBottom.value = true
 }
 
 function pickImages() {
@@ -1360,14 +1377,29 @@ const messageViews = computed<MessageView[]>(() =>
   messages.value.map((message) => ({ message, ...splitMessage(message) })),
 )
 
-/** 外层执行过程默认折叠，按消息记录手动展开状态 */
-const expandedProcesses = ref<Set<string>>(new Set())
+/** 执行过程展开状态：流式中默认展开、结束后默认折叠；点击后以手动选择为准 */
+const processOverrides = ref<Map<string, boolean>>(new Map())
 
-function toggleProcess(messageId: string) {
-  const next = new Set(expandedProcesses.value)
-  if (next.has(messageId)) next.delete(messageId)
-  else next.add(messageId)
-  expandedProcesses.value = next
+function hasPendingBlock(blocks: AiChatBlock[]): boolean {
+  return blocks.some(
+    (block) =>
+      block.type === 'tool' &&
+      (block.approval?.state === 'pending' || block.question?.state === 'pending'),
+  )
+}
+
+function processExpanded(view: MessageView): boolean {
+  // 待审批 / 待回答必须露出，便于直接操作
+  if (hasPendingBlock(view.message.blocks)) return true
+  const manual = processOverrides.value.get(view.message.id)
+  if (manual !== undefined) return manual
+  return view.message.streaming
+}
+
+function toggleProcess(view: MessageView) {
+  const next = new Map(processOverrides.value)
+  next.set(view.message.id, !processExpanded(view))
+  processOverrides.value = next
 }
 
 function processSummary(process: BlockEntry[]): string {
@@ -1507,21 +1539,11 @@ async function handleCompactContext() {
   }
 }
 
-/** 输出未结束时自动展开执行过程；结束后自动折叠，待审批操作与待回答问题始终强制展开 */
-function processExpanded(view: MessageView): boolean {
-  if (view.message.streaming || expandedProcesses.value.has(view.message.id)) return true
-  return view.message.blocks.some(
-    (block) =>
-      block.type === 'tool' &&
-      (block.approval?.state === 'pending' || block.question?.state === 'pending'),
-  )
-}
-
-// 消息内容、工具状态或流式标记变化时都滚动到底部
+// 消息内容、工具状态或流式标记变化时跟随底部；用户上翻查阅时不再强制拉回
 watch(
   [() => messages.value, busy],
   () => {
-    void scrollToBottom()
+    void scrollToBottom(false)
   },
   { deep: true },
 )
@@ -1638,7 +1660,7 @@ onMounted(async () => {
         </div>
       </header>
 
-      <div ref="scroller" class="ai-chat__body">
+      <div ref="scroller" class="ai-chat__body" @scroll.passive="handleScroll">
         <template v-for="view in messageViews" :key="view.message.id">
           <div v-if="view.message.role === 'user'" class="ai-chat__user-wrap">
             <div v-if="view.message.images?.length" class="ai-chat__user-images">
@@ -1717,7 +1739,7 @@ onMounted(async () => {
                 type="button"
                 class="ai-chat__process-head"
                 :aria-expanded="processExpanded(view)"
-                @click="toggleProcess(view.message.id)"
+                @click="toggleProcess(view)"
               >
                 <ListTree :size="12" class="ai-chat__process-icon" />
                 <span class="ai-chat__process-title">执行过程</span>
@@ -2953,7 +2975,7 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 480px;
+  max-height: 380px;
   padding: 8px;
   overflow: auto;
   border-top: 1px solid var(--border);
