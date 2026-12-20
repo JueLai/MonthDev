@@ -5,6 +5,51 @@ import { AgentConfigError, type Dict, type ProviderResult, type ToolCall } from 
 
 const DEFAULT_TIMEOUT_MS = 180_000
 
+/** 瞬时故障重试：网络抖动 / 连接被对端关闭 / 网关 5xx 时自动重来，避免整轮对话直接失败。 */
+const RETRY_DELAYS_MS = [800, 2000]
+const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504])
+
+/** 依次读取 error 及其 cause 链上的 message 与 code：undici 的具体原因都藏在 cause 里。 */
+function errorDetail(error: unknown, depth = 0): string {
+  if (!error || depth > 4) return ''
+  if (typeof error === 'string') return error
+  const record = error as { message?: unknown; code?: unknown; cause?: unknown }
+  const parts: string[] = []
+  const message = error instanceof Error ? String(error.message ?? '') : String(record.message ?? '')
+  if (message) parts.push(message)
+  const code = typeof record.code === 'string' ? record.code : ''
+  if (code && !message.includes(code)) parts.push(code)
+  const nested = errorDetail(record.cause, depth + 1)
+  if (nested && !parts.some((part) => part.includes(nested))) parts.push(nested)
+  return parts.join(' / ')
+}
+
+/** 判断一个模型请求错误是否值得重试（请求还没输出任何内容时才会调用）。 */
+function isTransientFailure(error: unknown): boolean {
+  const text = errorDetail(error)
+  if (!text) return false
+  const status = /模型调用失败（(\d+)）/.exec(text)
+  if (status) return RETRYABLE_STATUS.has(Number(status[1]))
+  // 自己设的超时到了重试也没意义，交给上层提示缩小指令范围
+  if (/aborted due to timeout|对话已停止/i.test(text)) return false
+  return /fetch failed|ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|UND_ERR_|socket hang up|other side closed|terminated|premature close|connection error|连接被中断/i.test(
+    text
+  )
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, ms)
+    timer.unref?.()
+    signal?.addEventListener('abort', finish, { once: true })
+  })
+}
+
 function endpoint(baseUrl: string): string {
   const base = (baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '')
   if (base.endsWith('/chat/completions')) return base
@@ -159,12 +204,37 @@ export class OpenAICompatibleProvider {
       })
     } catch (error) {
       if (signal?.aborted) throw new Error('对话已停止')
-      throw new Error(`模型请求失败：${(error as Error).message}`)
+      throw new Error(`模型请求失败：${errorDetail(error) || (error as Error).message}`)
     }
+  }
+
+  /** 瞬时故障自动重试。一旦已经往界面上输出过内容就不再重试，避免回答重复拼接。 */
+  private async withRetry<T>(
+    run: () => Promise<T>,
+    signal: AbortSignal | undefined,
+    emitted: () => boolean
+  ): Promise<T> {
+    let lastError: unknown = null
+    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        return await run()
+      } catch (error) {
+        lastError = error
+        if (signal?.aborted || emitted()) throw error
+        if (attempt >= RETRY_DELAYS_MS.length || !isTransientFailure(error)) throw error
+        await sleep(RETRY_DELAYS_MS[attempt] ?? 0, signal)
+        if (signal?.aborted) throw error
+      }
+    }
+    throw lastError
   }
 
   /** 一次性调用，返回完整结果。 */
   async complete(messages: Dict[], signal?: AbortSignal): Promise<ProviderResult> {
+    return this.withRetry(() => this.completeOnce(messages, signal), signal, () => false)
+  }
+
+  private async completeOnce(messages: Dict[], signal?: AbortSignal): Promise<ProviderResult> {
     const startedAt = Date.now()
     const response = await this.post(messages, false, signal)
 
@@ -242,6 +312,30 @@ export class OpenAICompatibleProvider {
 
   /** 以 SSE 流式调用模型，逐段回调 content，最终返回完整结果。 */
   async streamComplete(
+    messages: Dict[],
+    onDelta?: ((text: string) => void) | null,
+    signal?: AbortSignal,
+    onReasoningDelta?: ((text: string) => void) | null
+  ): Promise<ProviderResult> {
+    // 已经输出过内容就不再重试，否则前端会把两遍回答接在一起
+    let emitted = false
+    const guard = (
+      callback?: ((text: string) => void) | null
+    ): ((text: string) => void) | null =>
+      callback
+        ? (text: string) => {
+            emitted = true
+            callback(text)
+          }
+        : null
+    return this.withRetry(
+      () => this.streamOnce(messages, guard(onDelta), signal, guard(onReasoningDelta)),
+      signal,
+      () => emitted
+    )
+  }
+
+  private async streamOnce(
     messages: Dict[],
     onDelta?: ((text: string) => void) | null,
     signal?: AbortSignal,
@@ -343,9 +437,15 @@ export class OpenAICompatibleProvider {
     } catch (error) {
       if (error instanceof AgentConfigError) throw error
       if (signal?.aborted) throw new Error('对话已停止')
-      throw new Error(`模型请求失败：${(error as Error).message}`)
+      throw new Error(`模型请求失败：${errorDetail(error) || (error as Error).message}`)
     } finally {
       reader.releaseLock()
+    }
+
+    // 流被对端提前掐断时拿到的是一份空结果，按可重试的网络故障处理，不要当成正常回答
+    const emittedAny = contentParts.length > 0 || reasoningParts.length > 0 || calls.size > 0
+    if (!done && !emittedAny && usageRaw === null && !signal?.aborted) {
+      throw new Error('模型请求失败：连接被中断（未收到 [DONE]）')
     }
 
     const entries = [...calls.entries()].map(([index, entry]) => ({ index, ...entry }))
