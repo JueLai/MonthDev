@@ -49,8 +49,8 @@ import {
 } from '../utils/language'
 import { collapseHeight, collapseWidth } from '../utils/collapse'
 import { previewUrl, revealInExplorer } from '../api/files'
-import { fetchSelfStatus, restartSelfBackend } from '../api/self'
-import { API_BASE, getErrorMessage } from '../api/client'
+import { useSelfBackendRestart } from '../utils/selfBackend'
+import { getErrorMessage } from '../api/client'
 import { useToastStore } from '../stores/toast'
 import type { Project } from '../api/types'
 import { CONTROL_PANEL_PATH } from '../types/editor'
@@ -191,61 +191,13 @@ function expandTerminalPanel() {
 
 const currentProject = computed(() => workspace.projectById(projectId.value) ?? null)
 const isSelfProject = computed(() => currentProject.value?.source.type === 'self')
-const selfSupervised = ref(false)
-const restartingBackend = ref(false)
-const restartConfirmVisible = ref(false)
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function loadSelfStatus() {
-  if (!isSelfProject.value) {
-    selfSupervised.value = false
-    return
-  }
-  try {
-    const status = await fetchSelfStatus()
-    selfSupervised.value = status.supervised
-  } catch {
-    selfSupervised.value = false
-  }
-}
-
-async function restartBackend() {
-  restartConfirmVisible.value = false
-  if (restartingBackend.value) return
-  restartingBackend.value = true
-  try {
-    await restartSelfBackend()
-    toast.info('后端正在重启，等待就绪…')
-    const deadline = Date.now() + 30_000
-    let ready = false
-    let delay = 600
-    while (Date.now() < deadline) {
-      await sleep(delay)
-      delay = Math.min(delay * 2, 3000)
-      try {
-        const response = await fetch(`${API_BASE}/health`, { cache: 'no-store' })
-        if (response.ok) {
-          ready = true
-          break
-        }
-      } catch {
-        // 后端尚未恢复，继续等待
-      }
-    }
-    if (ready) {
-      window.location.reload()
-      return
-    }
-    toast.error('等待后端重启超时，请查看自举后端窗口日志')
-  } catch (error) {
-    toast.error(getErrorMessage(error))
-  } finally {
-    restartingBackend.value = false
-  }
-}
+const {
+  selfSupervised,
+  restartingBackend,
+  restartConfirmVisible,
+  loadSelfStatus,
+  restartBackend,
+} = useSelfBackendRestart(() => isSelfProject.value)
 
 const sections = [
   { key: 'code', label: '代码', icon: Code2 },
