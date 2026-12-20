@@ -8,6 +8,7 @@ import UiSelect from '../ui/UiSelect.vue'
 import { getErrorMessage } from '../../api/client'
 import { testAiModel, type AiModelConfig } from '../../api/aiChat'
 import { collapseHeight } from '../../utils/collapse'
+import { buildContextWindowOptions, isDeepSeekModel } from '../../utils/aiContext'
 import { useAiChatStore } from '../../stores/aiChat'
 import { useToastStore } from '../../stores/toast'
 
@@ -53,6 +54,9 @@ const removing = ref('')
 
 const isNew = computed(() => selectedId.value === NEW_ID)
 const current = computed(() => store.models.find((item) => item.id === selectedId.value) ?? null)
+/** DeepSeek 模型改用预设档位选择上下文长度，其余模型仍可自由填写 */
+const isDeepSeek = computed(() => isDeepSeekModel({ model: model.value, name: name.value }))
+const contextWindowOptions = computed(() => buildContextWindowOptions(contextWindow.value))
 
 function parseNumber(value: string): number | null {
   const text = value.trim()
@@ -338,7 +342,12 @@ watch(
               </label>
               <label class="model-field">
                 <span class="model-field__name">上下文长度</span>
-                <UiInput v-model="contextWindow" placeholder="模型上下文窗口，如 128000" />
+                <UiSelect
+                  v-if="isDeepSeek"
+                  v-model="contextWindow"
+                  :options="contextWindowOptions"
+                />
+                <UiInput v-else v-model="contextWindow" placeholder="模型上下文窗口，如 128000" />
               </label>
               <label class="model-field">
                 <span class="model-field__name">压缩阈值比例</span>
@@ -362,6 +371,7 @@ watch(
               <p class="model-hint">
                 已按 DeepSeek 对话接口适配：温度、top_p、最大输出、上下文长度、上下文压缩阈值、
                 思考模式与推理强度；留空或选默认时使用服务端默认值。思考模式下温度不生效。
+                DeepSeek 模型的上下文长度可选 200K / 500K / 1M，选“默认”时按 128K 推断。
               </p>
             </div>
             </Transition>

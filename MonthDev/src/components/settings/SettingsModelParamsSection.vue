@@ -5,6 +5,7 @@ import UiButton from '../ui/UiButton.vue'
 import UiInput from '../ui/UiInput.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import { getErrorMessage } from '../../api/client'
+import { buildContextWindowOptions, isDeepSeekModel } from '../../utils/aiContext'
 import type { AiReasoningEffort, AiThinkingMode } from '../../api/aiChat'
 import { useAiChatStore } from '../../stores/aiChat'
 import { useToastStore } from '../../stores/toast'
@@ -46,6 +47,12 @@ const compactTokens = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const resetting = ref(false)
+
+/** DeepSeek 模型改用预设档位选择上下文长度，其余模型仍可自由填写 */
+const isDeepSeek = computed(() =>
+  isDeepSeekModel({ model: current.value?.model, name: current.value?.name }),
+)
+const contextWindowOptions = computed(() => buildContextWindowOptions(contextWindow.value))
 
 function numberText(value: number | null | undefined): string {
   return value === null || value === undefined ? '' : String(value)
@@ -167,6 +174,7 @@ onMounted(async () => {
 
     <p class="model-params__hint">
       思考强度、上下文长度属于模型级参数，保存后对所有使用该模型的对话生效。
+      <template v-if="isDeepSeek">DeepSeek 模型上下文长度可选 200K / 500K / 1M，选“默认”按 128K 推断。</template>
     </p>
 
     <div v-if="loading" class="model-params__state">加载模型配置…</div>
@@ -185,7 +193,12 @@ onMounted(async () => {
         </label>
         <label class="field">
           <span class="field__label">上下文长度（tokens）</span>
-          <UiInput v-model="contextWindow" placeholder="留空使用默认，例如 128000" />
+          <UiSelect
+            v-if="isDeepSeek"
+            v-model="contextWindow"
+            :options="contextWindowOptions"
+          />
+          <UiInput v-else v-model="contextWindow" placeholder="留空使用默认，例如 128000" />
         </label>
         <label class="field">
           <span class="field__label">自动压缩触发比例（%）</span>
