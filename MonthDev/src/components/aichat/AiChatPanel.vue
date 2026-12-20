@@ -38,6 +38,7 @@ import {
 } from 'lucide-vue-next'
 import UiButton from '../ui/UiButton.vue'
 import UiDialog from '../ui/UiDialog.vue'
+import UiImagePreview from '../ui/UiImagePreview.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import AiChatBlockItem from './AiChatBlock.vue'
 import AiBrandWordmark from './AiBrandWordmark.vue'
@@ -61,6 +62,7 @@ import { useToastStore } from '../../stores/toast'
 import { CONTROL_PANEL_PATH, type FileNode } from '../../types/editor'
 import { buildSessionMarkdown, sessionExportFileName } from '../../utils/aiChatExport'
 import { collapseHeight, collapseWidth } from '../../utils/collapse'
+import { vStickBottom } from '../../utils/stickBottom'
 
 interface EditorSelection {
   path: string
@@ -96,6 +98,19 @@ const modelDialog = ref(false)
 const settingsDialog = ref(false)
 const composer = ref<HTMLFormElement | null>(null)
 const input = ref<HTMLTextAreaElement | null>(null)
+
+/** 双击图片放大的预览地址，为空时预览关闭 */
+const previewSrc = ref('')
+const previewVisible = computed({
+  get: () => Boolean(previewSrc.value),
+  set: (value: boolean) => {
+    if (!value) previewSrc.value = ''
+  },
+})
+
+function openImagePreview(src: string) {
+  if (src) previewSrc.value = src
+}
 
 /** 输入框默认高度，拖拽调高时作为最小高度 */
 const MIN_INPUT_HEIGHT = 40
@@ -377,6 +392,29 @@ const activeSession = computed(
   () => sessions.value.find((session) => session.id === activeSessionId.value) ?? null,
 )
 const busy = computed(() => store.isBusy(props.projectId))
+
+/** 指定会话是否正在回答（运行中的会话可能不在前台，会话列表要能标出来） */
+function sessionBusy(session: AiChatSession) {
+  return store.isSessionBusy(session.id)
+}
+
+/**
+ * 消息是否真的在流式输出：只有当前会话确实有回答在跑才算运行中。
+ * 中断（后端重启、连接断开、热更新）后遗留的运行标记按已完成处理，
+ * 否则复制、重试这些操作会一直不可用。
+ */
+function isStreaming(message: AiChatMessage) {
+  return message.streaming && busy.value
+}
+
+/** 最后一轮助手回答的 ID：只有它才有重试按钮（重试会截断其后的对话） */
+const lastAssistantId = computed(() => {
+  for (let index = messages.value.length - 1; index >= 0; index -= 1) {
+    const item = messages.value[index]
+    if (item?.role === 'assistant') return item.id
+  }
+  return ''
+})
 /** 当前等待用户回答的交互问题（同一时间只有一个） */
 const pendingQuestion = computed(() => {
   for (const message of messages.value) {
@@ -848,7 +886,6 @@ async function scrollToBottom(force = true) {
 }
 
 function pickImages() {
-  if (busy.value) return
   fileInput.value?.click()
 }
 
@@ -923,7 +960,6 @@ function removeAttachment(index: number) {
 }
 
 function handlePaste(event: ClipboardEvent) {
-  if (busy.value) return
   const files = Array.from(event.clipboardData?.items ?? [])
     .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
     .map((item) => item.getAsFile())
@@ -934,7 +970,6 @@ function handlePaste(event: ClipboardEvent) {
 }
 
 function handleDragOver(event: DragEvent) {
-  if (busy.value) return
   event.preventDefault()
   dragging.value = true
 }
@@ -948,7 +983,6 @@ function handleDragLeave(event: DragEvent) {
 
 function handleDrop(event: DragEvent) {
   dragging.value = false
-  if (busy.value) return
   void addFiles(Array.from(event.dataTransfer?.files ?? []))
 }
 
@@ -1206,7 +1240,6 @@ function formatSessionTime(value: string) {
 }
 
 function startNewChat() {
-  if (busy.value) return
   store.newChat(props.projectId)
   editingId.value = ''
   deleteTarget.value = null
@@ -1219,7 +1252,7 @@ function startNewChat() {
 }
 
 async function selectSession(sessionId: string) {
-  if (busy.value || sessionId === activeSessionId.value) return
+  if (sessionId === activeSessionId.value) return
   try {
     await store.openSession(props.projectId, sessionId)
     editingId.value = ''
@@ -1236,7 +1269,6 @@ async function selectSession(sessionId: string) {
 }
 
 async function startRename(session: AiChatSession) {
-  if (busy.value) return
   editingId.value = session.id
   editingTitle.value = session.title || '新对话'
   await nextTick()
@@ -1267,7 +1299,6 @@ async function commitRename() {
 }
 
 async function togglePin(session: AiChatSession) {
-  if (busy.value) return
   try {
     await store.setSessionPinned(props.projectId, session.id, !session.pinned)
   } catch (error) {
@@ -1302,7 +1333,8 @@ async function exportSession(session: AiChatSession) {
 }
 
 function askDelete(session: AiChatSession) {
-  if (busy.value) return
+  // 正在回答的会话删掉会让后台那一轮无处落库，先等它结束
+  if (sessionBusy(session)) return
   deleteTarget.value = session
 }
 
@@ -1399,7 +1431,7 @@ function processExpanded(view: MessageView): boolean {
   if (hasPendingBlock(view.message.blocks)) return true
   const manual = processOverrides.value.get(view.message.id)
   if (manual !== undefined) return manual
-  return view.message.streaming
+  return isStreaming(view.message)
 }
 
 function toggleProcess(view: MessageView) {
@@ -1418,7 +1450,7 @@ const now = ref(Date.now())
 let elapsedTimer: number | undefined
 
 watch(
-  () => messages.value.some((message) => message.streaming),
+  () => messages.value.some((message) => isStreaming(message)),
   (streaming) => {
     if (elapsedTimer !== undefined) {
       window.clearInterval(elapsedTimer)
@@ -1447,7 +1479,9 @@ onBeforeUnmount(() => {
 /** 本轮执行耗时：结束后取记录值，流式过程中按当前时间实时计算 */
 function messageElapsed(message: AiChatMessage): number {
   if (message.durationMs !== undefined) return message.durationMs
-  if (message.streaming && message.startedAt) return Math.max(0, now.value - message.startedAt)
+  if (isStreaming(message) && message.startedAt) {
+    return Math.max(0, now.value - message.startedAt)
+  }
   return 0
 }
 
@@ -1622,7 +1656,6 @@ onMounted(async () => {
             type="button"
             class="ai-chat__icon"
             title="新建对话"
-            :disabled="busy"
             @click="startNewChat"
           >
             <SquarePen :size="13" />
@@ -1689,6 +1722,8 @@ onMounted(async () => {
                 class="ai-chat__user-image"
                 :src="src"
                 alt="上传的图片"
+                title="双击放大预览"
+                @dblclick="openImagePreview(src)"
               />
             </div>
             <div
@@ -1726,7 +1761,7 @@ onMounted(async () => {
                 type="button"
                 class="ai-chat__msg-action"
                 title="复制"
-                :disabled="busy"
+                :disabled="!view.message.text"
                 @click="copyUserMessage(view.message)"
               >
                 <Copy :size="12" />
@@ -1769,7 +1804,7 @@ onMounted(async () => {
                   </template>
                 </span>
                 <LoaderCircle
-                  v-if="view.message.streaming"
+                  v-if="isStreaming(view.message)"
                   :size="12"
                   class="ai-chat__spin"
                 />
@@ -1780,7 +1815,7 @@ onMounted(async () => {
                 />
               </button>
               <Transition v-bind="collapseHeight">
-                <div v-if="processExpanded(view)" class="ai-chat__process-body">
+                <div v-if="processExpanded(view)" v-stick-bottom class="ai-chat__process-body">
                   <template
                     v-for="entry in view.process"
                     :key="entry.block.type === 'tool' ? entry.block.id : entry.index"
@@ -1788,12 +1823,13 @@ onMounted(async () => {
                     <AiChatBlockItem
                       :block="entry.block"
                       :streaming="
-                        view.message.streaming && entry.index === view.message.blocks.length - 1
+                        isStreaming(view.message) && entry.index === view.message.blocks.length - 1
                       "
                       @approve="decide"
                       @open-file="emit('open-file', $event)"
                       @open-diff="emit('open-diff', $event)"
                       @open-terminal="emit('open-terminal', $event)"
+                      @preview-image="openImagePreview"
                     />
                   </template>
                 </div>
@@ -1804,23 +1840,25 @@ onMounted(async () => {
               <AiChatBlockItem
                 :block="entry.block"
                 :streaming="
-                  view.message.streaming && entry.index === view.message.blocks.length - 1
+                  isStreaming(view.message) && entry.index === view.message.blocks.length - 1
                 "
                 @approve="decide"
                 @open-file="emit('open-file', $event)"
                 @open-diff="emit('open-diff', $event)"
                 @open-terminal="emit('open-terminal', $event)"
+                @preview-image="openImagePreview"
               />
             </template>
 
             <p v-if="view.message.error" class="ai-chat__error">{{ view.message.error }}</p>
 
             <AiMessageBar
-              v-if="view.message.role === 'assistant' && !view.message.streaming"
+              v-if="view.message.role === 'assistant' && !isStreaming(view.message)"
               :message="view.message"
               :model="messageModel(view.message)"
               :busy="busy"
               :compacting="compacting"
+              :can-retry="view.message.id === lastAssistantId"
               :totals="contextTotals.get(view.message.id)"
               @retry="handleRetry(view.message.id)"
               @fork="handleFork(view.message.id)"
@@ -2027,7 +2065,6 @@ onMounted(async () => {
               type="button"
               class="ai-chat__ref-remove"
               title="取消修改"
-              :disabled="busy"
               @click="cancelEdit"
             >
               <X :size="10" />
@@ -2046,7 +2083,6 @@ onMounted(async () => {
                 type="button"
                 class="ai-chat__ref-remove"
                 title="移除技能"
-                :disabled="busy"
                 @click="selectedSkill = null"
               >
                 <X :size="10" />
@@ -2065,7 +2101,6 @@ onMounted(async () => {
                 type="button"
                 class="ai-chat__ref-remove"
                 title="移除引用"
-                :disabled="busy"
                 @click="removeReference(index)"
               >
                 <X :size="10" />
@@ -2075,12 +2110,16 @@ onMounted(async () => {
 
           <div v-if="attachments.length" class="ai-chat__attachments">
             <div v-for="(src, index) in attachments" :key="index" class="ai-chat__attachment">
-              <img :src="src" alt="待发送图片" />
+              <img
+                :src="src"
+                alt="待发送图片"
+                title="双击放大预览"
+                @dblclick="openImagePreview(src)"
+              />
               <button
                 type="button"
                 class="ai-chat__attachment-remove"
                 title="移除图片"
-                :disabled="busy"
                 @click="removeAttachment(index)"
               >
                 <X :size="10" />
@@ -2107,7 +2146,6 @@ onMounted(async () => {
                 type="button"
                 class="ai-chat__tool-btn"
                 title="上传图片（支持粘贴、拖拽）"
-                :disabled="busy"
                 @click="pickImages"
               >
                 <Plus :size="16" />
@@ -2116,7 +2154,6 @@ onMounted(async () => {
                 type="button"
                 class="ai-chat__tool-btn"
                 title="引用文件（输入 @ 也可触发）"
-                :disabled="busy"
                 @mousedown.prevent
                 @click="openFilePicker"
               >
@@ -2171,6 +2208,7 @@ onMounted(async () => {
 
       <AiModelDialog v-model:visible="modelDialog" />
       <AiChatSettingsDialog v-model:visible="settingsDialog" :project-id="props.projectId" />
+      <UiImagePreview v-model:visible="previewVisible" :src="previewSrc" alt="图片预览" />
 
       <UiDialog
         :visible="Boolean(deleteTarget)"
@@ -2248,7 +2286,6 @@ onMounted(async () => {
             type="button"
             class="ai-chat__icon"
             title="新建对话"
-            :disabled="busy"
             @click="startNewChat"
           >
             <SquarePen :size="13" />
@@ -2283,7 +2320,6 @@ onMounted(async () => {
               <button
                 type="button"
                 class="ai-chat__session-open"
-                :disabled="busy"
                 title="单击切换，双击重命名"
                 @click="selectSession(session.id)"
                 @dblclick.prevent="startRename(session)"
@@ -2295,6 +2331,12 @@ onMounted(async () => {
                   aria-hidden="true"
                 />
                 <span class="ai-chat__session-title">{{ session.title || '未命名对话' }}</span>
+                <LoaderCircle
+                  v-if="sessionBusy(session)"
+                  :size="11"
+                  class="ai-chat__spin ai-chat__session-running"
+                  aria-label="正在回答"
+                />
                 <span class="ai-chat__session-time">{{ formatSessionTime(session.updated_at) }}</span>
               </button>
               <button
@@ -2302,7 +2344,6 @@ onMounted(async () => {
                 class="ai-chat__session-action is-pin"
                 :title="session.pinned ? '取消置顶' : '置顶会话'"
                 :aria-pressed="session.pinned"
-                :disabled="busy"
                 @click.stop="togglePin(session)"
               >
                 <PinOff v-if="session.pinned" :size="11" />
@@ -2312,7 +2353,6 @@ onMounted(async () => {
                 type="button"
                 class="ai-chat__session-action"
                 title="重命名"
-                :disabled="busy"
                 @click.stop="startRename(session)"
               >
                 <Pencil :size="11" />
@@ -2321,7 +2361,7 @@ onMounted(async () => {
                 type="button"
                 class="ai-chat__session-action is-danger"
                 title="删除会话"
-                :disabled="busy"
+                :disabled="sessionBusy(session)"
                 @click.stop="askDelete(session)"
               >
                 <Trash2 :size="11" />
@@ -2635,6 +2675,12 @@ onMounted(async () => {
   transition: opacity 150ms ease;
 }
 
+/* 后台仍在回答的会话在行尾转圈，和当前会话无关也能看出来 */
+.ai-chat__session-running {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
 /* 操作按钮覆盖在时间位置，悬停或激活时淡入并隐藏时间，避免行尾预留空白 */
 .ai-chat__session-action {
   position: absolute;
@@ -2875,6 +2921,7 @@ onMounted(async () => {
   border-radius: 8px;
   background: var(--surface);
   object-fit: cover;
+  cursor: zoom-in;
 }
 
 .ai-chat__user-content {
@@ -3683,6 +3730,7 @@ onMounted(async () => {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  cursor: zoom-in;
 }
 
 .ai-chat__attachment-remove {
