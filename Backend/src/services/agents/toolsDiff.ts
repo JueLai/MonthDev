@@ -250,3 +250,16 @@ export function buildDiff(
 
   return { diff: result.slice(0, 400), additions, deletions }
 }
+
+/** 把结构化 diff 还原成 +/- 文本预览，随工具结果一起回传，便于模型核对本次改动 */
+export function diffPreview(diff: Dict[], limit = 60): string[] {
+  const lines = diff.map((entry) => {
+    const type = String(entry.type ?? 'context')
+    const text = String(entry.text ?? '')
+    if (text.startsWith('@@')) return text
+    const mark = type === 'add' ? '+' : type === 'remove' ? '-' : ' '
+    return `${mark}${text}`
+  })
+  if (lines.length <= limit) return lines
+  return [...lines.slice(0, limit), `...[还有 ${lines.length - limit} 行未显示]`]
+}

@@ -9,10 +9,10 @@ import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileS
 import path from 'node:path'
 
 import { settings } from '../../config.js'
-import { clipOutput, summarizeOutput } from '../../lib/output.js'
+import { clipOutput, stripShellNoise, summarizeOutput } from '../../lib/output.js'
 import type { CommandResult, ProcessRunner } from '../execution/index.js'
 import { isSelfProject, SELF_IGNORED_DIRS } from '../projects.js'
-import { runSelfCheck } from '../selfcheck.js'
+import { runSelfCheck, type SelfCheckScope } from '../selfcheck.js'
 import { isSupervisedSelfDev, savePendingResume, scheduleSelfRestart } from '../selfRestart.js'
 import * as terminalService from '../terminal/index.js'
 import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
@@ -24,6 +24,7 @@ import { ToolError } from './toolError.js'
 import {
   buildDiff,
   buildPatchMissHint,
+  diffPreview,
   normalizeNewlines,
   occurrenceLineNumbers,
   splitLines,
@@ -51,9 +52,81 @@ export { readWorkspaceFile, type WorkspaceFileText } from './toolsWorkspace.js'
 const READ_FILE_MAX_LINES = 200
 /** read_file 单次返回内容的最大字符数，避免单行超长文件一次撑爆上下文 */
 const READ_FILE_MAX_CHARS = 24_000
+/** search_code 单次最多返回的命中条数 */
+const SEARCH_MATCH_LIMIT = 50
+/** search_code 统计命中总数的上限，避免超大仓库里无限扫文件 */
+const SEARCH_MATCH_COUNT_LIMIT = 5000
 /** restart_backend 的默认续接消息：重启会打断当前轮次，靠这条消息让 AI 接着干 */
 const DEFAULT_RESUME_PROMPT =
   '后端已重启完成，新构建已生效。上一轮回答被重启中断，请确认当前状态后继续完成刚才未完成的工作。'
+
+interface TodoItem {
+  text: string
+  status: string
+}
+
+/**
+ * todo_write 的清单按 项目 + 运行/会话 保存：
+ * 局部更新（update / append / remove）需要拿到上一版清单，这样模型不必每次重发整张表。
+ */
+const todoLists = new Map<string, TodoItem[]>()
+/** 清单条数上限：超过后丢弃最早的，避免进程内无限堆积 */
+const TODO_LIST_CACHE_LIMIT = 200
+
+function todoKey(ctx: ToolContext): string {
+  return `${ctx.project_id}::${ctx.run_id}`
+}
+
+function parseTodoList(raw: unknown[]): TodoItem[] {
+  if (raw.length === 0) throw new ToolError('todos 必须是非空数组')
+  if (raw.length > 20) throw new ToolError('todos 最多 20 项')
+  const allowed = new Set(['pending', 'in_progress', 'completed'])
+  return raw.map((item, index) => {
+    const value = (item ?? {}) as Dict
+    const text = String(value.text ?? '').trim()
+    if (!text) throw new ToolError(`第 ${index + 1} 项缺少 text`)
+    const status = String(value.status ?? 'pending')
+    return { text: text.slice(0, 200), status: allowed.has(status) ? status : 'pending' }
+  })
+}
+
+function applyTodoUpdates(current: TodoItem[], args: Dict): TodoItem[] {
+  if (current.length === 0) {
+    throw new ToolError('当前还没有清单：首次调用请用 todos 传入完整清单，之后才能用 update / append / remove 局部更新')
+  }
+  const todos = current.map((item) => ({ ...item }))
+  const allowed = new Set(['pending', 'in_progress', 'completed'])
+  const updates = Array.isArray(args.update) ? (args.update as unknown[]) : []
+  for (const raw of updates) {
+    const value = (raw ?? {}) as Dict
+    const index = Number(value.index)
+    if (!Number.isInteger(index) || index < 1 || index > todos.length) {
+      throw new ToolError(`update 的 index 必须是 1-${todos.length} 的整数（收到 ${String(value.index ?? '')}）`)
+    }
+    const target = todos[index - 1] as TodoItem
+    const text = String(value.text ?? '').trim()
+    if (text) target.text = text.slice(0, 200)
+    const status = String(value.status ?? '')
+    if (status && allowed.has(status)) target.status = status
+  }
+  const appended = Array.isArray(args.append) ? (args.append as unknown[]) : []
+  for (const raw of appended) {
+    const text = String(raw ?? '').trim()
+    if (!text) continue
+    if (todos.length >= 20) throw new ToolError('todos 最多 20 项')
+    todos.push({ text: text.slice(0, 200), status: 'pending' })
+  }
+  const removals = Array.isArray(args.remove) ? (args.remove as unknown[]) : []
+  const drop = new Set<number>()
+  for (const raw of removals) {
+    const index = Number(raw)
+    if (!Number.isInteger(index) || index < 1 || index > todos.length) {
+      throw new ToolError(`remove 的下标必须是 1-${todos.length} 的整数（收到 ${String(raw ?? '')}）`)
+    }
+    drop.add(index - 1)
+  }
+  return todos.filter((_, index) => !drop.has(index))
+}
 
 
 export interface ToolDescriptor {
@@ -408,7 +481,10 @@ export async function executeTool(
       }
       const glob = String(args.glob ?? '').trim()
       const matcher = glob ? globToRegExp(glob) : null
+      const context = Math.max(0, Math.min(5, Math.round(Number(args.context ?? 0)) || 0))
       const matches: Dict[] = []
+      // 命中总数单独统计：超过返回上限后仍继续计数，让模型知道还有多少没显示
+      let total = 0
       const selfRoot =
         isSelfProject(ctx.project_id) &&
         startInfo.isDirectory() &&
@@ -430,26 +506,35 @@ export async function executeTool(
         } catch {
           continue
         }
-        let number = 0
-        for (const line of splitLines(text)) {
-          number += 1
-          if (regex.test(line)) {
-            matches.push({
-              path: relativePath(ctx.root, file),
-              line: number,
-              text: line.trim().slice(0, 300),
-            })
-            if (matches.length >= 50) break
+        const lines = splitLines(text)
+        const relative = relativePath(ctx.root, file)
+        for (let index = 0; index < lines.length; index += 1) {
+          const line = lines[index] as string
+          if (!regex.test(line)) continue
+          total += 1
+          if (matches.length >= SEARCH_MATCH_LIMIT) continue
+          const match: Dict = { path: relative, line: index + 1, text: line.trim().slice(0, 300) }
+          if (context > 0) {
+            match.before = lines
+              .slice(Math.max(0, index - context), index)
+              .map((item) => item.slice(0, 300))
+            match.after = lines
+              .slice(index + 1, index + 1 + context)
+              .map((item) => item.slice(0, 300))
           }
+          matches.push(match)
         }
-        if (matches.length >= 50) break
+        if (total >= SEARCH_MATCH_COUNT_LIMIT) break
       }
 
+      const truncated = total > matches.length
       return toolOutcome({
-        result: { pattern, matches },
+        result: { pattern, total, truncated, matches },
         tool,
         title,
-        summary: `${pattern} · ${matches.length} 处`,
+        summary: truncated
+          ? `${pattern} · 显示 ${matches.length}/${total} 处（已截断，请缩小范围）`
+          : `${pattern} · ${total} 处`,
         detail: { pattern, matches },
       })
     }
@@ -481,41 +566,57 @@ export async function executeTool(
     if (name === 'apply_patch') {
       const target = resolvePath(ctx.root, String(args.path ?? ''))
       if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止写入')
-      const oldText = String(args.old_text ?? '')
-      const newText = String(args.new_text ?? '')
-      if (!oldText) throw new ToolError('old_text 不能为空')
-      const old = readText(target)
-
-      let needle = oldText
-      let normalized = false
-      let occurrences = old.split(needle).length - 1
-      // 仅换行符风格不一致时自动按文件换行符归一化后再匹配
-      if (occurrences === 0) {
-        const eol: '\r\n' | '\n' = old.includes('\r\n') ? '\r\n' : '\n'
-        const candidate = normalizeNewlines(oldText, eol)
-        if (candidate !== oldText && old.split(candidate).length - 1 === 1) {
-          needle = candidate
-          occurrences = 1
-          normalized = true
+      const many = Array.isArray(args.edits) && args.edits.length > 0
+      if (many && (args.edits as unknown[]).length > 20) throw new ToolError('edits 最多 20 处')
+      const rawHunk = (item: unknown): Dict => (item ?? {}) as Dict
+      const hunks = (many ? (args.edits as unknown[]) : [args]).map((item, index) => {
+        const value = rawHunk(item)
+        const oldText = String(value.old_text ?? '')
+        const newText = String(value.new_text ?? '')
+        if (!oldText) {
+          throw new ToolError(many ? `第 ${index + 1} 处 old_text 不能为空` : 'old_text 不能为空')
         }
+        return { old_text: oldText, new_text: newText }
+      })
+      const old = readText(target)
+      let content = old
+      let normalizedCount = 0
+
+      // 多处改动按顺序逐段应用到内存内容上，全部成功后才落盘，避免只改一半
+      for (const [index, hunk] of hunks.entries()) {
+        const label = many ? `第 ${index + 1} 处：` : ''
+        let needle = hunk.old_text
+        let occurrences = content.split(needle).length - 1
+        // 仅换行符风格不一致时自动按文件换行符归一化后再匹配
+        if (occurrences === 0) {
+          const eol: '\r\n' | '\n' = content.includes('\r\n') ? '\r\n' : '\n'
+          const candidate = normalizeNewlines(needle, eol)
+          if (candidate !== needle && content.split(candidate).length - 1 === 1) {
+            needle = candidate
+            occurrences = 1
+            normalizedCount += 1
+          }
+        }
+        if (occurrences === 0) {
+          const hint = buildPatchMissHint(content, hunk.old_text)
+          throw new ToolError(
+            [
+              `${label}old_text 未在文件中找到。`,
+              ...(hint ? [hint] : []),
+              '请先 read_file 读取目标行，确认缩进、空行与精确内容后再缩小 old_text 重试；连续两次失败请换更小片段或改用 write_file。',
+            ].join('\n')
+          )
+        }
+        if (occurrences > 1) {
+          const lines = occurrenceLineNumbers(content, needle, 8)
+          throw new ToolError(
+            `${label}old_text 出现 ${occurrences} 次（行：${lines.join('、')}${occurrences > lines.length ? ' 等' : ''}），必须唯一匹配。请补充上下文行使其唯一，或改用 write_file。`
+          )
+        }
+        content = content.replace(needle, () => hunk.new_text)
       }
-      if (occurrences === 0) {
-        const hint = buildPatchMissHint(old, oldText)
-        throw new ToolError(
-          [
-            'old_text 未在文件中找到。',
-            ...(hint ? [hint] : []),
-            '请先 read_file 读取目标行，确认缩进、空行与精确内容后再缩小 old_text 重试；连续两次失败请换更小片段或改用 write_file。',
-          ].join('\n')
-        )
-      }
-      if (occurrences > 1) {
-        const lines = occurrenceLineNumbers(old, needle, 8)
-        throw new ToolError(
-          `old_text 出现 ${occurrences} 次（行：${lines.join('、')}${occurrences > lines.length ? ' 等' : ''}），必须唯一匹配。请补充上下文行使其唯一，或改用 write_file。`
-        )
-      }
-      const content = old.replace(needle, () => newText)
+      if (content === old) throw new ToolError('补丁没有产生任何改动：old_text 与 new_text 相同')
+
       checkpointBeforeWrite(ctx, target)
       writeFileSync(target, content, 'utf8')
       const relative = relativePath(ctx.root, target)
@@ -524,9 +625,11 @@ export async function executeTool(
       return toolOutcome({
         result: {
           path: relative,
+          applied: hunks.length,
           additions,
           deletions,
-          ...(normalized ? { note: 'old_text 的换行符已按文件风格自动归一化' } : {}),
+          diff: diffPreview(diff),
+          ...(normalizedCount ? { note: `${normalizedCount} 处 old_text 的换行符已按文件风格自动归一化` } : {}),
         },
         tool,
         title,
@@ -594,15 +697,18 @@ export async function executeTool(
       terminal?.appendOutput(`\r\n[${status} · ${(result.duration_ms / 1000).toFixed(1)}s]\r\n`)
       terminal?.finishCommand(result.exit_code)
       if (ctx.signal?.aborted) throw new ToolError('命令已停止')
-      const summary = summarizeOutput(result.stdout, result.stderr)
+      // PowerShell 会把本机命令的 stderr 包成错误记录，先去掉装饰行再摘要和回传
+      const stdout = stripShellNoise(result.stdout)
+      const stderr = stripShellNoise(result.stderr)
+      const summary = summarizeOutput(stdout, stderr)
       const output = summary.excerpt ? summary.excerpt.split(/\r\n|\r|\n/) : []
       return toolOutcome({
         result: {
           command,
           cwd: relativeCwd,
           exit_code: result.exit_code,
-          stdout: clipOutput(result.stdout),
-          stderr: clipOutput(result.stderr),
+          stdout: clipOutput(stdout),
+          stderr: clipOutput(stderr),
           error_lines: summary.error_lines,
           excerpt: summary.excerpt,
           timed_out: result.timed_out,
@@ -946,7 +1052,10 @@ export async function executeTool(
         throw new ToolError('self_check 只能在 MonthDev 自身项目中使用')
       }
       const rawScope = String(args.scope ?? 'all').trim().toLowerCase()
-      const scope = rawScope === 'backend' || rawScope === 'frontend' ? rawScope : 'all'
+      const scope: SelfCheckScope =
+        rawScope === 'backend' || rawScope === 'frontend' || rawScope === 'typecheck'
+          ? (rawScope as SelfCheckScope)
+          : 'all'
       const result = await runSelfCheck(ctx.root, { scope, signal: ctx.signal })
       const failed = result.steps.filter((step) => !step.ok)
       const output = result.steps.flatMap((step) => [
@@ -968,8 +1077,10 @@ export async function executeTool(
         tool,
         title,
         summary: result.passed
-          ? '自举校验全部通过'
-          : `自举校验未通过：${failed.map((step) => step.name).join('、') || '无可用检查项'}`,
+          ? scope === 'typecheck'
+            ? '类型检查通过'
+            : '自举校验全部通过'
+          : `${scope === 'typecheck' ? '类型检查' : '自举校验'}未通过：${failed.map((step) => step.name).join('、') || '无可用检查项'}`,
         detail: { output },
         state: result.passed ? 'done' : 'error',
       })
@@ -1013,20 +1124,22 @@ export async function executeTool(
     }
 
     if (name === 'todo_write') {
-      const raw = Array.isArray(args.todos) ? (args.todos as unknown[]) : []
-      if (raw.length === 0) throw new ToolError('todos 必须是非空数组')
-      if (raw.length > 20) throw new ToolError('todos 最多 20 项')
-      const allowed = new Set(['pending', 'in_progress', 'completed'])
-      const todos = raw.map((item, index) => {
-        const value = (item ?? {}) as Dict
-        const text = String(value.text ?? '').trim()
-        if (!text) throw new ToolError(`第 ${index + 1} 项缺少 text`)
-        const status = String(value.status ?? 'pending')
-        return {
-          text: text.slice(0, 200),
-          status: allowed.has(status) ? status : 'pending',
-        }
-      })
+      const key = todoKey(ctx)
+      const current = todoLists.get(key) ?? []
+      let todos: TodoItem[]
+      if (Array.isArray(args.todos)) {
+        // 全量覆盖：传入完整清单
+        todos = parseTodoList(args.todos as unknown[])
+      } else {
+        // 局部更新：基于上一版清单改状态、追加或删除
+        todos = applyTodoUpdates(current, args)
+        if (todos.length === 0) throw new ToolError('清单不能为空：至少保留一项')
+      }
+      if (!todoLists.has(key) && todoLists.size >= TODO_LIST_CACHE_LIMIT) {
+        const oldest = todoLists.keys().next().value
+        if (oldest !== undefined) todoLists.delete(oldest)
+      }
+      todoLists.set(key, todos)
       const completed = todos.filter((item) => item.status === 'completed').length
       const lines = todos.map((item) => {
         const mark = item.status === 'completed' ? '☑' : item.status === 'in_progress' ? '◐' : '☐'

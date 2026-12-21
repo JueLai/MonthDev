@@ -5,6 +5,8 @@
  * 2. 后端隔离构建到 Backend/.selfcheck-dist（不覆盖正在运行的 dist）
  * 3. 用临时数据目录和随机端口启动改后的后端，探活并请求基础接口冒烟
  * 4. 前端构建（vue-tsc + vite build）
+ *
+ * scope 为 typecheck 时只跑两端类型检查（不构建产物、不启影子实例），用于快速回归。
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
@@ -23,7 +25,7 @@ const BUILD_TIMEOUT = 180
 const FRONTEND_BUILD_TIMEOUT = 300
 const READY_TIMEOUT_MS = 35_000
 
-export type SelfCheckScope = 'all' | 'backend' | 'frontend'
+export type SelfCheckScope = 'all' | 'backend' | 'frontend' | 'typecheck'
 
 export interface SelfCheckStep {
   name: string
@@ -347,9 +349,12 @@ export async function runSelfCheck(
   const distDir = path.join(backendDir, '.selfcheck-dist')
   const { runner } = createExecution()
   const steps: SelfCheckStep[] = []
+  // typecheck 只是类型检查快速通道：不构建产物、不启动影子实例
+  const typecheckOnly = scope === 'typecheck'
+  const checkBackend = scope !== 'frontend' && existsSync(backendDir)
 
   try {
-    if (scope !== 'frontend' && existsSync(backendDir)) {
+    if (checkBackend) {
       const typecheck = await runStep(
         runner,
         repositoryRoot,
@@ -361,7 +366,7 @@ export async function runSelfCheck(
       )
       steps.push(typecheck)
 
-      if (typecheck.ok && !signal?.aborted) {
+      if (!typecheckOnly && typecheck.ok && !signal?.aborted) {
         await rm(distDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
         const build = await runStep(
           runner,
@@ -381,15 +386,16 @@ export async function runSelfCheck(
     }
 
     const backendOk = steps.every((step) => step.ok)
-    if (scope !== 'backend' && backendOk && !signal?.aborted && existsSync(frontendDir)) {
+    const checkFrontend = scope !== 'backend' && existsSync(frontendDir)
+    if (checkFrontend && backendOk && !signal?.aborted) {
       steps.push(
         await runStep(
           runner,
           repositoryRoot,
           frontendDir,
-          'frontend.build',
-          'npm run build',
-          FRONTEND_BUILD_TIMEOUT,
+          typecheckOnly ? 'frontend.typecheck' : 'frontend.build',
+          typecheckOnly ? 'node node_modules/vue-tsc/bin/vue-tsc.js -b' : 'npm run build',
+          typecheckOnly ? TYPE_CHECK_TIMEOUT : FRONTEND_BUILD_TIMEOUT,
           signal
         )
       )

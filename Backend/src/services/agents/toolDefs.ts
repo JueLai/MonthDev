@@ -39,13 +39,20 @@ export const TOOL_DEFS: Dict[] = [
     type: 'function',
     function: {
       name: 'search_code',
-      description: 'Search text files with a regular expression.',
+      description:
+        'Search text files with a regular expression. Returns matches with file path, line number and text, plus total match count and whether the list was truncated. Use context to also get surrounding lines so you can often skip a follow-up read_file.',
       parameters: {
         type: 'object',
         properties: {
           pattern: { type: 'string' },
           path: { type: 'string', description: 'Relative directory or file, default .' },
           glob: { type: 'string', description: 'Optional file glob such as *.ts' },
+          context: {
+            type: 'integer',
+            minimum: 0,
+            maximum: 5,
+            description: 'Lines of context before and after each match, default 0',
+          },
         },
         required: ['pattern'],
       },
@@ -70,15 +77,33 @@ export const TOOL_DEFS: Dict[] = [
     type: 'function',
     function: {
       name: 'apply_patch',
-      description: 'Replace one unique occurrence of old_text with new_text.',
+      description:
+        'Replace unique occurrences of old_text with new_text in a file. Either pass old_text/new_text for a single edit, or edits:[{old_text,new_text}] to apply up to 20 edits in one call (all-or-nothing). The result includes a diff preview of what changed.',
       parameters: {
         type: 'object',
         properties: {
           path: { type: 'string' },
-          old_text: { type: 'string' },
-          new_text: { type: 'string' },
+          old_text: {
+            type: 'string',
+            description: 'Exact text to replace; must match the file content exactly and occur only once',
+          },
+          new_text: { type: 'string', description: 'Replacement text' },
+          edits: {
+            type: 'array',
+            maxItems: 20,
+            description:
+              'Multiple edits applied in order inside one call; use instead of old_text/new_text',
+            items: {
+              type: 'object',
+              properties: {
+                old_text: { type: 'string' },
+                new_text: { type: 'string' },
+              },
+              required: ['old_text', 'new_text'],
+            },
+          },
         },
-        required: ['path', 'old_text', 'new_text'],
+        required: ['path'],
       },
     },
   },
@@ -98,7 +123,8 @@ export const TOOL_DEFS: Dict[] = [
     type: 'function',
     function: {
       name: 'run_command',
-      description: 'Run a one-shot shell command and capture stdout/stderr.',
+      description:
+        'Run a one-shot shell command and capture stdout/stderr (decoded as UTF-8, with GBK fallback). On Windows the shell is Windows PowerShell 5.1: it has no `&&` or `||`, so separate statements with `;` or `if ($?) { ... }`; check native exit codes with $LASTEXITCODE. Do not use it for services or interactive programs.',
       parameters: {
         type: 'object',
         properties: {
@@ -329,14 +355,15 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'self_check',
       description:
-        'Validate changes to MonthDev itself (the built-in self-hosted project): backend typecheck, isolated build, boot the changed backend as an isolated shadow instance on a temporary port and data dir and smoke-test /api/health, /api/projects and /api/agents, then build the frontend. Use after editing this project, especially after Backend changes. It does not restart the running instance and may take 1-3 minutes.',
+        'Validate changes to MonthDev itself (the built-in self-hosted project): backend typecheck, isolated build, boot the changed backend as an isolated shadow instance on a temporary port and data dir and smoke-test /api/health, /api/projects and /api/agents, then build the frontend. scope=typecheck runs only the backend and frontend type checks (a fast regression pass), backend/frontend narrow the full pipeline to one side, all is the default. Use after editing this project, especially after Backend changes. It does not restart the running instance and may take 1-3 minutes.',
       parameters: {
         type: 'object',
         properties: {
           scope: {
             type: 'string',
-            enum: ['all', 'backend', 'frontend'],
-            description: 'Which checks to run, default all',
+            enum: ['all', 'backend', 'frontend', 'typecheck'],
+            description:
+              'Which checks to run, default all; typecheck only runs backend + frontend type checks',
           },
         },
         required: [],
@@ -409,7 +436,7 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'todo_write',
       description:
-        'Maintain a concise task checklist for multi-step work (3+ steps). Send the complete list every time; it replaces the previous one. Keep at most one item in_progress. Mark items completed immediately as you finish them. Use for planning and progress, not for trivial single-step tasks.',
+        'Maintain a concise task checklist for multi-step work (3+ steps). Pass todos to replace the whole list, or update/append/remove to edit the existing list incrementally (no need to resend the full list every time; indexes are 1-based). Keep at most one item in_progress. Mark items completed immediately as you finish them. Use for planning and progress, not for trivial single-step tasks.',
       parameters: {
         type: 'object',
         properties: {
@@ -417,6 +444,7 @@ export const TOOL_DEFS: Dict[] = [
             type: 'array',
             minItems: 1,
             maxItems: 20,
+            description: 'Complete checklist; replaces the previous list',
             items: {
               type: 'object',
               properties: {
@@ -429,8 +457,35 @@ export const TOOL_DEFS: Dict[] = [
               required: ['text', 'status'],
             },
           },
+          update: {
+            type: 'array',
+            description: 'Incremental edits of existing items (1-based index)',
+            items: {
+              type: 'object',
+              properties: {
+                index: { type: 'integer', minimum: 1, description: '1-based item index' },
+                status: {
+                  type: 'string',
+                  enum: ['pending', 'in_progress', 'completed'],
+                  description: 'New status',
+                },
+                text: { type: 'string', description: 'Replacement text, optional' },
+              },
+              required: ['index'],
+            },
+          },
+          append: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'New pending items to add at the end',
+          },
+          remove: {
+            type: 'array',
+            items: { type: 'integer', minimum: 1 },
+            description: '1-based indexes of items to remove',
+          },
         },
-        required: ['todos'],
+        required: [],
       },
     },
   },

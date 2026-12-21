@@ -18,6 +18,33 @@ const NON_ERROR_PATTERNS: RegExp[] = [
   /error[_-]?count\s*[:=]\s*0/i,
 ]
 
+/**
+ * 去掉 Windows PowerShell 给本机命令 stderr 套的错误记录装饰：
+ * 「所在位置 行:1 字符: 66」「+ ~~~」「+ CategoryInfo …」「+ FullyQualifiedErrorId …」。
+ * 只删这些固定格式的行，正文（第一行的 `node : boom`）保留，输出因此变得可读。
+ */
+const SHELL_NOISE_PATTERNS: RegExp[] = [
+  /^\s*所在位置 (?:\S+ ?)?行[:：]\s*\d+\s*字符[:：]\s*\d+\s*$/,
+  /^\s*At line:\d+ char:\d+\s*$/,
+  /^\s*\+\s/, // 定位指针行与 CategoryInfo / FullyQualifiedErrorId 行
+]
+
+export function stripShellNoise(text: string): string {
+  if (!text) return text
+  const lines = text.split(/\r\n|\r|\n/)
+  const kept: string[] = []
+  let removed = false
+  for (const line of lines) {
+    if (SHELL_NOISE_PATTERNS.some((pattern) => pattern.test(line))) {
+      removed = true
+      continue
+    }
+    kept.push(line)
+  }
+  if (!removed) return text
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
 /** 截断长文本：保留开头与结尾，开头优先保证错误摘要不被截掉。 */
 export function clipOutput(text: string, max = 6000): string {
   if (text.length <= max) return text

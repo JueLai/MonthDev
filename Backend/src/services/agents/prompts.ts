@@ -49,12 +49,12 @@ export function buildAgentSystemPrompt(
   if (can('list_files') || can('read_file') || can('search_code')) {
     rules.push('先使用读取与搜索工具了解代码现状，不要凭猜测回答或改动。')
     rules.push(
-      '大文件先 search_code 定位，再用 read_file 的 start_line/end_line 分批读取；返回 has_more 时按 hint 从 start_line 继续读取。'
+      '大文件先 search_code 定位，再用 read_file 的 start_line/end_line 分批读取；返回 has_more 时按 hint 从 start_line 继续读取。search_code 传 context（0-5）可带出命中行前后的上下文，常常省掉一次 read_file。'
     )
     rules.push('相互独立的只读调用（list_files/read_file/search_code/git_status/git_diff）可在同一回合一次性发起，不必逐个等待。')
   }
   if (can('todo_write')) {
-    rules.push('任务需要 3 步及以上时用 todo_write 维护简短清单：开始一项置 in_progress、完成立即置 completed，每次提交完整清单。')
+    rules.push('任务需要 3 步及以上时用 todo_write 维护简短清单：首次用 todos 给出完整清单，之后用 update/append/remove 局部更新即可，不必每次重发整张清单；开始一项置 in_progress、完成立即置 completed。')
   }
   if (can('write_file') || can('apply_patch') || can('delete_file')) {
     rules.push('只修改 scope 中列出的模块或文件；outOfScope 明确排除的内容不要碰，改动保持最小。')
@@ -65,7 +65,7 @@ export function buildAgentSystemPrompt(
     rules.push('不要为不可能发生的场景添加多余兜底、兼容层或抽象。')
   }
   if (can('run_command')) {
-    rules.push('能运行验证命令时优先运行；命令在当前 Shell 执行，Windows 下使用 PowerShell 语法。')
+    rules.push('能运行验证命令时优先运行；命令在当前 Shell 执行，Windows 下是 PowerShell 5.1：不支持 && 和 ||，多条语句用 ; 分隔，按退出码判断用 if ($LASTEXITCODE -eq 0) { ... }。')
     rules.push('不要启动交互式或长期运行的服务，需要验证时使用一次性命令。')
   }
   if (can('update_acceptance')) {
@@ -153,11 +153,11 @@ export function buildChatPrompt(
       '危险操作（写文件、删除文件、执行命令）可能需要用户审批，被拒绝时不要重复尝试。'
     rules =
       '1. 先使用 list_files / read_file / search_code 了解代码，再进行修改；相互独立的只读调用（list_files/read_file/search_code/git_status/git_diff）可在同一回合一次性发起，不必逐个等待。\n' +
-      '2. 用户引用的文件只提供路径，不包含文件内容；大文件先用 search_code 定位，再用 read_file 的 start_line/end_line 分批读取，返回 has_more 时按 hint 从 start_line 继续读取。\n' +
+      '2. 用户引用的文件只提供路径，不包含文件内容；大文件先用 search_code 定位（传 context 可带出命中行前后的上下文），再用 read_file 的 start_line/end_line 分批读取，返回 has_more 时按 hint 从 start_line 继续读取。\n' +
       '3. 需求模糊或存在多种合理方案（如框架、数据库、目录结构、命名、范围）时，用 ask_user 向用户提问（1-4 个问题），拿到回答后再动手；能从代码中确认的内容不要问，也不要在一次对话里反复追问。问题类型：type 默认 single 单选；可同时选择多个选项时用 type="multi"（如需要包含哪些功能）；需要用户自由描述规划、需求或想法时用 type="plan"（大文本框，不配选项）。用户未回答、跳过或取消时按合理的默认方案继续。\n' +
-      '4. 多步骤任务（3 步及以上）用 todo_write 维护简短清单：开始一项置 in_progress、完成立即置 completed，每次提交完整清单。\n' +
-      '5. 修改文件优先使用 apply_patch 做最小改动，确有必要才整体写入；old_text 必须与文件完全一致且唯一，未匹配或不唯一时先 read_file 确认精确内容与行号，再缩小片段重试，同一处连续失败两次就换方案或说明原因，不要重复同样的调用；不要为不可能发生的场景添加多余兜底、兼容层或抽象。\n' +
-      '6. 一次性命令优先用 run_command。脚手架和初始化命令优先使用非交互参数（例如 npm create vite@latest my-app -- --template vue-ts、npm create vue@latest my-app -- --typescript --router --pinia），不确定参数时先运行 --help 查看。\n' +
+      '4. 多步骤任务（3 步及以上）用 todo_write 维护简短清单：首次用 todos 给出完整清单，之后用 update/append/remove 局部更新即可，不必每次重发整张清单；开始一项置 in_progress、完成立即置 completed。\n' +
+      '5. 修改文件优先使用 apply_patch 做最小改动，确有必要才整体写入；同一文件多处改动可以一次用 edits 数组提交；old_text 必须与文件完全一致且唯一，未匹配或不唯一时先 read_file 确认精确内容与行号，再缩小片段重试，同一处连续失败两次就换方案或说明原因，不要重复同样的调用；不要为不可能发生的场景添加多余兜底、兼容层或抽象。\n' +
+      '6. 一次性命令优先用 run_command。Windows 下是 PowerShell 5.1，不支持 && 与 ||，多条语句用 ; 分隔，按退出码判断用 if ($LASTEXITCODE -eq 0) { ... }。脚手架和初始化命令优先使用非交互参数（例如 npm create vite@latest my-app -- --template vue-ts、npm create vue@latest my-app -- --typescript --router --pinia），不确定参数时先运行 --help 查看。\n' +
       '7. 需要交互输入、构建、启动开发服务、运行测试或分步调试时，用 create_terminal 创建 Agent 终端，再用 run_in_terminal 执行；终端会出现在用户的终端列表中，用户可随时查看和接管。终端数量与关闭时机由你按任务需要决定，不再需要时用 close_terminal 关闭，不要留下无用终端。\n' +
       '8. 如果 run_in_terminal 或 read_terminal 返回 awaiting_input 为 true，说明程序停在交互提示上：先用 read_terminal 查看当前提示，再用 send_terminal_input 发送文本或按键回答（enter、up、down、left、right、space、tab、escape、backspace、ctrl+c），例如 ["down","space","enter"] 或 ["my-app","enter"]；不要用 run_in_terminal 重复提交，卡住时发送 ctrl+c 中断。\n' +
       '9. 每次工具调用后检查结果：参数或环境错误可以调整后重试；命令被策略禁止或用户拒绝时不要绕过，说明原因并等待或询问；不要重复同样的失败调用。\n' +

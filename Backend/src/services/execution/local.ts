@@ -16,6 +16,39 @@ function limitOutput(text: string): string {
   return `${text.slice(0, half)}\n...[输出过长已截断]...\n${text.slice(-half)}`
 }
 
+/** Windows PowerShell 5.1 前缀：统一输出为 UTF-8，并让文件读取类 cmdlet 默认按 UTF-8 解码 */
+const PS_PREFIX = [
+  "$ErrorActionPreference='Continue'",
+  "$ProgressPreference='SilentlyContinue'",
+  '$OutputEncoding=[Console]::OutputEncoding=[Text.Encoding]::UTF8',
+  "$PSDefaultParameterValues['Select-String:Encoding']='utf8'",
+  "$PSDefaultParameterValues['Get-Content:Encoding']='utf8'",
+].join('; ')
+
+let gbkDecoder: TextDecoder | null = null
+
+/**
+ * 解码子进程输出：默认 UTF-8；整段出现替换字符说明是控制台代码页（GBK）字节，
+ * 例如 Windows PowerShell 5.1 在解析失败时用 ANSI 写错误信息。
+ */
+function decodeOutput(buffer: Buffer): string {
+  const utf8 = buffer.toString('utf8')
+  if (!utf8.includes('\ufffd')) return utf8
+  try {
+    gbkDecoder ??= new TextDecoder('gbk')
+    return gbkDecoder.decode(buffer)
+  } catch {
+    return utf8
+  }
+}
+
+/** 流式回调按块解码，单块解不出时按 GBK 再解一次，避免终端实时输出乱码 */
+function decodeChunk(chunk: Buffer): string {
+  const text = chunk.toString('utf8')
+  if (!text.includes('\ufffd')) return text
+  return decodeOutput(chunk)
+}
+
 let shellCache: string | null | undefined
 
 function powershellPath(): string | null {
@@ -46,8 +79,7 @@ function argvOf(command: string): string[] {
   if (IS_WINDOWS) {
     const shell = powershellPath()
     if (shell) {
-      const prefix = '$OutputEncoding=[Console]::OutputEncoding=[Text.Encoding]::UTF8; '
-      return [shell, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', prefix + command]
+      return [shell, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', `${PS_PREFIX}; ${command}`]
     }
     return [process.env.COMSPEC ?? 'cmd.exe', '/d', '/s', '/c', command]
   }
@@ -102,8 +134,8 @@ export class LocalProcessRunner implements ProcessRunner {
     const argv = argvOf(command)
 
     return new Promise((resolve) => {
-      let stdout = ''
-      let stderr = ''
+      const stdoutChunks: Buffer[] = []
+      const stderrChunks: Buffer[] = []
       let timedOut = false
       let aborted = false
       let settled = false
@@ -145,14 +177,12 @@ export class LocalProcessRunner implements ProcessRunner {
       }, timeoutSeconds * 1000)
 
       child.stdout?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8')
-        stdout += text
-        pushData(text, 'stdout')
+        stdoutChunks.push(chunk)
+        pushData(decodeChunk(chunk), 'stdout')
       })
       child.stderr?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8')
-        stderr += text
-        pushData(text, 'stderr')
+        stderrChunks.push(chunk)
+        pushData(decodeChunk(chunk), 'stderr')
       })
       child.on('error', (error: Error) => {
         finish({
@@ -167,6 +197,8 @@ export class LocalProcessRunner implements ProcessRunner {
       })
       child.on('close', (code) => {
         const elapsed = Math.trunc(performance.now() - started)
+        const stdout = decodeOutput(Buffer.concat(stdoutChunks))
+        const stderr = decodeOutput(Buffer.concat(stderrChunks))
         if (aborted) {
           finish({
             command,
