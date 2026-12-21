@@ -20,7 +20,7 @@ export function buildSelfDevPromptSection(kind: 'chat' | 'task'): string {
     '- 后端可能以 watch 模式运行：改动 Backend/src 会触发重启并中断当前对话/运行，因此不要依赖重启当前实例来验证改动。',
     '- 验证方式：修改源码后调用 self_check 工具，它会依次执行后端 typecheck、隔离构建到 Backend/.selfcheck-dist、用临时数据目录与随机端口启动改后的后端并冒烟 /api/health、/api/projects、/api/agents，最后构建前端。根据返回结果修复问题，直到全部通过。',
     '- 修改后端并自检通过后用 restart_backend 工具让运行中的后端重启生效（仅自举监督模式可用）：重启会打断当前这一轮回答，重启完成后会自动在同一会话发回一条消息让你接着干，所以调用前先把改动保存好，并把接下来要做的事写进 resume_prompt。工具不可用时，提醒用户点击顶部的“重启后端”或手动重启。',
-    '- 需要查外部资料时用 web_search 搜索（Bing HTML 结果，无需 API key），再用 web_fetch 抓取具体网页正文；例如调研其他工具如何实现某个功能。',
+    '- 需要查外部资料时用 web_search 搜索（Bing + 360 网页结果融合，无需 API key）：先看标题与摘要判断相关性，需要正文再用 web_fetch 抓取；返回的 next_offset 不为空时用它作为 offset 续读，不要重复抓同一个 URL。例如调研其他工具如何实现某个功能。',
     '- 不要修改 data/、WorkSpace/、.env、node_modules/ 等本地运行数据或依赖目录。',
   ]
   if (kind === 'task') {
@@ -67,6 +67,11 @@ export function buildAgentSystemPrompt(
   if (can('run_command')) {
     rules.push('能运行验证命令时优先运行；命令在当前 Shell 执行，Windows 下是 PowerShell 5.1：不支持 && 和 ||，多条语句用 ; 分隔，按退出码判断用 if ($LASTEXITCODE -eq 0) { ... }。')
     rules.push('不要启动交互式或长期运行的服务，需要验证时使用一次性命令。')
+  }
+  if (can('web_search') || can('web_fetch')) {
+    rules.push(
+      '需要外部资料时用 web_search（无需 API key）：先看标题与摘要判断相关性，需要正文再用 web_fetch；返回的 next_offset 不为空时用它作为 offset 续读，不要重复抓同一个 URL。'
+    )
   }
   if (can('update_acceptance')) {
     rules.push('完成任务前用 update_acceptance 逐项更新验收项。')
@@ -146,7 +151,8 @@ export function buildChatPrompt(
       '3. 用户引用的文件只提供路径，不包含文件内容，需要时用 read_file 读取；大文件先用 search_code 定位，再用 start_line/end_line 分批读取，返回 has_more 时按 hint 继续。\n' +
       '4. 需求模糊或存在多种合理理解时，用 ask_user 向用户提问（1-4 个问题，每个问题给 2-4 个选项，可单选/多选），不要凭空猜测；能从代码中确认的内容不要问。\n' +
       '5. 回答保持简洁，必要时给出可复制的代码片段。\n' +
-      '6. 用中文回答：先给结论，再给必要依据，不要复述内部思考过程。'
+      '6. 需要外部资料时用 web_search（无需 API key）：先看标题与摘要判断相关性，需要正文再用 web_fetch；返回的 next_offset 不为空时用它作为 offset 续读，不要重复抓同一个 URL。\n' +
+      '7. 用中文回答：先给结论，再给必要依据，不要复述内部思考过程。'
   } else {
     ability =
       '当前是 Agent 模式：你可以读取代码、修改文件、执行命令，并创建和管理 Agent 终端来完成任务。' +
@@ -162,8 +168,9 @@ export function buildChatPrompt(
       '7. 需要交互输入、构建、启动开发服务、运行测试或分步调试时，用 create_terminal 创建 Agent 终端，再用 run_in_terminal 执行；终端会出现在用户的终端列表中，用户可随时查看和接管。终端数量与关闭时机由你按任务需要决定，不再需要时用 close_terminal 关闭，不要留下无用终端。\n' +
       '8. 如果 run_in_terminal 或 read_terminal 返回 awaiting_input 为 true，说明程序停在交互提示上：先用 read_terminal 查看当前提示，再用 send_terminal_input 发送文本或按键回答（enter、up、down、left、right、space、tab、escape、backspace、ctrl+c），例如 ["down","space","enter"] 或 ["my-app","enter"]；不要用 run_in_terminal 重复提交，卡住时发送 ctrl+c 中断。\n' +
       '9. 每次工具调用后检查结果：参数或环境错误可以调整后重试；命令被策略禁止或用户拒绝时不要绕过，说明原因并等待或询问；不要重复同样的失败调用。\n' +
-      '10. 不要读取 .env、密钥、SSH 私钥等敏感文件，不要访问工作区外的路径。\n' +
-      '11. 完成后用中文给出结果：先给结论与改动摘要，再列验证结果，不要复述内部思考过程。'
+      '10. 需要外部资料时用 web_search（无需 API key）：先看标题与摘要判断相关性，需要正文再用 web_fetch；返回的 next_offset 不为空时用它作为 offset 续读，不要重复抓同一个 URL。\n' +
+      '11. 不要读取 .env、密钥、SSH 私钥等敏感文件，不要访问工作区外的路径。\n' +
+      '12. 完成后用中文给出结果：先给结论与改动摘要，再列验证结果，不要复述内部思考过程。'
   }
 
   const prompt = renderPrompt(
