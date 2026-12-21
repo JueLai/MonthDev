@@ -2148,7 +2148,11 @@ onBeforeUnmount(() => {
             v-for="session in sessions"
             :key="session.id"
             class="ai-chat__session"
-            :class="{ 'is-active': session.id === activeSessionId, 'is-pinned': session.pinned }"
+            :class="{
+              'is-active': session.id === activeSessionId,
+              'is-pinned': session.pinned,
+              'is-running': sessionBusy(session),
+            }"
           >
             <input
               v-if="editingId === session.id"
@@ -2168,6 +2172,12 @@ onBeforeUnmount(() => {
                 @click="selectSession(session.id)"
                 @dblclick.prevent="startRename(session)"
               >
+                <LoaderCircle
+                  v-if="sessionBusy(session)"
+                  :size="11"
+                  class="ai-chat__spin ai-chat__session-running"
+                  aria-label="正在回答"
+                />
                 <Pin
                   v-if="session.pinned"
                   :size="10"
@@ -2175,12 +2185,6 @@ onBeforeUnmount(() => {
                   aria-hidden="true"
                 />
                 <span class="ai-chat__session-title">{{ session.title || '未命名对话' }}</span>
-                <LoaderCircle
-                  v-if="sessionBusy(session)"
-                  :size="11"
-                  class="ai-chat__spin ai-chat__session-running"
-                  aria-label="正在回答"
-                />
                 <span class="ai-chat__session-time">{{ formatSessionTime(session.updated_at) }}</span>
               </button>
               <button
@@ -2519,11 +2523,26 @@ onBeforeUnmount(() => {
   transition: opacity 150ms ease;
 }
 
-/* 后台仍在回答的会话在行尾转圈，和当前会话无关也能看出来 */
+/* 后台仍在回答的会话：行首转圈 + 标题蓝色 + 左侧竖条，未悬停也能一眼看出 */
 .ai-chat__session-running {
   flex-shrink: 0;
   color: var(--accent);
-  transition: opacity 150ms ease;
+}
+
+.ai-chat__session.is-running .ai-chat__session-title {
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.ai-chat__session.is-running::before {
+  content: '';
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 1px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
 }
 
 /* 操作按钮覆盖在时间位置，悬停或激活时淡入并隐藏时间，避免行尾预留空白 */
@@ -2559,13 +2578,10 @@ onBeforeUnmount(() => {
   right: 4px;
 }
 
-/* 操作按钮淡入时时间与运行指示一起让位，避免和覆盖按钮叠在一起 */
+/* 操作按钮淡入时时间让位，避免和覆盖按钮叠在一起 */
 .ai-chat__session:hover .ai-chat__session-time,
 .ai-chat__session.is-active .ai-chat__session-time,
-.ai-chat__session:focus-within .ai-chat__session-time,
-.ai-chat__session:hover .ai-chat__session-running,
-.ai-chat__session.is-active .ai-chat__session-running,
-.ai-chat__session:focus-within .ai-chat__session-running {
+.ai-chat__session:focus-within .ai-chat__session-time {
   opacity: 0;
 }
 
@@ -3472,7 +3488,6 @@ onBeforeUnmount(() => {
   .ai-chat__composer,
   .ai-chat__input-resize::after,
   .ai-chat__session-time,
-  .ai-chat__session-running,
   .ai-chat__session-action,
   .ai-chat__tool-btn,
   .ai-chat__ref-remove,
