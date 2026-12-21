@@ -402,15 +402,21 @@ export async function executeTool(
         throw new ToolError(`正则表达式无效：${(error as Error).message}`)
       }
       const start = resolvePath(ctx.root, String(args.path ?? '.') || '.')
-      if (!statSync(start, { throwIfNoEntry: false })?.isDirectory()) {
-        throw new ToolError('搜索目录不存在')
+      const startInfo = statSync(start, { throwIfNoEntry: false })
+      if (!startInfo) {
+        throw new ToolError(`搜索路径不存在：${String(args.path ?? '')}（可先用 list_files 查看目录结构）`)
       }
       const glob = String(args.glob ?? '').trim()
       const matcher = glob ? globToRegExp(glob) : null
       const matches: Dict[] = []
-      const selfRoot = isSelfProject(ctx.project_id) && path.resolve(start) === path.resolve(ctx.root)
+      const selfRoot =
+        isSelfProject(ctx.project_id) &&
+        startInfo.isDirectory() &&
+        path.resolve(start) === path.resolve(ctx.root)
+      // 兼容模型把 path 写成单个文件：只搜索该文件，而不是报目录不存在
+      const files = startInfo.isFile() ? [start] : walkFiles(start, selfRoot)
 
-      for (const file of walkFiles(start, selfRoot)) {
+      for (const file of files) {
         if (matcher) {
           const name = path.basename(file)
           const relative = relativePath(ctx.root, file)

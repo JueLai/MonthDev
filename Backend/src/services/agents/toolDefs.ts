@@ -44,7 +44,7 @@ export const TOOL_DEFS: Dict[] = [
         type: 'object',
         properties: {
           pattern: { type: 'string' },
-          path: { type: 'string', description: 'Relative directory, default .' },
+          path: { type: 'string', description: 'Relative directory or file, default .' },
           glob: { type: 'string', description: 'Optional file glob such as *.ts' },
         },
         required: ['pattern'],
