@@ -34,9 +34,26 @@ const emit = defineEmits<{
 
 const host = ref<HTMLDivElement | null>(null)
 const status = ref<'connecting' | 'open' | 'exited' | 'closed'>('connecting')
+/** 结束时的退出码；null 表示进程被中断或后端未回传 */
+const exitCode = ref<number | null>(null)
 /** 后端推送的 AI 占用状态：Agent 终端执行命令期间锁定输入 */
 const remoteLocked = ref(false)
 const aiLocked = computed(() => props.locked || props.readonly || remoteLocked.value)
+
+/** 已结束（正常退出或连接断开）：底部状态条代替整屏遮罩，保证输出可读 */
+const finished = computed(() => status.value === 'exited' || status.value === 'closed')
+const endTone = computed<'ok' | 'error' | 'muted'>(() => {
+  if (status.value !== 'exited' || exitCode.value === null) return 'muted'
+  return exitCode.value === 0 ? 'ok' : 'error'
+})
+const endLabel = computed(() => {
+  if (status.value === 'closed') return '连接已断开'
+  return props.readonly ? '命令已结束' : '进程已结束'
+})
+const endDetail = computed(() => {
+  if (status.value !== 'exited') return ''
+  return exitCode.value === null ? '无退出码' : `退出码 ${exitCode.value}`
+})
 
 const lightTheme = {
   background: '#f8f9fb',
@@ -181,8 +198,9 @@ function connect(instance: Terminal) {
         const message = JSON.parse(event.data)
         if (message?.type === 'exit') {
           status.value = 'exited'
+          exitCode.value = typeof message.code === 'number' ? message.code : null
           instance.options.disableStdin = true
-          emit('exit', typeof message.code === 'number' ? message.code : null)
+          emit('exit', exitCode.value)
         } else if (message?.type === 'lock') {
           remoteLocked.value = Boolean(message.locked)
           instance.options.disableStdin = aiLocked.value || status.value !== 'open'
@@ -287,22 +305,26 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="terminal-pane" :style="{ background: theme.background }">
+  <div
+    class="terminal-pane"
+    :class="{ 'has-status': finished }"
+    :style="{ background: theme.background }"
+  >
     <div ref="host" class="terminal-pane__host" />
     <div v-if="aiLocked" class="terminal-pane__lock">
       {{ readonly ? '只读 · Agent 命令记录' : 'AI 执行中 · 终端只读' }}
     </div>
-    <div v-if="status === 'closed' || status === 'exited'" class="terminal-pane__mask">
-      <p class="terminal-pane__title">
-        {{ status === 'exited' ? (readonly ? '命令已结束' : '进程已结束') : '连接已断开' }}
-      </p>
+    <div v-if="finished" class="terminal-pane__status" :class="`is-${endTone}`">
+      <span class="terminal-pane__dot" aria-hidden="true" />
+      <span class="terminal-pane__status-label">{{ endLabel }}</span>
+      <span v-if="endDetail" class="terminal-pane__status-detail">{{ endDetail }}</span>
       <button
         v-if="!readonly"
         class="terminal-pane__action"
         type="button"
         @click="emit('restart')"
       >
-        <RotateCcw :size="13" />
+        <RotateCcw :size="12" />
         重启终端
       </button>
     </div>
@@ -322,6 +344,11 @@ onBeforeUnmount(() => {
   inset: 8px 12px 10px;
 }
 
+/* 底部状态条占位后给输出留出空间，避免遮住最后几行 */
+.terminal-pane.has-status .terminal-pane__host {
+  bottom: 44px;
+}
+
 .terminal-pane__lock {
   position: absolute;
   top: 8px;
@@ -336,36 +363,70 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.terminal-pane__mask {
+.terminal-pane__status {
   position: absolute;
-  inset: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 10px;
-  background: rgba(247, 246, 243, 0.88);
-  backdrop-filter: blur(1px);
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
-.terminal-pane__title {
-  margin: 0;
+.terminal-pane__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-disabled);
+}
+
+.terminal-pane__status.is-ok .terminal-pane__dot {
+  background: var(--success, #2f9e44);
+}
+
+.terminal-pane__status.is-error .terminal-pane__dot {
+  background: var(--danger);
+}
+
+.terminal-pane__status.is-error .terminal-pane__status-detail {
+  color: var(--danger);
+}
+
+.terminal-pane__status-label {
+  flex: none;
   color: var(--text);
-  font-size: 13px;
+  font-weight: 500;
+}
+
+.terminal-pane__status-detail {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .terminal-pane__action {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 12px;
+  gap: 5px;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--surface);
   color: var(--text);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color 150ms ease;

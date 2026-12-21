@@ -1,9 +1,11 @@
 import type { FileNode } from '../types/editor'
 import { api, getStream } from './client'
 
-export interface TreeWatchEvent {
-  type: 'connected' | 'tree-changed'
-}
+export type TreeWatchEvent =
+  | { type: 'connected' }
+  | { type: 'tree-changed' }
+  /** 磁盘文件内容变化（不影响目录结构），paths 为相对项目根的 POSIX 路径 */
+  | { type: 'files-changed'; paths: string[] }
 
 export interface FileContent {
   path: string
@@ -26,7 +28,16 @@ export function watchTree(
     (data) => {
       if (!data || typeof data !== 'object') return
       const type = (data as { type?: unknown }).type
-      if (type === 'connected' || type === 'tree-changed') onEvent({ type })
+      if (type === 'connected' || type === 'tree-changed') {
+        onEvent({ type })
+        return
+      }
+      if (type === 'files-changed') {
+        const paths = (data as { paths?: unknown }).paths
+        if (!Array.isArray(paths)) return
+        const list = paths.filter((item): item is string => typeof item === 'string')
+        if (list.length) onEvent({ type, paths: list })
+      }
     },
     signal,
   )

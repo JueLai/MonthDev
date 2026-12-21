@@ -249,6 +249,8 @@ export const useEditorStore = defineStore('editor', () => {
   let treeWatchProject = ''
   let treeWatchAbort: AbortController | null = null
   let treeRefreshTimer: ReturnType<typeof setTimeout> | null = null
+  let contentReloadTimer: ReturnType<typeof setTimeout> | null = null
+  const pendingContentPaths = new Set<string>()
 
   /** 合并连续变化，避免 AI 批量写入时反复重建文件树。 */
   function scheduleTreeRefresh() {
@@ -257,6 +259,56 @@ export const useEditorStore = defineStore('editor', () => {
       treeRefreshTimer = null
       void refreshTree()
     }, 300)
+  }
+
+  /** 合并连续的内容变化，避免一次写入触发多次文件读取。 */
+  function scheduleContentReload(paths: string[]) {
+    for (const item of paths) pendingContentPaths.add(item.replace(/\\/g, '/'))
+    if (contentReloadTimer) return
+    contentReloadTimer = setTimeout(() => {
+      contentReloadTimer = null
+      const batch = [...pendingContentPaths]
+      pendingContentPaths.clear()
+      void syncChangedFiles(batch)
+    }, 200)
+  }
+
+  /** 磁盘内容变化后重载已打开的文档/标签内容；有未保存编辑时保留本地改动。 */
+  async function syncChangedFiles(paths: string[]) {
+    if (!projectId.value || !paths.length) return
+    await Promise.all([...new Set(paths)].map((path) => reloadFileContent(path)))
+  }
+
+  async function reloadFileContent(path: string) {
+    if (!projectId.value) return
+
+    const docLoaded = docsContents.value[path] !== undefined
+    const codeLoaded = contents.value[path] !== undefined
+    if (!docLoaded && !codeLoaded) return
+
+    const docDirty = docLoaded && docsContents.value[path] !== docsSavedContents.value[path]
+    const codeTab = tabs.value.find((tab) => tab.path === path)
+    const codeDirty = codeLoaded && (codeTab?.dirty ?? false)
+    const needDoc = docLoaded && !docDirty
+    const needCode = codeLoaded && !codeDirty
+    if (!needDoc && !needCode) return
+
+    try {
+      const file = await filesApi.readFile(projectId.value, path)
+      if (needDoc) {
+        docsContents.value[path] = file.content
+        docsSavedContents.value[path] = file.content
+        boms.value[path] = file.has_bom
+      }
+      if (needCode) {
+        contents.value[path] = file.content
+        savedContents.value[path] = file.content
+        boms.value[path] = file.has_bom
+        if (codeTab) codeTab.dirty = false
+      }
+    } catch {
+      // 文件可能刚被删除，交由结构变化事件处理
+    }
   }
 
   function stopTreeWatch() {
@@ -268,6 +320,11 @@ export const useEditorStore = defineStore('editor', () => {
       clearTimeout(treeRefreshTimer)
       treeRefreshTimer = null
     }
+    if (contentReloadTimer) {
+      clearTimeout(contentReloadTimer)
+      contentReloadTimer = null
+    }
+    pendingContentPaths.clear()
   }
 
   /** 订阅后端推送的目录变化，AI 或终端等创建文件后自动刷新文件树。 */
@@ -289,7 +346,17 @@ export const useEditorStore = defineStore('editor', () => {
             (event) => {
               if (event.type === 'connected') {
                 // 断线重连后补一次刷新，避免漏掉断开期间的变化
-                if (reconnected) scheduleTreeRefresh()
+                if (reconnected) {
+                  scheduleTreeRefresh()
+                  scheduleContentReload([
+                    ...Object.keys(docsContents.value),
+                    ...tabs.value.map((tab) => tab.path),
+                  ])
+                }
+                return
+              }
+              if (event.type === 'files-changed') {
+                scheduleContentReload(event.paths)
                 return
               }
               scheduleTreeRefresh()

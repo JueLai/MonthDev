@@ -57,7 +57,10 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
     }
 
     // 先订阅以校验项目目录存在，失败时仍返回普通 JSON 错误
-    const unsubscribe = subscribeTreeChanges(projectId, () => writeEvent({ type: 'tree-changed' }))
+    const unsubscribe = subscribeTreeChanges(projectId, (change) => {
+      if (change.structure) writeEvent({ type: 'tree-changed' })
+      if (change.paths.length) writeEvent({ type: 'files-changed', paths: change.paths })
+    })
     const controller = beginSse(reply)
     const heartbeat = setInterval(() => {
       if (reply.raw.writableEnded) return
