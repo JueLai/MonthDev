@@ -114,13 +114,60 @@ function openImagePreview(src: string) {
 
 /** 输入框默认高度，拖拽调高时作为最小高度 */
 const MIN_INPUT_HEIGHT = 40
-const inputHeight = ref(MIN_INPUT_HEIGHT)
+const INPUT_HEIGHT_KEY = 'monthdev.ai.inputHeight'
+const INPUT_MAXED_KEY = 'monthdev.ai.inputHeightMaxed'
+
+/** 读取上次拖拽保存的输入框高度，非法值回退默认高度 */
+function readInputHeight() {
+  try {
+    const value = Number(localStorage.getItem(INPUT_HEIGHT_KEY))
+    if (Number.isFinite(value) && value >= MIN_INPUT_HEIGHT) {
+      return Math.min(
+        Math.round(value),
+        Math.max(MIN_INPUT_HEIGHT, Math.round(window.innerHeight / 2)),
+      )
+    }
+  } catch {
+    // 本地存储不可用时使用默认高度
+  }
+  return MIN_INPUT_HEIGHT
+}
+
+function readInputMaxed() {
+  try {
+    return localStorage.getItem(INPUT_MAXED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const inputHeight = ref(readInputHeight())
 /** 输入框是否处于拖拽最大高度，用于视口变化时重新计算高度 */
-const inputMaxed = ref(false)
+const inputMaxed = ref(readInputMaxed())
 const inputChrome = ref(0)
 
 function maxInputHeight() {
   return Math.max(MIN_INPUT_HEIGHT, Math.round(window.innerHeight / 2) - inputChrome.value)
+}
+
+function persistInputHeight() {
+  try {
+    localStorage.setItem(INPUT_HEIGHT_KEY, String(inputHeight.value))
+    localStorage.setItem(INPUT_MAXED_KEY, inputMaxed.value ? '1' : '0')
+  } catch {
+    // 本地存储不可用时忽略
+  }
+}
+
+/** 挂载后量出工具栏等固定占用高度，并把恢复的高度限制在当前页面允许范围内 */
+function syncInputHeight() {
+  const box = composer.value
+  const textarea = input.value
+  if (!box || !textarea) return
+  inputChrome.value = Math.max(0, box.offsetHeight - textarea.offsetHeight)
+  inputHeight.value = inputMaxed.value
+    ? maxInputHeight()
+    : Math.min(maxInputHeight(), Math.max(MIN_INPUT_HEIGHT, inputHeight.value))
 }
 
 const CONTENT_WIDE_KEY = 'monthdev.ai.contentWide'
@@ -174,6 +221,7 @@ function startInputResize(event: PointerEvent) {
     window.removeEventListener('pointerup', stopResize)
     document.body.classList.remove('is-resizing-row')
     stopInputResize = null
+    persistInputHeight()
   }
 
   stopInputResize = stopResize
@@ -220,7 +268,9 @@ function clampWidthToViewport() {
 function handleViewportResize() {
   viewportWidth.value = window.innerWidth
   clampWidthToViewport()
-  if (inputMaxed.value) inputHeight.value = maxInputHeight()
+  inputHeight.value = inputMaxed.value
+    ? maxInputHeight()
+    : Math.min(maxInputHeight(), Math.max(MIN_INPUT_HEIGHT, inputHeight.value))
 }
 
 function persistWidth() {
@@ -1435,6 +1485,7 @@ watch(
 
 onMounted(async () => {
   window.addEventListener('resize', handleViewportResize)
+  void nextTick(syncInputHeight)
   try {
     await store.loadModels()
   } catch (error) {
