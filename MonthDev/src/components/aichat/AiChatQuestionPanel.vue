@@ -93,10 +93,19 @@ function switchQuestion(delta: number) {
   qaIndex.value = Math.min(total - 1, Math.max(0, qaIndex.value + delta))
 }
 
+/** 当前是否为最后一题：只有最后一题的主按钮才是“提交”，避免中途误提交 */
+const isLastQuestion = computed(() => qaIndex.value >= qaTotal.value - 1)
+
 /** 提交回答：允许不作任何回答直接提交，未作答的问题提交空数组 */
 function submitAnswers() {
   const answers = props.question.questions.map((_, index) => qaAnswerOf(index))
   emit('submit', answers)
+}
+
+/** 主按钮：非最后一题走下一题（不答也可以），最后一题才提交 */
+function advanceOrSubmit() {
+  if (isLastQuestion.value) submitAnswers()
+  else switchQuestion(1)
 }
 </script>
 
@@ -164,30 +173,29 @@ function submitAnswers() {
       </template>
     </div>
     <div class="ai-chat__qa-foot">
-      <div v-if="qaTotal > 1" class="ai-chat__qa-nav">
-        <button
-          type="button"
-          class="ai-chat__qa-nav-btn"
-          title="上一题"
-          :disabled="qaIndex <= 0"
-          @click="switchQuestion(-1)"
-        >
-          <ChevronLeft :size="14" />
-          上一题
-        </button>
-        <button
-          type="button"
-          class="ai-chat__qa-nav-btn"
-          title="下一题"
-          :disabled="qaIndex >= qaTotal - 1"
-          @click="switchQuestion(1)"
-        >
-          下一题
+      <button
+        v-if="qaTotal > 1"
+        type="button"
+        class="ai-chat__qa-nav-btn"
+        title="上一题"
+        :disabled="qaIndex <= 0"
+        @click="switchQuestion(-1)"
+      >
+        <ChevronLeft :size="14" />
+        上一题
+      </button>
+      <span class="ai-chat__qa-spacer" />
+      <button
+        type="button"
+        class="ai-chat__qa-submit"
+        :title="isLastQuestion ? '提交回答' : '不答也可以直接下一步'"
+        @click="advanceOrSubmit"
+      >
+        <template v-if="isLastQuestion">提交</template>
+        <template v-else>
+          下一步
           <ChevronRight :size="14" />
-        </button>
-      </div>
-      <button type="button" class="ai-chat__qa-submit" @click="submitAnswers">
-        提交
+        </template>
       </button>
     </div>
   </div>
@@ -452,11 +460,8 @@ function submitAnswers() {
   background: var(--bg);
 }
 
-.ai-chat__qa-nav {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 6px;
+.ai-chat__qa-spacer {
+  flex: 1;
 }
 
 .ai-chat__qa-nav-btn {
@@ -492,7 +497,10 @@ function submitAnswers() {
 }
 
 .ai-chat__qa-submit {
+  display: inline-flex;
   flex-shrink: 0;
+  align-items: center;
+  gap: 3px;
   height: 28px;
   padding: 0 14px;
   border: 1px solid var(--text);
@@ -502,6 +510,7 @@ function submitAnswers() {
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: filter 150ms ease;
 }
