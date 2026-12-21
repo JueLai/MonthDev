@@ -1,18 +1,28 @@
 <script setup lang="ts">
-withDefaults(
+import { computed } from 'vue'
+
+const props = withDefaults(
   defineProps<{
     placeholder?: string
     type?: string
     disabled?: boolean
+    /** 浏览器自动填充：默认关掉，避免在设置项上弹出已保存的密码下拉 */
+    autocomplete?: string
   }>(),
   {
     placeholder: '',
     type: 'text',
     disabled: false,
+    autocomplete: '',
   },
 )
 
 const model = defineModel<string>({ default: '' })
+
+/** 密码框用 new-password，Chrome 才不会把它当成登录密码并弹出已保存的凭据 */
+const autocompleteValue = computed(
+  () => props.autocomplete || (props.type === 'password' ? 'new-password' : 'off'),
+)
 </script>
 
 <template>
@@ -22,6 +32,9 @@ const model = defineModel<string>({ default: '' })
     :type="type"
     :placeholder="placeholder"
     :disabled="disabled"
+    :autocomplete="autocompleteValue"
+    autocapitalize="off"
+    spellcheck="false"
   />
 </template>
 

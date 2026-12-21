@@ -51,6 +51,7 @@ function handleInput(event: Event) {
       :max="max"
       :step="step"
       :disabled="disabled"
+      autocomplete="off"
       @input="handleInput"
     />
     <button

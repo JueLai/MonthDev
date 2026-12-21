@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { FileLock } from 'lucide-vue-next'
 import UiButton from '../ui/UiButton.vue'
 import UiTextarea from '../ui/UiTextarea.vue'
 import { getErrorMessage } from '../../api/client'
@@ -21,7 +22,6 @@ const toast = useToastStore()
 
 const denyText = ref('')
 const allowText = ref('')
-const globalDeny = ref<string[]>([])
 const hasOverride = ref(false)
 const loading = ref(false)
 const saving = ref(false)
@@ -57,7 +57,6 @@ function applyResponse(data: {
   // 项目作用域下编辑的是项目自有清单；全局作用域编辑生效值
   denyText.value = (isProject.value ? (data.project?.deny ?? []) : data.deny).join('\n')
   allowText.value = (isProject.value ? (data.project?.allow ?? []) : data.allow).join('\n')
-  globalDeny.value = data.global?.deny ?? []
   hasOverride.value = Boolean(data.project?.is_custom)
 }
 
@@ -113,45 +112,37 @@ onMounted(() => {
 
 <template>
   <div class="guard">
-    <div class="guard__intro">
-      <h2 class="guard__title">文件写入保护</h2>
-      <p class="guard__hint">
-        每行一个 glob（<code>*</code> 匹配单段、<code>**</code> 跨目录），命中 <code>deny</code> 的路径会被直接拒绝写入，「例外 allow」只能对 deny 反悔。
-        <code>.env</code>、<code>*.pem</code>、<code>.git/**</code> 等内置敏感文件始终受保护，这里只能收紧不能放宽。
-      </p>
-      <p v-if="isProject" class="guard__hint">
-        这里是当前项目的文件保护（写入 <code>.monthdev/agent.json</code>），会与全局默认层取并集。全局已有 deny：
-        <code>{{ globalDeny.join('、') || '（空）' }}</code>
-      </p>
-    </div>
+    <span class="guard__section-title">
+      <FileLock :size="13" />
+      文件写入保护
+    </span>
 
-    <div v-if="loading" class="guard__state">加载文件写入保护…</div>
+    <div v-if="loading" class="guard__state">加载中…</div>
     <template v-else>
-      <div class="guard__presets">
-        <span class="guard__presets-label">常用模板</span>
-        <UiButton
-          v-for="preset in PRESETS"
-          :key="preset.label"
-          variant="secondary"
-          size="sm"
-          @click="addPreset(preset.patterns)"
-        >
-          {{ preset.label }}
-        </UiButton>
-      </div>
-
       <div class="guard__grid">
         <label class="field">
           <span class="field__label">禁止写入（deny）</span>
-          <UiTextarea v-model="denyText" :rows="6" placeholder="每行一个 glob，例如 data/**" />
+          <UiTextarea v-model="denyText" :rows="6" placeholder="data/**&#10;**/*.pem" />
         </label>
         <label class="field">
           <span class="field__label">例外放行（allow）</span>
-          <UiTextarea v-model="allowText" :rows="6" placeholder="每行一个 glob，例如 data/samples/**" />
+          <UiTextarea v-model="allowText" :rows="6" placeholder="data/samples/**" />
         </label>
       </div>
 
-      <div class="guard__actions">
+      <div class="guard__bar">
+        <div class="guard__presets">
+          <UiButton
+            v-for="preset in PRESETS"
+            :key="preset.label"
+            variant="secondary"
+            size="sm"
+            @click="addPreset(preset.patterns)"
+          >
+            {{ preset.label }}
+          </UiButton>
+        </div>
+        <span class="guard__spacer" />
         <UiButton
           v-if="isProject && hasOverride"
           variant="secondary"
@@ -160,9 +151,9 @@ onMounted(() => {
           :disabled="saving"
           @click="resetGuard"
         >
-          恢复为继承
+          重置
         </UiButton>
-        <UiButton variant="primary" size="sm" :loading="saving" @click="submit">保存保护规则</UiButton>
+        <UiButton variant="primary" size="sm" :loading="saving" @click="submit">保存</UiButton>
       </div>
     </template>
   </div>
@@ -175,28 +166,11 @@ onMounted(() => {
   gap: 10px;
 }
 
-.guard__intro {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.guard__title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.guard__hint {
-  margin: 0;
-  color: var(--text-subtle);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.guard__note {
-  margin: 0;
-  color: var(--text-subtle);
+.guard__section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
   font-size: 12px;
 }
 
@@ -209,6 +183,18 @@ onMounted(() => {
   text-align: center;
 }
 
+.guard__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.guard__spacer {
+  flex: 1;
+  min-width: 0;
+}
+
 .guard__presets {
   display: flex;
   flex-wrap: wrap;
@@ -216,21 +202,10 @@ onMounted(() => {
   gap: 6px;
 }
 
-.guard__presets-label {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
 .guard__grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 10px;
-}
-
-.guard__actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
 }
 
 .field {

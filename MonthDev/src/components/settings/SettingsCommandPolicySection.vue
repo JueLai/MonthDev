@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Search, ShieldAlert } from 'lucide-vue-next'
+import { ShieldAlert, SquareTerminal } from 'lucide-vue-next'
 import UiButton from '../ui/UiButton.vue'
 import UiInput from '../ui/UiInput.vue'
 import UiTextarea from '../ui/UiTextarea.vue'
@@ -38,7 +38,6 @@ const checkResult = ref<CommandPolicyCheck | null>(null)
 const hardBlacklist = computed(() => policy.value?.hard_blacklist ?? [])
 /** 项目未配置时（is_custom=false）没有可清除的覆盖 */
 const hasOverride = computed(() => Boolean(policy.value?.project?.is_custom))
-const globalPolicy = computed(() => policy.value?.global ?? { whitelist: [], blacklist: [] })
 
 function toLines(text: string): string[] {
   return text
@@ -155,36 +154,38 @@ onMounted(() => {
 
 <template>
   <div class="policy">
-    <p class="policy__hint">
-      每行一条命令模式，按 Shell 分段（; &amp;&amp; || | 换行 $() 等）后逐段匹配，<code>*</code>
-      为通配符。黑名单与内置硬黑名单优先于白名单；白名单命中后跳过审批，黑名单命中后直接拒绝。此策略用于降低误操作风险，不能替代沙箱。
-    </p>
-    <p v-if="isProject" class="policy__hint">
-      这里是当前项目的策略（写入 <code>.monthdev/agent.json</code>），只能收紧不能放宽：内置硬黑名单始终生效。
-    </p>
+    <span class="policy__section-title">
+      <SquareTerminal :size="13" />
+      命令策略
+    </span>
 
-    <div v-if="loading" class="policy__state">加载命令策略…</div>
+    <div v-if="loading" class="policy__state">加载中…</div>
     <template v-else>
       <div class="policy__grid">
         <label class="field">
-          <span class="field__label">命令白名单（命中后跳过审批）</span>
+          <span class="field__label">白名单（命中后跳过审批）</span>
           <UiTextarea
             v-model="whitelistText"
             :rows="6"
-            placeholder="每行一条，例如：&#10;npm run *&#10;git status"
+            placeholder="npm run *&#10;git status"
           />
         </label>
         <label class="field">
-          <span class="field__label">命令黑名单（命中后直接拒绝）</span>
+          <span class="field__label">黑名单（命中后直接拒绝）</span>
           <UiTextarea
             v-model="blacklistText"
             :rows="6"
-            placeholder="每行一条，例如：&#10;git push --force&#10;rm -rf *"
+            placeholder="git push --force&#10;rm -rf *"
           />
         </label>
       </div>
 
-      <div class="policy__actions">
+      <div class="policy__bar">
+        <label v-if="isProject" class="policy__inherit">
+          <input v-model="inheritGlobal" type="checkbox" />
+          <span>叠加全局默认层</span>
+        </label>
+        <span class="policy__spacer" />
         <UiButton
           v-if="isProject && hasOverride"
           variant="secondary"
@@ -193,51 +194,29 @@ onMounted(() => {
           :disabled="saving"
           @click="resetPolicy"
         >
-          恢复为继承
+          重置
         </UiButton>
-        <UiButton variant="primary" size="sm" :loading="saving" @click="submit">
-          保存命令策略
-        </UiButton>
+        <UiButton variant="primary" size="sm" :loading="saving" @click="submit">保存</UiButton>
       </div>
-
-      <template v-if="isProject">
-        <label class="policy__inherit">
-          <input v-model="inheritGlobal" type="checkbox" />
-          <span>叠加全局默认层（关闭后本项目只看上面两份清单）</span>
-        </label>
-        <p class="policy__hint">
-          全局默认层：白名单
-          <code>{{ globalPolicy.whitelist.join('、') || '（空）' }}</code
-          >；黑名单 <code>{{ globalPolicy.blacklist.join('、') || '（空）' }}</code>
-        </p>
-      </template>
     </template>
 
     <div class="policy__check">
-      <span class="policy__section-title">
-        <Search :size="13" />
-        命令校验
-      </span>
-      <div class="policy__check-row">
-        <UiInput
-          v-model="checkInput"
-          placeholder="输入一条命令测试会如何命中策略，例如：rm -rf /"
-          @keydown.enter="runCheck"
-        />
-        <UiButton variant="secondary" size="sm" :loading="checking" @click="runCheck">
-          校验
-        </UiButton>
-      </div>
-      <div v-if="checkResult" class="policy__result" :class="checkTone">
-        <span class="policy__result-label">{{ checkLabel }}</span>
-        <span v-if="checkResult.reason" class="policy__result-reason">{{ checkResult.reason }}</span>
-      </div>
+      <UiInput
+        v-model="checkInput"
+        placeholder="输入一条命令试一下，例如 rm -rf /"
+        @keydown.enter="runCheck"
+      />
+      <UiButton variant="secondary" size="sm" :loading="checking" @click="runCheck">校验</UiButton>
+    </div>
+    <div v-if="checkResult" class="policy__result" :class="checkTone">
+      <span class="policy__result-label">{{ checkLabel }}</span>
+      <span v-if="checkResult.reason" class="policy__result-reason">{{ checkResult.reason }}</span>
     </div>
 
     <div class="policy__hard">
       <span class="policy__section-title">
         <ShieldAlert :size="13" />
-        内置硬黑名单（不可覆盖）
+        内置硬黑名单
       </span>
       <div class="policy__chips">
         <code v-for="pattern in hardBlacklist" :key="pattern" class="policy__chip">
@@ -256,22 +235,6 @@ onMounted(() => {
   color: var(--text);
 }
 
-.policy__hint {
-  margin: 0;
-  color: var(--text-subtle);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.policy__hint code {
-  padding: 1px 4px;
-  border-radius: 3px;
-  background: var(--code-bg);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-
 .policy__state {
   padding: 24px 12px;
   border: 1px dashed var(--border);
@@ -287,10 +250,15 @@ onMounted(() => {
   gap: 10px;
 }
 
-.policy__actions {
+.policy__bar {
   display: flex;
+  align-items: center;
   gap: 8px;
-  justify-content: flex-end;
+}
+
+.policy__spacer {
+  flex: 1;
+  min-width: 0;
 }
 
 .policy__inherit {
@@ -302,7 +270,6 @@ onMounted(() => {
   cursor: pointer;
 }
 
-.policy__check,
 .policy__hard {
   display: flex;
   flex-direction: column;
@@ -319,10 +286,15 @@ onMounted(() => {
   font-size: 12px;
 }
 
-.policy__check-row {
+.policy__check {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.policy__check > :first-child {
+  flex: 1;
+  min-width: 0;
 }
 
 .policy__result {

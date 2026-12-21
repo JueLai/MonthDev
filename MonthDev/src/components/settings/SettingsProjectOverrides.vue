@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RotateCcw, TriangleAlert } from 'lucide-vue-next'
 import UiButton from '../ui/UiButton.vue'
+import UiChipRadio from '../ui/UiChipRadio.vue'
 import UiInput from '../ui/UiInput.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import { getErrorMessage } from '../../api/client'
@@ -20,13 +21,23 @@ type FieldKey = keyof ProjectConnectionOverride
 interface FieldDef {
   key: FieldKey
   label: string
-  kind: 'text' | 'number' | 'percent' | 'enum'
+  kind: 'text' | 'number' | 'percent' | 'enum' | 'context'
   placeholder?: string
   hint?: string
   options?: { label: string; value: string }[]
   /** 数值字段的合法区间（与服务端校验一致） */
   range?: { min: number; max: number; int?: boolean }
 }
+
+/** 上下文长度档位：圆角矩形单选，最后一项为自定义输入 */
+const CONTEXT_PRESETS = [
+  { label: '128K', value: '128000' },
+  { label: '256K', value: '256000' },
+  { label: '600K', value: '600000' },
+  { label: '1M', value: '1000000' },
+]
+const CUSTOM_CONTEXT = '__custom__'
+const CONTEXT_OPTIONS = [...CONTEXT_PRESETS, { label: '自定义', value: CUSTOM_CONTEXT }]
 
 const THINKING_OPTIONS = [
   { label: '默认（跟随模型提供商）', value: '' },
@@ -51,7 +62,7 @@ const PARAM_FIELDS: FieldDef[] = [
   {
     key: 'context_window',
     label: '上下文长度（tokens）',
-    kind: 'number',
+    kind: 'context',
     range: { min: 1000, max: 2_000_000, int: true },
   },
   {
@@ -86,33 +97,40 @@ const toast = useToastStore()
 const loading = ref(false)
 const saving = ref(false)
 const config = ref<ProjectAgentConfig | null>(null)
-/** 字段输入值：仅在 overriding 为真时有意义 */
+/** 字段输入值：默认为当前生效值，可直接编辑；改动即视为项目覆盖 */
 const form = ref<Record<string, string>>({})
-const overriding = ref<Record<string, boolean>>({})
 const connectionId = ref('')
 const connectionAlias = ref('')
 const apiKeyInput = ref('')
 const secretBusy = ref(false)
+/** 上下文长度的当前选中档位：档位值或 __custom__ */
+const contextChoice = ref('')
+/** 自定义档位下输入框里的文本 */
+const customContext = ref('')
 
 const fields = computed(() =>
   props.group === 'connection' ? CONNECTION_FIELDS : PARAM_FIELDS,
 )
 
-const connectionOptions = computed(() => [
-  { label: '继承全局默认连接', value: '' },
-  ...store.models
-    .filter((item) => item.enabled !== false)
-    .map((item) => ({ label: `${item.name}（${item.model}）`, value: item.id })),
-])
-
 /** 生效连接（可能是全局默认、也可能是项目绑定）的 id */
 const effectiveConnectionId = computed(() => config.value?.connection_id ?? '')
+/** 生效的全局连接：用来取「继承全局」时各字段的值 */
+const boundConnection = computed(
+  () => store.models.find((item) => item.id === effectiveConnectionId.value) ?? null,
+)
 const hasProjectSecret = computed(
   () => Boolean(config.value?.secrets?.[effectiveConnectionId.value]?.has_api_key),
 )
 
 function effectiveText(field: FieldDef): string {
-  const value = config.value?.effective?.[field.key]
+  const effective = config.value?.effective
+  if (!effective) return ''
+  // 上下文长度：取解析后的生效窗口（全局未显式配时是推断值），直接当作参数值
+  if (field.key === 'context_window') {
+    const window = effective.effective_context_window ?? effective.context_window
+    return window === null || window === undefined || window === '' ? '' : String(window)
+  }
+  const value = effective[field.key]
   if (value === null || value === undefined || value === '') return '未设置'
   if (field.kind === 'percent' && typeof value === 'number') {
     return `${Math.round(value * 100)}%`
@@ -120,32 +138,82 @@ function effectiveText(field: FieldDef): string {
   return String(value)
 }
 
-function fillForm() {
-  const overrides = config.value?.overrides
-  const nextForm: Record<string, string> = {}
-  const nextOverriding: Record<string, boolean> = {}
+/** 全局连接上该字段的值（转成输入框文本）；拿不到连接信息时返回 null */
+function connectionText(field: FieldDef): string | null {
+  const connection = boundConnection.value as unknown as Record<string, unknown> | null
+  if (!connection) return null
+  const raw = connection[field.key]
+  if (raw === null || raw === undefined || raw === '') return ''
+  if (field.kind === 'percent' && typeof raw === 'number') return String(Math.round(raw * 100))
+  return String(raw)
+}
+
+/** 各字段「继承全局」时的值：输入框清空即回到这里 */
+const inherited = computed<Record<string, string>>(() => {
+  const result: Record<string, string> = {}
   for (const field of fields.value) {
-    const raw = overrides?.connection?.[field.key]
-    const present = overrides?.connection ? field.key in overrides.connection : false
-    nextOverriding[field.key] = present
-    if (!present) {
-      nextForm[field.key] = ''
+    const fromConnection = connectionText(field) ?? ''
+    // 全局连接上没填的字段，用生效值当继承值（例如上下文长度按模型族推断出来的窗口）
+    result[field.key] = fromConnection || effectiveText(field)
+  }
+  return result
+})
+
+/** 字段值是否与继承值不同：不同即视为项目覆盖 */
+const overriding = computed<Record<string, boolean>>(() => {
+  const result: Record<string, boolean> = {}
+  for (const field of fields.value) {
+    result[field.key] =
+      (form.value[field.key] ?? '').trim() !== (inherited.value[field.key] ?? '').trim()
+  }
+  return result
+})
+
+function fillForm() {
+  const nextForm: Record<string, string> = {}
+  for (const field of fields.value) {
+    if (field.key === 'context_window') {
+      nextForm[field.key] = effectiveText(field)
       continue
     }
-    if (raw === null || raw === undefined) {
+    const value = config.value?.effective?.[field.key]
+    if (value === null || value === undefined || value === '') {
       nextForm[field.key] = ''
       continue
     }
     nextForm[field.key] =
-      field.kind === 'percent' && typeof raw === 'number'
-        ? String(Math.round(raw * 100))
-        : String(raw)
+      field.kind === 'percent' && typeof value === 'number'
+        ? String(Math.round(value * 100))
+        : String(value)
   }
   form.value = nextForm
-  overriding.value = nextOverriding
-  connectionId.value = overrides?.connection_id ?? ''
-  connectionAlias.value = overrides?.connection_alias ?? ''
+  syncContextChoice()
+  connectionId.value = config.value?.overrides?.connection_id ?? ''
+  connectionAlias.value = config.value?.overrides?.connection_alias ?? ''
   apiKeyInput.value = ''
+}
+
+/** 根据当前上下文长度值同步档位选择与自定义输入框 */
+function syncContextChoice() {
+  const value = (form.value.context_window ?? '').trim()
+  const preset = CONTEXT_PRESETS.find((item) => item.value === value)
+  contextChoice.value = preset ? preset.value : CUSTOM_CONTEXT
+  customContext.value = value
+}
+
+/** 点选档位：选预设直接写入值；选自定义不改值，只展开输入框 */
+function onContextChoiceChange(choice: string | undefined) {
+  const next = choice ?? ''
+  contextChoice.value = next
+  if (next === CUSTOM_CONTEXT) return
+  form.value.context_window = next
+}
+
+/** 自定义输入框：实时写回字段值 */
+function setCustomContext(value: string | undefined) {
+  const next = value ?? ''
+  customContext.value = next
+  form.value.context_window = next
 }
 
 async function load() {
@@ -160,20 +228,10 @@ async function load() {
   }
 }
 
-function startOverride(field: FieldDef) {
-  overriding.value[field.key] = true
-  // 默认带入当前生效值，用户只需要改想改的那一项
-  const value = config.value?.effective?.[field.key]
-  if (field.kind === 'percent' && typeof value === 'number') {
-    form.value[field.key] = String(Math.round(value * 100))
-  } else {
-    form.value[field.key] = value === null || value === undefined ? '' : String(value)
-  }
-}
-
+/** 重置该字段：输入框回到全局继承值（保存后不再写覆盖） */
 function resetField(field: FieldDef) {
-  overriding.value[field.key] = false
-  form.value[field.key] = ''
+  form.value[field.key] = inherited.value[field.key] ?? ''
+  if (field.kind === 'context') syncContextChoice()
 }
 
 function buildValue(field: FieldDef): { ok: true; value: number | string | null } | { ok: false } {
@@ -236,13 +294,6 @@ async function save() {
   }
 }
 
-function onConnectionChange(value: string | undefined): void {
-  connectionId.value = value ?? ''
-  // 顺便记下 provider 名称：agent.json 换机器时按名称兜底匹配
-  const matched = store.models.find((item) => item.id === connectionId.value)
-  connectionAlias.value = matched ? matched.name : ''
-}
-
 async function submitSecret(clear = false) {
   if (secretBusy.value) return
   const target = effectiveConnectionId.value
@@ -283,11 +334,6 @@ onMounted(async () => {
 
 <template>
   <div class="project-overrides">
-    <p class="project-overrides__hint">
-      这里保存的是<strong>当前项目</strong>对全局配置的覆盖（<code>.monthdev/agent.json</code>，可随仓库共享）。
-      未覆盖的字段继续跟随全局；API Key 保存在已 gitignore 的 <code>.monthdev/agent.local.json</code>。
-    </p>
-
     <ul v-if="config?.warnings?.length" class="project-overrides__warnings">
       <li v-for="(warning, index) in config.warnings" :key="index">
         <TriangleAlert :size="13" />
@@ -298,73 +344,67 @@ onMounted(async () => {
     <div v-if="loading" class="project-overrides__state">加载项目配置…</div>
 
     <template v-else-if="config">
-      <section v-if="group === 'connection'" class="project-overrides__block">
-        <label class="field">
-          <span class="field__label">基底连接</span>
-          <UiSelect
-            :model-value="connectionId"
-            :options="connectionOptions"
-            placeholder="继承全局默认连接"
-            @update:model-value="onConnectionChange"
-          />
-          <span class="field__hint">
-            当前生效：{{ config.connection_id ? config.connection_name || config.connection_id : '无（使用 .env 默认）' }}
-          </span>
-        </label>
-      </section>
-
-      <div class="project-overrides__list">
-        <div v-for="field in fields" :key="field.key" class="pfield">
+      <!-- 模型参数多为数字 / 下拉，不占整行宽度：两列排布；连接配置（长 URL）仍占整行 -->
+      <div class="project-overrides__list" :class="{ 'is-grid': group === 'params' }">
+        <div
+          v-for="field in fields"
+          :key="field.key"
+          class="pfield"
+          :class="{ 'pfield--wide': field.kind === 'context' }"
+        >
           <div class="pfield__head">
             <span class="pfield__label">{{ field.label }}</span>
-            <span class="pfield__badge" :class="overriding[field.key] ? 'is-project' : 'is-global'">
+            <!-- 参数页不显示「继承/覆盖」徽标：全局值已经直接写进参数里了 -->
+            <span
+              v-if="group !== 'params'"
+              class="pfield__badge"
+              :class="overriding[field.key] ? 'is-project' : 'is-global'"
+            >
               {{ overriding[field.key] ? '项目覆盖' : '继承全局' }}
             </span>
           </div>
 
           <div class="pfield__body">
+            <template v-if="field.kind === 'context'">
+              <UiChipRadio
+                :model-value="contextChoice"
+                :options="CONTEXT_OPTIONS"
+                @update:model-value="onContextChoiceChange"
+              />
+              <UiInput
+                v-if="contextChoice === CUSTOM_CONTEXT"
+                class="pfield__custom-context"
+                :model-value="customContext"
+                placeholder="输入 token 数，如 512000"
+                @update:model-value="setCustomContext"
+              />
+            </template>
             <UiSelect
-              v-if="field.kind === 'enum'"
+              v-else-if="field.kind === 'enum'"
               v-model="form[field.key]"
               :options="field.options ?? []"
-              :disabled="!overriding[field.key]"
             />
             <UiInput
               v-else
               v-model="form[field.key]"
-              :placeholder="overriding[field.key] ? (field.placeholder ?? '留空 = 本项目不使用该字段') : `继承：${effectiveText(field)}`"
-              :disabled="!overriding[field.key]"
+              :placeholder="field.placeholder ?? '留空 = 本项目不使用该字段'"
             />
             <UiButton
-              v-if="overriding[field.key]"
               variant="secondary"
               size="sm"
+              title="重置为继承全局"
               :disabled="saving"
               @click="resetField(field)"
             >
               <RotateCcw :size="13" />
-              恢复继承
-            </UiButton>
-            <UiButton
-              v-else
-              variant="secondary"
-              size="sm"
-              :disabled="saving"
-              @click="startOverride(field)"
-            >
-              覆盖
+              <span class="pfield__reset-label">重置</span>
             </UiButton>
           </div>
         </div>
       </div>
 
       <section v-if="group === 'connection'" class="project-overrides__block">
-        <h3 class="project-overrides__subtitle">项目级 API Key</h3>
-        <p class="project-overrides__note">
-          针对当前生效连接
-          <code>{{ config.connection_id || '（无）' }}</code>
-          {{ hasProjectSecret ? '已配置项目专用 Key' : '未配置，沿用全局连接的 Key' }}。
-        </p>
+        <h3 class="project-overrides__subtitle">API Key</h3>
         <div class="project-overrides__secret">
           <UiInput
             v-model="apiKeyInput"
@@ -405,22 +445,10 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  /* 占满右侧卡片可视高度，让底部「保存项目覆盖」贴到右下角 */
+  min-height: 100%;
+  box-sizing: border-box;
   color: var(--text);
-}
-
-.project-overrides__hint {
-  margin: 0;
-  color: var(--text-subtle);
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.project-overrides__hint code,
-.project-overrides__note code {
-  padding: 1px 4px;
-  border-radius: 3px;
-  background: var(--surface-muted);
-  font-size: 11px;
 }
 
 .project-overrides__warnings {
@@ -463,17 +491,17 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.project-overrides__note {
-  margin: 0;
-  color: var(--text-subtle);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
 .project-overrides__list {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* 参数页：短字段两列排布，不再每个占整行 */
+.project-overrides__list.is-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px 16px;
 }
 
 .pfield {
@@ -487,6 +515,25 @@ onMounted(async () => {
 .pfield:last-child {
   border-bottom: none;
   padding-bottom: 0;
+}
+
+/* 网格里的字段用间距分隔，不要分隔线 */
+.is-grid .pfield {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+/* 窄列下标签过长时省略，不把徽标挤下去 */
+.is-grid .pfield__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 网格里重置按钮只留图标，把宽度留给输入框 */
+.is-grid .pfield__reset-label {
+  display: none;
 }
 
 .pfield__head {
@@ -528,6 +575,23 @@ onMounted(async () => {
   min-width: 0;
 }
 
+/* 上下文长度：档位单选横跨整行 */
+.is-grid .pfield--wide {
+  grid-column: 1 / -1;
+}
+
+.pfield--wide .pfield__body {
+  flex-wrap: wrap;
+}
+
+.pfield--wide .pfield__body > :first-child {
+  flex: 0 0 auto;
+}
+
+.pfield__custom-context {
+  flex: 0 0 180px;
+}
+
 .project-overrides__secret {
   display: flex;
   align-items: center;
@@ -542,6 +606,7 @@ onMounted(async () => {
 .project-overrides__footer {
   display: flex;
   justify-content: flex-end;
+  margin-top: auto;
   padding-top: 4px;
 }
 
