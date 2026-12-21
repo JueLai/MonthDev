@@ -8,7 +8,7 @@ import { shutdown as shutdownApiTests } from './services/apiTests/index.js'
 import { ensureSeeded } from './services/agents/registry.js'
 import { resumePendingTurn } from './services/agents/chat.js'
 import { interruptStreamingMessages } from './services/agents/chatSessions.js'
-import { takePendingResume } from './services/selfRestart.js'
+import { takePendingResumes } from './services/selfRestart.js'
 import { failOrphans, listActiveRuns } from './services/agents/store.js'
 import { cleanupWorktree } from './services/agents/worktree.js'
 import { registerShutdownHandler } from './lib/lifecycle.js'
@@ -37,8 +37,8 @@ const orphanRuns = listActiveRuns()
 failOrphans()
 // 重启前还在流式输出的 AI 对话消息收尾为已中断
 interruptStreamingMessages()
-// 自举重启前存下的续接消息：重启完成后要接着把被中断的工作干完
-const pendingResume = takePendingResume()
+// 自举重启前存下的续接消息：重启完成后要接着把被中断的工作干完（多个会话各一条）
+const pendingResumes = takePendingResumes()
 for (const stale of orphanRuns) {
   try {
     cleanupWorktree(projectPath(stale.projectId), stale.projectId, stale.id)
@@ -84,15 +84,15 @@ try {
   )
 
   // 后端已经可用（前端可轮询到新一轮回答），再把续接消息发出去
-  if (pendingResume) {
+  for (const record of pendingResumes) {
     try {
-      const started = resumePendingTurn(pendingResume)
+      const started = resumePendingTurn(record)
       app.log.info(
-        { session: started.session_id, turn: started.turn_id },
+        { session: started.session_id, turn: started.turn_id, pending: pendingResumes.length },
         '自举重启完成，已自动续接被中断的会话'
       )
     } catch (error) {
-      app.log.warn({ err: error }, '自举重启后的自动续接失败')
+      app.log.warn({ err: error, session: record.session_id }, '自举重启后的自动续接失败')
     }
   }
 } catch (error) {
