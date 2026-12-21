@@ -86,16 +86,16 @@ function rowStyle(depth: number) {
         <button
           type="button"
           class="docs-tree__item docs-tree__item--repo"
-          @click="store.toggleExpanded(node.path)"
+          @click="store.toggleDocsExpanded(node.path)"
           @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
         >
           <ChevronRight
             class="docs-tree__chevron"
-            :class="{ 'is-open': store.expandedPaths.has(node.path) }"
+            :class="{ 'is-open': store.docsExpandedPaths.has(node.path) }"
             :size="13"
           />
           <FolderOpen
-            v-if="store.expandedPaths.has(node.path)"
+            v-if="store.docsExpandedPaths.has(node.path)"
             class="docs-tree__folder"
             :size="15"
           />
@@ -129,17 +129,17 @@ function rowStyle(depth: number) {
         type="button"
         class="docs-tree__item"
         :style="rowStyle(depth)"
-        @click="store.toggleExpanded(node.path)"
+        @click="store.toggleDocsExpanded(node.path)"
         @dblclick.stop.prevent="store.openRenameDialog(node.path, 'docs')"
         @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
       >
         <ChevronRight
           class="docs-tree__chevron"
-          :class="{ 'is-open': store.expandedPaths.has(node.path) }"
+          :class="{ 'is-open': store.docsExpandedPaths.has(node.path) }"
           :size="13"
         />
         <FolderOpen
-          v-if="store.expandedPaths.has(node.path)"
+          v-if="store.docsExpandedPaths.has(node.path)"
           class="docs-tree__folder"
           :size="15"
         />
@@ -175,7 +175,7 @@ function rowStyle(depth: number) {
       </button>
 
       <DocsTree
-        v-if="node.type === 'directory' && store.expandedPaths.has(node.path) && node.children"
+        v-if="node.type === 'directory' && store.docsExpandedPaths.has(node.path) && node.children"
         :nodes="node.children"
         :depth="depth + 1"
         :parent-path="node.path"

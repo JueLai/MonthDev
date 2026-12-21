@@ -14,9 +14,11 @@ import {
   collectDirectoryPaths,
   controlPanelTab,
   readDeleteSkipUntil,
+  readDocsExpandedState,
   readExpandedState,
   readTabsState,
   rememberDeleteSkip,
+  DOCS_EXPANDED_STATE_PREFIX,
   EXPANDED_STATE_PREFIX,
   TABS_STATE_PREFIX,
 } from '../utils/editorPersistence'
@@ -44,6 +46,8 @@ export const useEditorStore = defineStore('editor', () => {
   const projectId = ref<string | null>(null)
   const tree = ref<FileNode[]>([])
   const expandedPaths = ref<Set<string>>(new Set())
+  /** 文档页自己的展开状态，与代码页的 expandedPaths 完全独立 */
+  const docsExpandedPaths = ref<Set<string>>(new Set())
   const tabs = ref<OpenTab[]>([])
   const activePath = ref<string | null>(null)
   const contents = ref<Record<string, string>>({})
@@ -197,6 +201,10 @@ export const useEditorStore = defineStore('editor', () => {
       localStorage.setItem(
         `${EXPANDED_STATE_PREFIX}${id}`,
         JSON.stringify([...expandedPaths.value]),
+      )
+      localStorage.setItem(
+        `${DOCS_EXPANDED_STATE_PREFIX}${id}`,
+        JSON.stringify([...docsExpandedPaths.value]),
       )
     } catch {
       // 本地存储不可用时仅保留内存状态
@@ -377,6 +385,7 @@ export const useEditorStore = defineStore('editor', () => {
     stopTreeWatch()
     tree.value = []
     expandedPaths.value = new Set()
+    docsExpandedPaths.value = new Set()
     tabs.value = []
     activePath.value = null
     contents.value = {}
@@ -456,16 +465,21 @@ export const useEditorStore = defineStore('editor', () => {
       applyDocsRepos(result.repos)
       docsLoaded.value = true
 
-      const expandable: string[] = []
+      // 首次进入默认展开各文档库与其一级目录；之后按用户自己的展开状态恢复
+      const fallback: string[] = []
       for (const repo of result.repos) {
-        expandable.push(repo.docs_root)
+        fallback.push(repo.docs_root)
         for (const node of repo.nodes) {
           if (node.type === 'directory' && node.name !== DOC_ASSETS_DIR) {
-            expandable.push(node.path)
+            fallback.push(node.path)
           }
         }
       }
-      expandedPaths.value = new Set([...expandedPaths.value, ...expandable])
+      const dirs = collectDirectoryPaths(docsTree.value)
+      const saved = readDocsExpandedState(id)
+      const next = saved === null ? fallback : saved.filter((path) => dirs.has(path))
+      docsExpandedPaths.value = new Set(next)
+      persistExpanded()
     } catch (err) {
       fail(err)
     } finally {
@@ -511,7 +525,8 @@ export const useEditorStore = defineStore('editor', () => {
     try {
       const result = await docsApi.createDocLibrary(projectId.value, name)
       await refreshDocs(true)
-      expandedPaths.value = new Set([...expandedPaths.value, result.docs_root])
+      docsExpandedPaths.value = new Set([...docsExpandedPaths.value, result.docs_root])
+      persistExpanded()
       toast.success('已创建项目文档库')
       return true
     } catch (err) {
@@ -689,7 +704,10 @@ export const useEditorStore = defineStore('editor', () => {
     try {
       const entry = await filesApi.createEntry(projectId.value, parent ?? '', name, type)
       if (parent) {
-        expandedPaths.value = new Set([...expandedPaths.value, parent])
+        // 在文档页新建时只展开文档树，避免代码树被动展开
+        const target = openIn === 'docs' ? docsExpandedPaths : expandedPaths
+        target.value = new Set([...target.value, parent])
+        persistExpanded()
       }
       await refreshTree()
       if (type === 'file') {
@@ -761,6 +779,7 @@ export const useEditorStore = defineStore('editor', () => {
     if (docsActivePath.value) docsActivePath.value = remap(docsActivePath.value)
     if (diffPath.value) diffPath.value = remap(diffPath.value)
     expandedPaths.value = new Set([...expandedPaths.value].map(remap))
+    docsExpandedPaths.value = new Set([...docsExpandedPaths.value].map(remap))
     persistTabs()
   }
 
@@ -825,6 +844,9 @@ export const useEditorStore = defineStore('editor', () => {
       expandedPaths.value = new Set(
         [...expandedPaths.value].filter((item) => !paths.includes(item)),
       )
+      docsExpandedPaths.value = new Set(
+        [...docsExpandedPaths.value].filter((item) => !paths.includes(item)),
+      )
       persistTabs()
       await refreshTree()
       return true
@@ -847,9 +869,12 @@ export const useEditorStore = defineStore('editor', () => {
       name: kind === 'docs' && type === 'file' ? '未命名.md' : '',
     }
 
-    if (parent && !expandedPaths.value.has(parent)) {
-      expandedPaths.value = new Set([...expandedPaths.value, parent])
-      persistExpanded()
+    if (parent) {
+      const target = kind === 'docs' ? docsExpandedPaths : expandedPaths
+      if (!target.value.has(parent)) {
+        target.value = new Set([...target.value, parent])
+        persistExpanded()
+      }
     }
   }
 
@@ -943,7 +968,7 @@ export const useEditorStore = defineStore('editor', () => {
     toast.success(mode === 'copy' ? '已复制' : '已剪切')
   }
 
-  async function pasteNode(target: string | null) {
+  async function pasteNode(target: string | null, docsMode = false) {
     if (!projectId.value || !clipboard.value) return false
 
     const { path, mode } = clipboard.value
@@ -956,7 +981,9 @@ export const useEditorStore = defineStore('editor', () => {
         clipboard.value = null
       }
       if (target) {
-        expandedPaths.value = new Set([...expandedPaths.value, target])
+        const expandedSet = docsMode ? docsExpandedPaths : expandedPaths
+        expandedSet.value = new Set([...expandedSet.value, target])
+        persistExpanded()
       }
       await refreshTree()
       return true
@@ -974,8 +1001,21 @@ export const useEditorStore = defineStore('editor', () => {
     persistExpanded()
   }
 
+  function toggleDocsExpanded(path: string) {
+    const next = new Set(docsExpandedPaths.value)
+    if (next.has(path)) next.delete(path)
+    else next.add(path)
+    docsExpandedPaths.value = next
+    persistExpanded()
+  }
+
   function collapseAll() {
     expandedPaths.value = new Set()
+    persistExpanded()
+  }
+
+  function collapseDocsAll() {
+    docsExpandedPaths.value = new Set()
     persistExpanded()
   }
 
@@ -1036,6 +1076,7 @@ export const useEditorStore = defineStore('editor', () => {
     projectId,
     tree,
     expandedPaths,
+    docsExpandedPaths,
     contents,
     tabs,
     activePath,
@@ -1103,7 +1144,9 @@ export const useEditorStore = defineStore('editor', () => {
     copyNode,
     pasteNode,
     toggleExpanded,
+    toggleDocsExpanded,
     collapseAll,
+    collapseDocsAll,
     openTreeMenu,
     closeTreeMenu,
     openDiff,

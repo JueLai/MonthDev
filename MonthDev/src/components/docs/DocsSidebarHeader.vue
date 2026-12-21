@@ -70,7 +70,7 @@ async function refresh() {
         class="docs-sidebar-header__action"
         title="全部折叠"
         aria-label="全部折叠"
-        @click="store.collapseAll()"
+        @click="store.collapseDocsAll()"
       >
         <ChevronsDownUp :size="15" />
       </button>

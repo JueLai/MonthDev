@@ -3,6 +3,8 @@
 import { CONTROL_PANEL_NAME, CONTROL_PANEL_PATH, type FileNode, type OpenTab } from '../types/editor'
 
 export const EXPANDED_STATE_PREFIX = 'monthdev:tree-expanded:'
+/** 文档页的展开状态单独存一份，和代码页互不影响 */
+export const DOCS_EXPANDED_STATE_PREFIX = 'monthdev:docs-expanded:'
 export const TABS_STATE_PREFIX = 'monthdev:editor-tabs:'
 const DELETE_SKIP_KEY = 'monthdev:tree-delete-skip-until'
 const DELETE_SKIP_WINDOW = 2 * 60 * 60 * 1000
@@ -73,14 +75,23 @@ export function rememberDeleteSkip() {
   }
 }
 
-export function readExpandedState(projectId: string): string[] {
+function readPathList(key: string): string[] | null {
   try {
-    const raw = localStorage.getItem(`${EXPANDED_STATE_PREFIX}${projectId}`)
-    if (!raw) return []
+    const raw = localStorage.getItem(key)
+    if (!raw) return null
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
+    if (!Array.isArray(parsed)) return null
     return parsed.filter((item): item is string => typeof item === 'string')
   } catch {
-    return []
+    return null
   }
+}
+
+export function readExpandedState(projectId: string): string[] {
+  return readPathList(`${EXPANDED_STATE_PREFIX}${projectId}`) ?? []
+}
+
+/** 文档树的展开状态；null 表示从未保存过（此时按默认全展开） */
+export function readDocsExpandedState(projectId: string): string[] | null {
+  return readPathList(`${DOCS_EXPANDED_STATE_PREFIX}${projectId}`)
 }

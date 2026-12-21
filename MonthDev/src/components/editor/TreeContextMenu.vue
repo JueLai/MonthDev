@@ -73,7 +73,7 @@ async function paste() {
   const target = targetDir.value
   store.closeTreeMenu()
 
-  await store.pasteNode(target)
+  await store.pasteNode(target, docsMode.value)
 }
 
 function copyRelativePath() {
