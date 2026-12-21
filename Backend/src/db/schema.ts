@@ -152,6 +152,24 @@ export const agents = sqliteTable('agents', {
   systemPrompt: text('system_prompt').notNull().default(''),
   tools: text('tools', { mode: 'json' }).$type<string[]>().notNull(),
   modelId: text('model_id').notNull().default(''),
+  /** 稳定标识：内置 Agent 用英文键（如 july），自定义 Agent 与其 id 相同 */
+  slug: text('slug').notNull().default(''),
+  /** main = 内置主 Agent（一月到十二月）；subagent = 子代理；custom = 用户自定义 */
+  kind: text('kind').notNull().default('custom'),
+  /** 主 Agent 的月份槽位（1-12），其他类型为 0 */
+  month: integer('month').notNull().default(0),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  /** 上下文长度上限，0 表示继承连接配置 */
+  contextWindow: integer('context_window').notNull().default(0),
+  /** 思考模式（''=继承, enabled, disabled）与思考强度（''=继承, low/medium/high/max） */
+  thinking: text('thinking').notNull().default(''),
+  reasoningEffort: text('reasoning_effort').notNull().default(''),
+  /** 权限：只读、可写路径前缀、命令策略、联网 */
+  permissions: text('permissions', { mode: 'json' })
+    .$type<Record<string, unknown>>()
+    .notNull()
+    .default({}),
+  sortOrder: integer('sort_order').notNull().default(0),
   builtin: integer('builtin', { mode: 'boolean' }).notNull().default(false),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),

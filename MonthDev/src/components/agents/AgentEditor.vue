@@ -4,7 +4,7 @@ import UiButton from '../ui/UiButton.vue'
 import UiInput from '../ui/UiInput.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import UiTextarea from '../ui/UiTextarea.vue'
-import type { AgentConfig, AgentInput, ToolDescriptor } from '../../api/agents'
+import type { AgentConfig, AgentDraft, ToolDescriptor } from '../../api/agents'
 import type { AiModelConfig } from '../../api/aiChat'
 import { AGENT_COLORS } from '../../stores/agents'
 
@@ -17,7 +17,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'save', input: AgentInput): void
+  (e: 'save', input: AgentDraft): void
   (e: 'delete'): void
 }>()
 
@@ -40,7 +40,7 @@ const COLOR_LABELS: Record<string, string> = {
   teal: '青色',
 }
 
-const draft = reactive<AgentInput>({
+const draft = reactive<AgentDraft>({
   name: '',
   role: '',
   color: 'blue',

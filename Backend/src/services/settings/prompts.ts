@@ -1,12 +1,26 @@
 /**
  * 系统提示词配置：默认模板变量渲染、完全替换、恢复默认与历史版本回退。
- * 传入 projectId 时走项目级覆盖（<project>/.monthdev/agent.json 的 prompt 段），否则读全局层。
+ *
+ * 系统提示词统一存在 Agent 注册表里——代码页 AI 助手就是内置主 Agent「七月」，
+ * 终端 AI 助手就是「三月」。传入 projectId 时先看项目覆盖（.monthdev/agent.json 的 agents 段）。
  */
 
 import { sqlite } from '../../db/client.js'
 import { HttpError } from '../../lib/errors.js'
-import { clearProjectPrompt, readProjectPrompt, writeProjectPrompt } from '../agentConfig.js'
-import { deleteSetting, getSetting, getSettingRow, setSetting } from './store.js'
+import {
+  clearProjectAgentOverrideFor,
+  getAgentBySlug,
+  saveProjectAgentOverride,
+  updateAgent,
+} from '../agents/registry.js'
+import {
+  CHAT_PROMPT_DEFAULT,
+  TERMINAL_PROMPT_DEFAULT,
+  effectiveSystemPrompt,
+  systemPromptSource,
+} from '../agents/registry.js'
+
+export { CHAT_PROMPT_DEFAULT, TERMINAL_PROMPT_DEFAULT }
 
 export type PromptKey = 'chat' | 'terminal'
 
@@ -47,41 +61,14 @@ export interface PromptVersion {
   created_at: string
 }
 
-/** 代码页 AI 助手默认系统提示词，{{modeAbility}} / {{modeRules}} 由运行模式填充。 */
-export const CHAT_PROMPT_DEFAULT = `你是 July（七月），嵌入在 MonthDev 代码编辑器里的 AI 助手（对话面板就以你的名字命名）。{{modeAbility}}
-
-运行环境：
-- 操作系统：{{os}}
-- 默认 Shell：{{shell}}
-- 项目根目录：{{workspace}}
-- Git 状态：{{gitSummary}}
-
-工作方式：
-{{modeRules}}
-
-请遵循用户的指令，必要时先追问不清楚的需求。`
-
-/** 终端 AI 助手默认系统提示词。 */
-export const TERMINAL_PROMPT_DEFAULT = `你是嵌入在开发者终端里的 AI 助手。{{modeAbility}}
-
-当前终端：
-- 会话名称：{{sessionTitle}}
-- 环境：{{environment}}
-- 终端状态：{{terminalState}}
-
-工作方式：
-{{modeRules}}
-
-终端最近输出（可能不完整）：
-\`\`\`
-{{recent}}
-\`\`\``
+/** 提示词 key → 内置主 Agent 的 slug */
+const PROMPT_AGENT_SLUG: Record<PromptKey, string> = { chat: 'july', terminal: 'march' }
 
 export const PROMPT_DEFINITIONS: Record<PromptKey, PromptDefinition> = {
   chat: {
     key: 'chat',
     name: '代码页 AI 助手',
-    description: '代码编辑器右侧 AI 对话的系统提示词。替换后仍会固定追加规则与技能段落。',
+    description: '代码编辑器右侧 AI 对话的系统提示词，对应内置主 Agent「七月」。',
     variables: [
       { name: 'modeAbility', description: '当前模式的能力说明（Chat 只读 / Agent 可修改）' },
       { name: 'modeRules', description: '当前模式的内置工作方式条目' },
@@ -95,7 +82,7 @@ export const PROMPT_DEFINITIONS: Record<PromptKey, PromptDefinition> = {
   terminal: {
     key: 'terminal',
     name: '终端 AI 助手',
-    description: '终端面板 AI 助手的系统提示词。替换后仍会固定追加规则段落。',
+    description: '终端面板 AI 助手的系统提示词，对应内置主 Agent「三月」。',
     variables: [
       { name: 'modeAbility', description: '当前模式的能力说明（自动执行 / 手动建议）' },
       { name: 'modeRules', description: '当前模式的内置工作方式条目' },
@@ -116,45 +103,45 @@ function assertPromptKey(raw: string): PromptKey {
   throw new HttpError(404, `未知的提示词配置：${raw}`)
 }
 
-function overrideKey(key: PromptKey): string {
-  return `prompt.${key}`
+function agentId(key: PromptKey): string {
+  const agent = getAgentBySlug(PROMPT_AGENT_SLUG[key])
+  if (!agent) throw new HttpError(404, `内置主 Agent「${key}」不存在，请先重启后端补齐内置 Agent`)
+  return agent.id
 }
 
-/** 项目级提示词覆盖；未覆盖返回空串。 */
-function projectOverride(key: PromptKey, projectId: string): string {
-  return projectId ? readProjectPrompt(projectId, key) : ''
-}
-
-/** 读取当前生效的提示词模板：项目覆盖 → 全局覆盖 → 内置默认。 */
+/** 读取当前生效的提示词模板：项目覆盖 → 全局配置 → 内置默认。 */
 function effectiveTemplate(key: PromptKey, projectId = ''): string {
-  const project = projectOverride(key, projectId)
-  if (project) return project
-  return getSetting(overrideKey(key)) ?? PROMPT_DEFINITIONS[key].defaultContent
+  const slug = PROMPT_AGENT_SLUG[key]
+  return effectiveSystemPrompt(slug, projectId) || PROMPT_DEFINITIONS[key].defaultContent
 }
 
 /** 用运行时变量渲染提示词模板；未知变量保持原样便于排查拼写错误。 */
 export function renderPrompt(key: PromptKey, vars: Record<string, string>, projectId = ''): string {
-  return effectiveTemplate(key, projectId).replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, name: string) => {
-    return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name] ?? '') : match
-  })
+  return effectiveTemplate(key, projectId).replace(
+    /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g,
+    (match, name: string) => {
+      return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name] ?? '') : match
+    }
+  )
 }
 
 function toPromptDetail(key: PromptKey, projectId = ''): PromptDetail {
   const def = PROMPT_DEFINITIONS[key]
-  const row = getSettingRow(overrideKey(key))
-  const project = projectOverride(key, projectId)
-  const source: PromptSource = project ? 'project' : row ? 'global' : 'default'
+  const source = systemPromptSource(PROMPT_AGENT_SLUG[key], projectId)
+  const row = sqlite
+    .prepare('select created_at from prompt_versions where key = ? order by id desc limit 1')
+    .get(key) as { created_at: string } | undefined
   return {
     key,
     name: def.name,
     description: def.description,
     variables: def.variables,
     default_content: def.defaultContent,
-    content: project || row?.value || def.defaultContent,
-    is_custom: projectId ? Boolean(project) : Boolean(row),
+    content: effectiveTemplate(key, projectId),
+    is_custom: projectId ? source === 'project' : source !== 'default',
     source,
     // 项目级覆盖不做文件级版本历史（历史交给 Git），因此没有更新时间
-    updated_at: projectId ? '' : (row?.updated_at ?? ''),
+    updated_at: projectId ? '' : (row?.created_at ?? ''),
   }
 }
 
@@ -179,14 +166,15 @@ export function savePrompt(
     throw new HttpError(400, `系统提示词不能超过 ${MAX_PROMPT_CONTENT} 个字符`)
   }
 
+  const id = agentId(key)
   // 项目级覆盖写进 .monthdev/agent.json，不记数据库版本（历史由 Git 承担）
   if (projectId) {
-    writeProjectPrompt(projectId, key, content)
+    saveProjectAgentOverride(projectId, PROMPT_AGENT_SLUG[key], { system_prompt: content })
     return toPromptDetail(key, projectId)
   }
 
+  updateAgent(id, { system_prompt: content })
   const now = new Date().toISOString()
-  setSetting(overrideKey(key), content)
   sqlite
     .prepare('insert into prompt_versions (key, content, note, created_at) values (?, ?, ?, ?)')
     .run(key, content, String(note ?? '').trim().slice(0, 200), now)
@@ -199,14 +187,14 @@ export function savePrompt(
   return toPromptDetail(key)
 }
 
-/** 恢复默认：项目作用域下删除项目覆盖（回到继承），全局作用域下删除全局覆盖。 */
+/** 恢复默认：项目作用域下删除项目覆盖（回到继承），全局作用域下恢复内置默认提示词。 */
 export function resetPrompt(rawKey: string, projectId = ''): PromptDetail {
   const key = assertPromptKey(rawKey)
   if (projectId) {
-    clearProjectPrompt(projectId, key)
+    clearProjectAgentOverrideFor(projectId, PROMPT_AGENT_SLUG[key])
     return toPromptDetail(key, projectId)
   }
-  deleteSetting(overrideKey(key))
+  updateAgent(agentId(key), { system_prompt: PROMPT_DEFINITIONS[key].defaultContent })
   return toPromptDetail(key)
 }
 

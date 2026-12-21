@@ -6,7 +6,7 @@ import AgentEditor from '../components/agents/AgentEditor.vue'
 import UiButton from '../components/ui/UiButton.vue'
 import UiConfirmDialog from '../components/ui/UiConfirmDialog.vue'
 import { getErrorMessage } from '../api/client'
-import type { AgentConfig, AgentInput } from '../api/agents'
+import type { AgentConfig, AgentDraft } from '../api/agents'
 import { useAgentStore } from '../stores/agents'
 import { useAiChatStore } from '../stores/aiChat'
 import { useToastStore } from '../stores/toast'
@@ -72,7 +72,7 @@ async function createAgent() {
   }
 }
 
-async function saveAgent(input: AgentInput) {
+async function saveAgent(input: AgentDraft) {
   if (!selected.value) return
   try {
     await store.update(selected.value.id, input)

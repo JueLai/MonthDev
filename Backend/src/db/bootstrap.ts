@@ -88,6 +88,15 @@ const STATEMENTS = [
     system_prompt text not null default '',
     tools text not null default '[]',
     model_id text not null default '',
+    slug text not null default '',
+    kind text not null default 'custom',
+    month integer not null default 0,
+    enabled integer not null default 1,
+    context_window integer not null default 0,
+    thinking text not null default '',
+    reasoning_effort text not null default '',
+    permissions text not null default '{}',
+    sort_order integer not null default 0,
     builtin integer not null default 0,
     created_at text not null,
     updated_at text not null
@@ -354,6 +363,37 @@ function ensureAiChatSessionColumns(): void {
   }
 }
 
+/** agents 的分类与治理列（kind / month / 上下文 / 思考强度 / 权限）是后加的，历史库在这里补齐。 */
+function ensureAgentColumns(): void {
+  const table = sqlite
+    .prepare("select name from sqlite_master where type = 'table' and name = 'agents'")
+    .get()
+  if (!table) return
+
+  const columns = sqlite.prepare('pragma table_info(agents)').all() as Array<{ name: string }>
+  const has = (name: string) => columns.some((column) => column.name === name)
+  if (!has('slug')) sqlite.exec("alter table agents add column slug text not null default ''")
+  if (!has('kind')) sqlite.exec("alter table agents add column kind text not null default 'custom'")
+  if (!has('month')) sqlite.exec('alter table agents add column month integer not null default 0')
+  if (!has('enabled')) sqlite.exec('alter table agents add column enabled integer not null default 1')
+  if (!has('context_window')) {
+    sqlite.exec('alter table agents add column context_window integer not null default 0')
+  }
+  if (!has('thinking')) sqlite.exec("alter table agents add column thinking text not null default ''")
+  if (!has('reasoning_effort')) {
+    sqlite.exec("alter table agents add column reasoning_effort text not null default ''")
+  }
+  if (!has('permissions')) {
+    sqlite.exec("alter table agents add column permissions text not null default '{}'")
+  }
+  if (!has('sort_order')) {
+    sqlite.exec('alter table agents add column sort_order integer not null default 0')
+  }
+  // 老的 builtin（chat/plan/dev/test/review/ops）统一归到子代理，slug 用 id 兜底
+  sqlite.exec("update agents set kind = 'subagent' where builtin = 1 and kind = 'custom'")
+  sqlite.exec("update agents set slug = id where slug = ''")
+}
+
 export function ensureSchema(): void {
   for (const statement of STATEMENTS) sqlite.exec(statement)
   ensureProjectColumns()
@@ -361,4 +401,5 @@ export function ensureSchema(): void {
   ensureDefaultAiModel()
   ensureAiChatMessageColumns()
   ensureAiChatSessionColumns()
+  ensureAgentColumns()
 }

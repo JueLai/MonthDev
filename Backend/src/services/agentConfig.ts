@@ -476,6 +476,39 @@ export function clearProjectPrompt(projectId: string, rawKey: string): void {
   writeSection(projectId, 'prompt', Object.keys(section).length > 0 ? section : null)
 }
 
+// ---------------------------------------------------------------- Agent 覆盖
+
+/** agents 段：slug → 该 Agent 的项目级字段覆盖（缺键 = 继承全局）。 */
+export function readProjectAgents(projectId: string): Record<string, Dict> {
+  const section = readSection(projectId, 'agents')
+  if (!section) return {}
+  const result: Record<string, Dict> = {}
+  for (const [slug, value] of Object.entries(section)) {
+    if (!slug || !value || typeof value !== 'object' || Array.isArray(value)) continue
+    result[slug] = value as Dict
+  }
+  return result
+}
+
+/** 写入某个 Agent 的项目级覆盖；value 为 null 表示删除该 Agent 的整段覆盖。 */
+export function writeProjectAgentOverride(
+  projectId: string,
+  slug: string,
+  value: Dict | null
+): void {
+  const key = String(slug ?? '').trim()
+  if (!key) throw new HttpError(400, '缺少 Agent 标识')
+  const section = { ...readProjectAgents(projectId) }
+  if (value === null) delete section[key]
+  else section[key] = value
+  writeSection(projectId, 'agents', Object.keys(section).length > 0 ? section : null)
+}
+
+/** 删除某个 Agent 的项目级覆盖（恢复为继承全局）。 */
+export function clearProjectAgentOverride(projectId: string, slug: string): void {
+  writeProjectAgentOverride(projectId, slug, null)
+}
+
 // ---------------------------------------------------------------- 命令策略覆盖
 
 export interface ProjectCommandPolicy {

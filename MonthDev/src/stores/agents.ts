@@ -11,6 +11,7 @@ import {
   type AgentConfig,
   type AgentDebug,
   type AgentDebugInput,
+  type AgentDraft,
   type AgentInput,
   type ToolDescriptor,
 } from '../api/agents'
@@ -56,7 +57,7 @@ export const useAgentStore = defineStore('agents', () => {
     }
   }
 
-  async function create(input: AgentInput) {
+  async function create(input: AgentDraft) {
     saving.value = true
     try {
       const agent = await createAgentApi(input)

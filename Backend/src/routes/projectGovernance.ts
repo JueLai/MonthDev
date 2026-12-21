@@ -18,6 +18,7 @@ import {
   describeFileGuard,
   saveProjectFileGuard,
 } from '../services/agents/fileGuard.js'
+import * as agents from '../services/agents/registry.js'
 import * as prompts from '../services/settings/prompts.js'
 
 const PromptSaveSchema = z.object({
@@ -40,7 +41,47 @@ const FileGuardSchema = z.object({
   allow: z.array(z.string().max(200)).max(200).default([]),
 })
 
+const AgentOverrideSchema = z.object({
+  system_prompt: z.string().max(50_000).optional(),
+  tools: z.array(z.string()).optional(),
+  permissions: z
+    .object({
+      readonly: z.boolean(),
+      write_paths: z.array(z.string().max(200)).max(20),
+      commands: z.enum(['inherit', 'allow', 'deny']),
+      network: z.boolean(),
+    })
+    .partial()
+    .optional(),
+  context_window: z.number().int().min(0).max(2_000_000).optional(),
+  thinking: z.enum(['', 'enabled', 'disabled']).optional(),
+  reasoning_effort: z.enum(['', 'low', 'medium', 'high', 'max']).optional(),
+  enabled: z.boolean().optional(),
+})
+
 export async function projectGovernanceRoutes(app: FastifyInstance): Promise<void> {
+  // Agent 治理（项目层字段覆盖；未覆盖的字段继续跟随全局）
+  app.get('/projects/:projectId/agents', async (request) => {
+    const { projectId } = request.params as { projectId: string }
+    return agents.listProjectAgents(projectId)
+  })
+
+  app.put('/projects/:projectId/agents/:slug', async (request) => {
+    const { projectId, slug } = request.params as { projectId: string; slug: string }
+    const body = parseBody(AgentOverrideSchema, request.body ?? {})
+    return agents.saveProjectAgentOverride(
+      projectId,
+      slug,
+      agents.normalizeAgentOverride(body)
+    )
+  })
+
+  // 删除某个 Agent 的项目覆盖 = 恢复为继承全局
+  app.delete('/projects/:projectId/agents/:slug', async (request) => {
+    const { projectId, slug } = request.params as { projectId: string; slug: string }
+    return agents.clearProjectAgentOverrideFor(projectId, slug)
+  })
+
   // 系统提示词（项目覆盖；历史交给 Git，因此没有版本列表与回退）
   app.get('/projects/:projectId/prompts', async (request) => {
     const { projectId } = request.params as { projectId: string }
