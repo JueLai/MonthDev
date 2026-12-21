@@ -42,6 +42,7 @@ import AiChatBlockItem from './AiChatBlock.vue'
 import AiBrandWordmark from './AiBrandWordmark.vue'
 import AiMessageBar from './AiMessageBar.vue'
 import AiModelDialog from './AiModelDialog.vue'
+import AiChatPet from './AiChatPet.vue'
 import AiChatQuestionPanel from './AiChatQuestionPanel.vue'
 import AiChatSettingsDialog from './AiChatSettingsDialog.vue'
 import FileTypeIcon from '../editor/FileTypeIcon.vue'
@@ -474,6 +475,16 @@ const pendingQuestion = computed(() => {
     for (const block of message.blocks) {
       if (block.type === 'tool' && block.question?.state === 'pending') return block.question
     }
+  }
+  return null
+})
+
+/** 桌宠用：最后一轮助手消息的最后一个内容块类型，用来区分“思考”和“干活” */
+const petLastBlock = computed<'text' | 'think' | 'tool' | 'compaction' | null>(() => {
+  for (let index = messages.value.length - 1; index >= 0; index -= 1) {
+    const message = messages.value[index]
+    if (message?.role !== 'assistant') continue
+    return message.blocks[message.blocks.length - 1]?.type ?? null
   }
   return null
 })
@@ -1444,6 +1455,9 @@ async function handleFork(messageId: string) {
 /** 每条消息对应的上下文统计：构成取截至该条消息最后一次模型调用的快照，输入输出为累计消耗 */
 const contextTotals = computed(() => {
   const totals = new Map<string, AiChatContextTotals>()
+  /** 历史摘要覆盖到的序号：不晚于它的消息，其上下文快照已被摘要取代 */
+  const summarySeq = activeSession.value?.context_summary_seq ?? 0
+  const summaryTokens = activeSession.value?.context_summary_tokens ?? 0
   let system = 0
   let tool = 0
   /** 当前上下文占用：最后一次模型调用的输入 token 数，不做跨轮跨步累加 */
@@ -1457,12 +1471,15 @@ const contextTotals = computed(() => {
       output += message.outputTokens ?? 0
       const messageContext = message.contextTokens || messageInput
       if (messageContext > 0) {
-        context = messageContext
         system = Math.min(message.contextSystemTokens ?? 0, messageContext)
         tool = Math.min(
           message.contextToolTokens ?? 0,
           Math.max(0, messageContext - system),
         )
+        // 上下文已被压缩成摘要后，旧的输入 token 快照不再代表当前占用，按摘要重算
+        const compacted =
+          summaryTokens > 0 && message.seq !== undefined && message.seq <= summarySeq
+        context = compacted ? system + tool + summaryTokens : messageContext
       }
     }
     totals.set(message.id, {
@@ -2047,6 +2064,8 @@ onBeforeUnmount(() => {
               <ArrowUp :size="15" />
             </button>
           </div>
+
+          <AiChatPet :busy="busy" :last-block="petLastBlock" />
         </form>
       </footer>
 
@@ -2493,6 +2512,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
   text-align: left;
   cursor: pointer;
+  transition: padding-right 150ms ease;
 }
 
 .ai-chat__session-open:disabled {
@@ -2578,11 +2598,20 @@ onBeforeUnmount(() => {
   right: 4px;
 }
 
-/* 操作按钮淡入时时间让位，避免和覆盖按钮叠在一起 */
+/* 操作按钮淡入时时间让位，同时给标题右边腾出按钮区的宽度，
+   否则长标题文字会压在置顶 / 重命名图标下面 */
 .ai-chat__session:hover .ai-chat__session-time,
 .ai-chat__session.is-active .ai-chat__session-time,
 .ai-chat__session:focus-within .ai-chat__session-time {
+  width: 0;
   opacity: 0;
+}
+
+.ai-chat__session:hover .ai-chat__session-open,
+.ai-chat__session.is-active .ai-chat__session-open,
+.ai-chat__session:focus-within .ai-chat__session-open {
+  /* 三个按钮占行尾 4px~74px，扣掉 8px 间距后取 64px */
+  padding-right: 64px;
 }
 
 .ai-chat__session:hover .ai-chat__session-action,
@@ -3487,6 +3516,7 @@ onBeforeUnmount(() => {
 
   .ai-chat__composer,
   .ai-chat__input-resize::after,
+  .ai-chat__session-open,
   .ai-chat__session-time,
   .ai-chat__session-action,
   .ai-chat__tool-btn,

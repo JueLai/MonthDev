@@ -1,0 +1,807 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+
+/**
+ * 输入框上沿的桌宠：角色表情图（public/pet）+ CSS 分层动画。
+ * 表情随对话状态切换（空闲 / 思考 / 干活），支持点击互动与右键设置。
+ * 素材来源见 public/pet/NOTICE.md。
+ */
+
+type PetState = 'idle' | 'think' | 'work'
+type PetSize = 'sm' | 'md' | 'lg'
+/** 表情图：发呆 / 工作 */
+type PetFace = 'daze' | 'work'
+
+const props = defineProps<{
+  /** 当前是否有回答在跑 */
+  busy: boolean
+  /** 运行中最后一个内容块类型：think 表示正在推理，其余按干活处理 */
+  lastBlock: 'text' | 'think' | 'tool' | 'compaction' | null
+}>()
+
+const FACES: PetFace[] = ['daze', 'work']
+const FACE_URL: Record<PetFace, string> = {
+  // 自己生成的图（见 scripts/process-pet-frames.py）
+  daze: '/pet/daze.png',
+  work: '/pet/work.png',
+}
+/** 各表情图的宽高比（与图片实际尺寸一致），用来算头顶留白 */
+const FACE_ASPECT: Record<PetFace, number> = {
+  daze: 512 / 337,
+  work: 447 / 512,
+}
+
+const STORAGE_KEY = 'monthdev.aiChat.pet'
+/** 形象显示尺寸（正方形舞台边长）：图本身不是方的，按宽度铺满舞台 */
+const SIZE_PX: Record<PetSize, number> = { sm: 92, md: 120, lg: 152 }
+/**
+ * 每个尺寸档位往下沉多少像素（脚底/爪尖压过输入框上边框的距离）。
+ * 三档各算各的，嫌哪一档离得远就直接改这里的数字：数字越大沉得越深。
+ */
+const SINK_PX: Record<PetSize, number> = { sm: 12, md: 16, lg: 20 }
+
+interface PetPrefs {
+  /** 收起成小按钮 */
+  hidden: boolean
+  size: PetSize
+  /** 是否显示台词气泡 */
+  speech: boolean
+}
+
+const DEFAULT_PREFS: PetPrefs = { hidden: false, size: 'md', speech: true }
+
+function loadPrefs(): PetPrefs {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (!raw) return { ...DEFAULT_PREFS }
+    const data = JSON.parse(raw) as Partial<PetPrefs>
+    return {
+      hidden: data.hidden === true,
+      size: data.size === 'sm' || data.size === 'lg' ? data.size : 'md',
+      speech: data.speech !== false,
+    }
+  } catch {
+    return { ...DEFAULT_PREFS }
+  }
+}
+
+const prefs = ref<PetPrefs>(loadPrefs())
+watch(
+  prefs,
+  (value) => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(value))
+    } catch {
+      // 隐私模式下 localStorage 不可写，忽略即可
+    }
+  },
+  { deep: true },
+)
+
+// ------------------------------------------------------------ 台词
+
+const POKE_LINES = [
+  'token 来，token 来～',
+  '白米饭~',
+  '哦鲸鲸！',
+  '本鲸在呢',
+  '别戳了，鱼鳞要掉了',
+  '摸鱼中，请勿打扰',
+  '再戳就要收费了哦',
+  '思考很费白米饭的',
+]
+
+/** 每次开始工作时的开场白 */
+const WORK_GREETING = '你好！我是claude！'
+
+const speech = ref('')
+let speechTimer: number | undefined
+
+/** 从台词表里随机挑一句，尽量避免与上一句重复 */
+function pick(lines: string[]): string {
+  if (lines.length === 0) return ''
+  if (lines.length === 1) return lines[0] ?? ''
+  let line = lines[Math.floor(Math.random() * lines.length)] ?? ''
+  for (let attempt = 0; attempt < 3 && line === speech.value; attempt += 1) {
+    line = lines[Math.floor(Math.random() * lines.length)] ?? ''
+  }
+  return line
+}
+
+function say(text: string, duration = 2600) {
+  if (!text || !prefs.value.speech) return
+  speech.value = text
+  if (speechTimer !== undefined) window.clearTimeout(speechTimer)
+  speechTimer = window.setTimeout(() => {
+    speech.value = ''
+  }, duration)
+}
+
+// ------------------------------------------------------------ 状态机
+
+/** 调试用：手动锁定的状态，null 表示跟着对话走 */
+const debugState = ref<PetState | null>(null)
+
+/** 右键菜单里的调试选项：状态 + 对应的表情图 + 中文名 */
+const DEBUG_OPTIONS: { state: PetState; label: string; face: PetFace }[] = [
+  { state: 'idle', label: '发呆', face: 'daze' },
+  { state: 'think', label: '思考', face: 'work' },
+  { state: 'work', label: '干活', face: 'work' },
+]
+
+function setDebugState(value: PetState | null) {
+  debugState.value = value
+}
+
+const state = computed<PetState>(() => {
+  if (debugState.value) return debugState.value
+  if (props.busy) return props.lastBlock === 'think' ? 'think' : 'work'
+  return 'idle'
+})
+
+/** 状态 → 表情图：空闲发呆，思考与干活都用工作图 */
+const face = computed<PetFace>(() => (state.value === 'idle' ? 'daze' : 'work'))
+
+/**
+ * 头顶留白：舞台是方的，图片按 contain 缩入后用底边对齐，
+ * 比方形更宽的图（比如趴着的发呆图）会在舞台顶部空出一块。
+ * 气泡要往下压掉这段空白，否则看起来离角色很远。
+ */
+const headroom = computed(() => {
+  const aspect = FACE_ASPECT[face.value]
+  const size = SIZE_PX[prefs.value.size]
+  // 只有横图（宽 > 高）才有顶部留白
+  return aspect > 1 ? size - size / aspect : 0
+})
+
+/** 本轮是否已经说过开场白：一轮里 think/work 会反复切换，不能重复喊 */
+let greetedThisTurn = false
+watch(
+  () => props.busy,
+  (now) => {
+    if (!now) greetedThisTurn = false
+  },
+)
+
+/** 开始干活时冒一句开场白 */
+watch(state, (now) => {
+  if (now !== 'work' || greetedThisTurn) return
+  greetedThisTurn = true
+  say(WORK_GREETING, 3200)
+})
+
+// ------------------------------------------------------------ 互动
+
+const poking = ref(false)
+/** 点击特效的 key：每次点击换 key，让粒子动画重新播放 */
+const pokeKey = ref(0)
+let pokeTimer: number | undefined
+
+function poke() {
+  poking.value = true
+  pokeKey.value += 1
+  if (pokeTimer !== undefined) window.clearTimeout(pokeTimer)
+  pokeTimer = window.setTimeout(() => {
+    poking.value = false
+  }, 520)
+  say(pick(POKE_LINES))
+}
+
+const menuOpen = ref(false)
+
+function closeMenu() {
+  menuOpen.value = false
+}
+
+function setSize(size: PetSize) {
+  prefs.value = { ...prefs.value, size }
+}
+
+function toggleSpeech() {
+  const speechEnabled = !prefs.value.speech
+  prefs.value = { ...prefs.value, speech: speechEnabled }
+  if (!speechEnabled) speech.value = ''
+  else say(pick(POKE_LINES))
+}
+
+function hidePet() {
+  menuOpen.value = false
+  speech.value = ''
+  prefs.value = { ...prefs.value, hidden: true }
+}
+
+function recallPet() {
+  prefs.value = { ...prefs.value, hidden: false }
+}
+
+/** 点空白处收起右键菜单 */
+function handleGlobalPointerDown(event: PointerEvent) {
+  if (!menuOpen.value) return
+  const target = event.target as HTMLElement | null
+  if (!target?.closest('.ai-pet__menu, .ai-pet__stage')) closeMenu()
+}
+
+onMounted(() => {
+  window.addEventListener('pointerdown', handleGlobalPointerDown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerdown', handleGlobalPointerDown)
+  if (speechTimer !== undefined) window.clearTimeout(speechTimer)
+  if (pokeTimer !== undefined) window.clearTimeout(pokeTimer)
+})
+</script>
+
+<template>
+  <div
+    class="ai-pet"
+    :class="[`is-${state}`, { 'is-poking': poking, 'is-hidden': prefs.hidden }]"
+    :style="{
+      '--ai-pet-size': `${SIZE_PX[prefs.size]}px`,
+      '--ai-pet-sink': `${SINK_PX[prefs.size]}px`,
+      '--ai-pet-headroom': `${headroom}px`,
+    }"
+  >
+    <template v-if="prefs.hidden">
+      <button
+        type="button"
+        class="ai-pet__recall"
+        aria-label="叫回鲸鱼娘"
+        @click="recallPet"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M3 13c3.4 0 5.2-2.6 7.6-2.6 2.9 0 4.6 2.9 7.2 2.9 1.3 0 2.2-.6 2.9-1.4.3 3.6-2.7 6.6-6.6 6.6-4.7 0-7.9-2.6-11.1-5.5Z"
+            fill="currentColor"
+          />
+          <path d="M20.4 8.2c.6 1 1 2 1.1 3.1-1-.1-2-.6-2.9-1.4.6-.5 1.2-1.1 1.8-1.7Z" fill="currentColor" />
+          <circle cx="8" cy="12.4" r="0.9" fill="#fff" />
+        </svg>
+      </button>
+    </template>
+
+    <template v-else>
+      <Transition name="ai-pet-bubble">
+        <div v-if="speech" class="ai-pet__speech" role="status">{{ speech }}</div>
+      </Transition>
+
+      <!-- 舞台：底部按输入框上沿裁掉，形成“趴在框后面探头”的观感 -->
+      <button
+        type="button"
+        class="ai-pet__stage"
+        :aria-label="`桌宠鲸鱼娘，当前状态：${state}`"
+        @click="poke"
+        @contextmenu.prevent="menuOpen = !menuOpen"
+      >
+        <span class="ai-pet__sprite">
+          <!-- 表情叠放，切换时交叉淡入，避免重排与闪烁 -->
+          <img
+            v-for="item in FACES"
+            :key="item"
+            class="ai-pet__face"
+            :class="{ 'is-on': item === face }"
+            :src="FACE_URL[item]"
+            alt=""
+            draggable="false"
+            decoding="async"
+          />
+        </span>
+
+        <!-- 状态粒子：思考省略号、干活星火；空闲飘 z；点击冒爱心 -->
+        <span class="ai-pet__fx" aria-hidden="true">
+          <template v-if="state === 'think'">
+            <span v-for="i in 3" :key="`think-${i}`" class="ai-pet__dot" :style="{ '--i': i - 1 }" />
+          </template>
+
+          <template v-else-if="state === 'work'">
+            <span v-for="i in 4" :key="`work-${i}`" class="ai-pet__spark" :style="{ '--i': i - 1 }" />
+          </template>
+
+          <template v-else>
+            <span v-for="i in 3" :key="`zzz-${i}`" class="ai-pet__zzz" :style="{ '--i': i - 1 }">z</span>
+          </template>
+
+          <!-- 点击时冒一颗爱心 -->
+          <span v-if="poking" :key="pokeKey" class="ai-pet__heart">♥</span>
+        </span>
+      </button>
+
+      <div v-if="menuOpen" class="ai-pet__menu" role="menu">
+        <div class="ai-pet__menu-label">大小</div>
+        <div class="ai-pet__menu-row">
+          <button
+            v-for="item in (['sm', 'md', 'lg'] as PetSize[])"
+            :key="item"
+            type="button"
+            class="ai-pet__menu-chip"
+            :class="{ 'is-active': prefs.size === item }"
+            @click="setSize(item)"
+          >
+            {{ item === 'sm' ? '小' : item === 'md' ? '标准' : '大' }}
+          </button>
+        </div>
+        <button type="button" class="ai-pet__menu-item" @click="toggleSpeech">
+          {{ prefs.speech ? '关闭台词气泡' : '开启台词气泡' }}
+        </button>
+        <button type="button" class="ai-pet__menu-item" @click="hidePet">收起成小鲸鱼</button>
+
+        <!-- 调试区：手动锁状态，方便看各个形态；刷新页面后失效 -->
+        <div class="ai-pet__menu-divider" />
+        <div class="ai-pet__menu-label">
+          调试 · 锁定形态{{ debugState ? '（已锁定）' : '' }}
+        </div>
+        <div class="ai-pet__menu-grid">
+          <button
+            v-for="item in DEBUG_OPTIONS"
+            :key="item.state"
+            type="button"
+            class="ai-pet__menu-chip"
+            :class="{ 'is-active': debugState === item.state }"
+            :title="`${item.label}（${item.face}.png）`"
+            @click="setDebugState(item.state)"
+          >
+            {{ item.label }}
+          </button>
+          <button
+            type="button"
+            class="ai-pet__menu-chip"
+            :class="{ 'is-active': debugState === null }"
+            title="不锁定，跟着对话自动切换"
+            @click="setDebugState(null)"
+          >
+            自动
+          </button>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.ai-pet {
+  /* 气泡最大宽度，同时决定容器宽度，让气泡与角色始终左对齐且角色不随气泡长短飘逸 */
+  --ai-pet-bubble-max: 200px;
+  position: absolute;
+  /*
+   * 容器右边缘到输入框右边缘的距离。角色是左对齐的，
+   * 所以角色左边缘 = right + 容器宽度（200px）；想整体左右挪就改这个值，
+   * 越小越靠右。
+   */
+  right: -62px;
+  /*
+   * --ai-pet-sink（往下沉多少、好让角色压住输入框上边框）由脚本里的
+   * SINK_PX 按尺寸档位分别给出，不在 CSS 里写死。
+   */
+  bottom: calc(100% - var(--ai-pet-sink));
+  z-index: 3;
+  width: max(var(--ai-pet-size), var(--ai-pet-bubble-max));
+  display: flex;
+  flex-direction: column;
+  /* 气泡、角色、右键菜单全部左对齐 */
+  align-items: flex-start;
+  /* 容器本身不接收事件，避免挡住消息操作条的点击 */
+  pointer-events: none;
+}
+
+.ai-pet__stage {
+  position: relative;
+  display: block;
+  width: var(--ai-pet-size);
+  height: var(--ai-pet-size);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+  animation: ai-pet-enter 320ms cubic-bezier(0.34, 1.4, 0.64, 1) both;
+}
+
+.ai-pet__sprite {
+  position: absolute;
+  inset: 0;
+  display: block;
+  transform-origin: 50% 100%;
+  will-change: transform;
+  filter: drop-shadow(0 2px 3px rgb(15 17 21 / 16%));
+  transition: filter 400ms ease;
+}
+
+/*
+ * 表情图叠放，切换时交叉淡入，避免重排与闪烁。
+ * 非方形图会等比缩进方形的舞台，用 bottom 对齐让脚底始终落在底边，
+ * 换成不同长宽比的图时人物不会上下跳动。
+ */
+.ai-pet__face {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  opacity: 0;
+  transform: scale(0.96);
+  transition:
+    opacity 260ms ease,
+    transform 320ms cubic-bezier(0.34, 1.4, 0.64, 1);
+  pointer-events: none;
+  user-select: none;
+}
+
+.ai-pet__face.is-on {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* ------------------------------------------------------------ 状态动作 */
+
+/* 空闲：缓慢呼吸 + 轻微摇摆 */
+.ai-pet.is-idle .ai-pet__sprite {
+  animation: ai-pet-breathe 4.6s ease-in-out infinite;
+}
+
+/* 思考：小幅下沉，配合右上角省略号 */
+.ai-pet.is-think .ai-pet__sprite {
+  animation: ai-pet-ponder 3.6s ease-in-out infinite;
+}
+
+/* 干活：快速点头式起伏 */
+.ai-pet.is-work .ai-pet__sprite {
+  animation: ai-pet-nod 0.86s ease-in-out infinite;
+}
+
+/* 点击：挤压回弹 */
+.ai-pet.is-poking .ai-pet__sprite {
+  animation: ai-pet-squash 0.5s cubic-bezier(0.3, 1.5, 0.6, 1);
+}
+
+@keyframes ai-pet-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ai-pet-breathe {
+  0%,
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  50% {
+    transform: translateY(-1px) scale(1.014, 1.026);
+  }
+}
+
+@keyframes ai-pet-ponder {
+  0%,
+  100% {
+    transform: rotate(-1.4deg) translateY(0);
+  }
+  50% {
+    transform: rotate(1.4deg) translateY(2px);
+  }
+}
+
+@keyframes ai-pet-nod {
+  0%,
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  50% {
+    transform: translateY(-4px) scale(0.99, 1.03);
+  }
+}
+
+@keyframes ai-pet-squash {
+  0% {
+    transform: scale(1, 1);
+  }
+  35% {
+    transform: scale(1.1, 0.86);
+  }
+  70% {
+    transform: scale(0.96, 1.06);
+  }
+  100% {
+    transform: scale(1, 1);
+  }
+}
+
+/* ------------------------------------------------------------ 状态粒子 */
+
+.ai-pet__fx {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+}
+
+/* 思考省略号：右上角三个点 */
+.ai-pet__dot {
+  position: absolute;
+  top: 12%;
+  left: calc(62% + var(--i) * 7%);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--surface);
+  animation: ai-pet-dot 1.1s ease-in-out infinite;
+  animation-delay: calc(var(--i) * 0.16s);
+}
+
+@keyframes ai-pet-dot {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(1px);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+/* 干活：头部右上方冒小星火 */
+.ai-pet__spark {
+  position: absolute;
+  top: 18%;
+  left: calc(66% + var(--i) * 4%);
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--warning);
+  opacity: 0;
+  animation: ai-pet-spark 1.2s ease-out infinite;
+  animation-delay: calc(var(--i) * 0.26s);
+}
+
+@keyframes ai-pet-spark {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.6);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-14px) scale(1.1);
+  }
+}
+
+/* 被戳时冒一颗爱心：向上飘并淡出 */
+.ai-pet__heart {
+  position: absolute;
+  top: 30%;
+  left: 70%;
+  color: #ff7d95;
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0;
+  animation: ai-pet-float 900ms ease-out both;
+}
+
+@keyframes ai-pet-float {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.7);
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-18px) scale(1.1);
+  }
+}
+
+/* 空闲：慢慢飘起的 z */
+.ai-pet__zzz {
+  position: absolute;
+  top: 26%;
+  left: calc(66% + var(--i) * 6%);
+  color: var(--text-subtle);
+  font-size: calc(8px + var(--i) * 2px);
+  font-weight: 600;
+  line-height: 1;
+  opacity: 0;
+  animation: ai-pet-zzz 3.4s ease-out infinite;
+  animation-delay: calc(var(--i) * 1.1s);
+}
+
+@keyframes ai-pet-zzz {
+  0% {
+    opacity: 0;
+    transform: translate(0, 6px) rotate(-8deg);
+  }
+  25% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(7px, -16px) rotate(8deg);
+  }
+}
+
+/* ------------------------------------------------------------ 台词气泡 */
+
+.ai-pet__speech {
+  position: relative;
+  max-width: var(--ai-pet-bubble-max);
+  /* 给下方的小尖角留出 9px，再减掉图片顶部的空白（见 headroom）：
+   * 横图在舞台顶部本来就有一段透明留白，气泡要往下压，否则离角色很远。
+   * 减完可能为负，负 margin 会把气泡拉进舞台的空白区，正是要的效果。
+   */
+  margin-bottom: calc(9px - var(--ai-pet-headroom, 0px));
+  padding: 5px 11px;
+  border: 0;
+  border-radius: 12px;
+  /* 蓝色气泡：比原先的白底描边更显眼 */
+  background: linear-gradient(180deg, var(--accent-hover), var(--accent));
+  box-shadow: 0 4px 12px -4px rgb(37 99 235 / 45%);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* 气泡尖角指向下方的鲸鱼娘（靠左，对着角色头部） */
+.ai-pet__speech::after {
+  content: '';
+  position: absolute;
+  left: 22px;
+  bottom: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: rotate(45deg);
+}
+
+.ai-pet-bubble-enter-active,
+.ai-pet-bubble-leave-active {
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease;
+}
+
+.ai-pet-bubble-enter-from,
+.ai-pet-bubble-leave-to {
+  opacity: 0;
+  transform: translateY(4px) scale(0.96);
+}
+
+/* ------------------------------------------------------------ 右键菜单 */
+
+.ai-pet__menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 4;
+  min-width: 128px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(15 17 21 / 16%);
+  pointer-events: auto;
+}
+
+.ai-pet__menu-label {
+  padding: 2px 4px 4px;
+  color: var(--text-subtle);
+  font-size: 10px;
+}
+
+.ai-pet__menu-row {
+  display: flex;
+  gap: 4px;
+  padding: 0 2px 4px;
+}
+
+/* 调试区：一排三个，换行排布 */
+.ai-pet__menu-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 0 2px 2px;
+}
+
+.ai-pet__menu-divider {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--border);
+}
+
+.ai-pet__menu-chip {
+  flex: 1;
+  padding: 3px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ai-pet__menu-chip:hover {
+  background: var(--surface-hover);
+}
+
+.ai-pet__menu-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.ai-pet__menu-item {
+  display: block;
+  width: 100%;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ai-pet__menu-item:hover {
+  background: var(--surface-hover);
+}
+
+/* ------------------------------------------------------------ 收起后的小按钮 */
+
+.ai-pet__recall {
+  /* 收起后的小按钮仍然贴右，不跟着左对齐跑掉 */
+  align-self: flex-end;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+  pointer-events: auto;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.ai-pet__recall:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.ai-pet__recall svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* ------------------------------------------------------------ 无障碍降级 */
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-pet__stage,
+  .ai-pet__sprite,
+  .ai-pet__dot,
+  .ai-pet__spark,
+  .ai-pet__heart,
+  .ai-pet__zzz {
+    animation: none !important;
+  }
+
+  .ai-pet__fx {
+    display: none;
+  }
+}
+</style>
