@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, watch } from 'vue'
 import { X } from 'lucide-vue-next'
+import { useImageZoom } from '../../utils/imageZoom'
 
 const props = withDefaults(
   defineProps<{
@@ -15,16 +16,37 @@ const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
 }>()
 
-/** 是否按原始尺寸显示，默认适应窗口放大展示 */
-const actual = ref(false)
+const zoom = useImageZoom()
+const {
+  setCanvas,
+  panning,
+  dragged,
+  fitted,
+  stageStyle,
+  handleImageLoad,
+  onWheel,
+  startPan,
+  movePan,
+  endPan,
+  resetView,
+  zoomAt,
+} = zoom
 
 function close() {
   emit('update:visible', false)
 }
 
-/** 点击遮罩关闭，点击图片在“适应窗口”与“原始尺寸”间切换 */
-function onMaskClick(event: MouseEvent) {
-  if (event.target === event.currentTarget) close()
+/** 点击图片在“适应窗口”与“原始尺寸”间切换 */
+function toggleActual() {
+  if (dragged.value) return
+  if (fitted.value) zoomAt(1)
+  else resetView()
+}
+
+/** 点击空白处关闭（拖拽平移后不关闭） */
+function onCanvasClick(event: MouseEvent) {
+  if (event.target !== event.currentTarget || dragged.value) return
+  close()
 }
 
 function handleKeydown(event: KeyboardEvent) {
@@ -36,7 +58,7 @@ function handleKeydown(event: KeyboardEvent) {
 watch(
   () => [props.visible, props.src],
   () => {
-    actual.value = false
+    if (!props.visible) resetView()
   },
 )
 
@@ -58,19 +80,34 @@ onBeforeUnmount(() => {
         role="dialog"
         aria-modal="true"
         :aria-label="alt || '图片预览'"
-        @click="onMaskClick"
       >
         <button type="button" class="ui-image-preview__close" aria-label="关闭预览" @click="close">
           <X :size="16" />
         </button>
-        <img
-          class="ui-image-preview__image"
-          :class="{ 'is-actual': actual }"
-          :src="src"
-          :alt="alt"
-          :title="actual ? '点击适应窗口' : '点击查看原始尺寸'"
-          @click.stop="actual = !actual"
-        />
+        <div
+          :ref="setCanvas"
+          class="ui-image-preview__canvas"
+          :class="{ 'is-panning': panning }"
+          title="滚轮缩放 · 拖拽平移 · 点击切换原始尺寸 · 双击适应窗口"
+          @pointerdown="startPan"
+          @pointermove="movePan"
+          @pointerup="endPan"
+          @pointercancel="endPan"
+          @wheel.prevent="onWheel"
+          @dblclick="resetView"
+          @click="onCanvasClick"
+        >
+          <div class="ui-image-preview__stage" :style="stageStyle">
+            <img
+              class="ui-image-preview__image"
+              :src="src"
+              :alt="alt"
+              draggable="false"
+              @load="handleImageLoad"
+              @click.stop="toggleActual"
+            />
+          </div>
+        </div>
       </div>
     </Transition>
   </Teleport>
@@ -82,35 +119,52 @@ onBeforeUnmount(() => {
   inset: 0;
   z-index: 300;
   display: flex;
-  padding: 32px 32px 32px;
-  overflow: auto;
+  padding: 0;
+  overflow: hidden;
   box-sizing: border-box;
   background: rgba(0, 0, 0, 0.8);
   -webkit-backdrop-filter: blur(2px);
   backdrop-filter: blur(2px);
 }
 
+.ui-image-preview__canvas {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.ui-image-preview__canvas.is-panning {
+  cursor: grabbing;
+}
+
+.ui-image-preview__stage {
+  transform-origin: center center;
+}
+
 .ui-image-preview__image {
-  margin: auto;
-  max-width: 100%;
-  max-height: 100%;
+  display: block;
+  max-width: none;
+  max-height: none;
   border-radius: 6px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
   cursor: zoom-in;
   user-select: none;
+  -webkit-user-drag: none;
   animation: ui-image-preview-in 140ms ease-out;
-}
-
-.ui-image-preview__image.is-actual {
-  max-width: none;
-  max-height: none;
-  cursor: zoom-out;
 }
 
 .ui-image-preview__close {
   position: fixed;
   top: 16px;
   right: 16px;
+  z-index: 10;
   display: flex;
   align-items: center;
   justify-content: center;

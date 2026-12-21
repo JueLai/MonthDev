@@ -24,6 +24,7 @@ import EditorStatusBar from '../components/editor/EditorStatusBar.vue'
 import LayoutToggles from '../components/editor/LayoutToggles.vue'
 import DiffEditor from '../components/editor/DiffEditor.vue'
 import TreeContextMenu from '../components/editor/TreeContextMenu.vue'
+import ImageViewer from '../components/editor/ImageViewer.vue'
 import DeleteEntryDialog from '../components/editor/DeleteEntryDialog.vue'
 import DocsWorkspace from '../components/docs/DocsWorkspace.vue'
 import DocPreview from '../components/docs/DocPreview.vue'
@@ -732,13 +733,12 @@ onBeforeUnmount(() => {
           <div v-else-if="store.loadingTree" class="editor-empty">加载目录中…</div>
           <div v-else-if="store.activeFileLoading" class="editor-empty">加载文件中…</div>
           <template v-else-if="store.activePath">
-            <div v-if="isImage" class="editor-image">
-              <img
-                class="editor-image__img"
-                :src="previewUrl(projectId, store.activePath)"
-                :alt="store.activeTab?.name ?? ''"
-              />
-            </div>
+            <ImageViewer
+              v-if="isImage"
+              class="editor-image"
+              :src="previewUrl(projectId, store.activePath)"
+              :alt="store.activeTab?.name ?? ''"
+            />
             <DocPreview
               v-else-if="isMarkdown && previewMode"
               :content="store.activeContent"
@@ -1305,23 +1305,10 @@ onBeforeUnmount(() => {
   font-size: 14px;
 }
 
-/* 图片预览：居中显示，超出时在容器内滚动 */
+/* 图片预览：容器只负责占据剩余高度，缩放平移由 ImageViewer 接管 */
 .editor-image {
-  display: flex;
   flex: 1;
-  align-items: center;
-  justify-content: center;
   min-height: 0;
-  padding: 16px;
-  overflow: auto;
-  background: var(--surface-muted);
-}
-
-.editor-image__img {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
 }
 
 .code-switch {
