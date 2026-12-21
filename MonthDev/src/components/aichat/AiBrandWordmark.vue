@@ -270,6 +270,19 @@ function onLeave() {
   if (phase === 'settle') startLoop()
 }
 
+/** 供父组件调用：重新播放一次像素溶解/聚合动画（切到新对话空态时使用） */
+function play() {
+  if (disposed) return
+  autoRunPending = true
+  if (canvasWidth <= 0 || cells.length === 0) {
+    rebuild()
+    return
+  }
+  scheduleAutoRun()
+}
+
+defineExpose({ play })
+
 watch(isDark, () => {
   rebuild()
 })

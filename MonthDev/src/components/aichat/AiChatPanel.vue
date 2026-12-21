@@ -98,6 +98,7 @@ const modelDialog = ref(false)
 const settingsDialog = ref(false)
 const composer = ref<HTMLFormElement | null>(null)
 const input = ref<HTMLTextAreaElement | null>(null)
+const brandRef = ref<InstanceType<typeof AiBrandWordmark> | null>(null)
 
 /** 双击图片放大的预览地址，为空时预览关闭 */
 const previewSrc = ref('')
@@ -1127,6 +1128,8 @@ function startNewChat() {
   rewindTarget.value = null
   closeMention()
   closeSlash()
+  // 点击新对话后空态品牌动画重新播放一次（此前已在空态时组件不会重新挂载，需要主动触发）
+  void nextTick(() => brandRef.value?.play())
 }
 
 async function selectSession(sessionId: string) {
@@ -1758,7 +1761,7 @@ onBeforeUnmount(() => {
       </div>
 
       <footer class="ai-chat__foot">
-        <AiBrandWordmark v-if="!messages.length" class="ai-chat__welcome" />
+        <AiBrandWordmark v-if="!messages.length" ref="brandRef" class="ai-chat__welcome" />
         <p v-if="!messages.length" class="ai-chat__slogan">相信自己，剩下交给时间</p>
         <form
           ref="composer"
