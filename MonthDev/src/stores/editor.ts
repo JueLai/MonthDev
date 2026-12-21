@@ -35,7 +35,9 @@ export interface EntryDialogState {
 }
 
 export interface DeleteDialogState {
-  path: string
+  /** 待删除的路径：单个删除时为该路径，多选删除时为筛选后的顶层路径 */
+  paths: string[]
+  /** 弹窗里展示的名称，单个时为节点名，多个时为「xxx 等 N 项」 */
   name: string
   dirty: boolean
 }
@@ -65,6 +67,10 @@ export const useEditorStore = defineStore('editor', () => {
   const docsLoaded = ref(false)
   const loadingDocs = ref(false)
   const clipboard = ref<{ path: string; mode: 'copy' | 'cut' } | null>(null)
+  /** 文件树里多选的路径（Ctrl 点击切换、Shift 点击区间选择） */
+  const selectedPaths = ref<Set<string>>(new Set())
+  /** Shift 区间选择的起始路径 */
+  const selectionAnchor = ref<string | null>(null)
   const treeMenu = ref<{ x: number; y: number; path: string | null } | null>(null)
   const diffPath = ref<string | null>(null)
   /** 自定义对比内容（如 AI 修改前后的文本）；为空时对比已保存与当前编辑器内容 */
@@ -111,6 +117,21 @@ export const useEditorStore = defineStore('editor', () => {
     if (!path) return false
     return (docsContents.value[path] ?? '') !== (docsSavedContents.value[path] ?? '')
   })
+  /** 当前文件树里可见的节点顺序（深度优先，未展开的目录不含子节点），用于 Shift 区间选择 */
+  const visibleTreePaths = computed<string[]>(() => {
+    const list: string[] = []
+    const walk = (nodes: FileNode[]) => {
+      for (const node of nodes) {
+        list.push(node.path)
+        if (node.type === 'directory' && expandedPaths.value.has(node.path) && node.children) {
+          walk(node.children)
+        }
+      }
+    }
+    walk(tree.value)
+    return list
+  })
+
   const diffNode = computed(() => (diffPath.value ? nodeAt(diffPath.value) : undefined))
   const diffOriginal = computed(() => {
     if (!diffPath.value) return ''
@@ -399,6 +420,8 @@ export const useEditorStore = defineStore('editor', () => {
     docsSavedContents.value = {}
     docsLoadingFiles.value = new Set()
     clipboard.value = null
+    selectedPaths.value = new Set()
+    selectionAnchor.value = null
     treeMenu.value = null
     diffPath.value = null
     entryDialog.value = null
@@ -451,6 +474,8 @@ export const useEditorStore = defineStore('editor', () => {
       expandedPaths.value = new Set(
         [...expandedPaths.value].filter((path) => nodeAt(path)?.type === 'directory'),
       )
+      selectedPaths.value = new Set([...selectedPaths.value].filter((path) => Boolean(nodeAt(path))))
+      if (selectionAnchor.value && !nodeAt(selectionAnchor.value)) selectionAnchor.value = null
       persistExpanded()
     } catch (err) {
       fail(err)
@@ -813,22 +838,29 @@ export const useEditorStore = defineStore('editor', () => {
     return renameNode(path, name)
   }
 
-  async function deleteNode(path: string) {
+  /** 删除多个路径（含各自子节点），单次刷新文件树 */
+  async function deletePaths(targets: string[]) {
     if (!projectId.value) return false
 
-    const node = resolveNode(path)
-    if (!node) return false
+    const existing = targets.filter((path) => Boolean(resolveNode(path)))
+    if (!existing.length) return false
 
     const paths: string[] = []
     const collect = (item: FileNode) => {
       paths.push(item.path)
       item.children?.forEach(collect)
     }
-    collect(node)
+    for (const path of existing) {
+      const node = resolveNode(path)
+      if (node) collect(node)
+    }
+    const removed = new Set(paths)
 
     try {
-      await filesApi.deleteEntry(projectId.value, path)
-      tabs.value = tabs.value.filter((tab) => !paths.includes(tab.path))
+      for (const path of existing) {
+        await filesApi.deleteEntry(projectId.value, path)
+      }
+      tabs.value = tabs.value.filter((tab) => !removed.has(tab.path))
       paths.forEach((item) => {
         delete contents.value[item]
         delete savedContents.value[item]
@@ -836,19 +868,25 @@ export const useEditorStore = defineStore('editor', () => {
         delete docsContents.value[item]
         delete docsSavedContents.value[item]
       })
-      if (activePath.value && paths.includes(activePath.value)) {
+      if (activePath.value && removed.has(activePath.value)) {
         activePath.value = tabs.value.at(-1)?.path ?? null
       }
-      if (docsActivePath.value && paths.includes(docsActivePath.value)) {
+      if (docsActivePath.value && removed.has(docsActivePath.value)) {
         docsActivePath.value = null
       }
-      if (diffPath.value && paths.includes(diffPath.value)) diffPath.value = null
+      if (diffPath.value && removed.has(diffPath.value)) diffPath.value = null
       expandedPaths.value = new Set(
-        [...expandedPaths.value].filter((item) => !paths.includes(item)),
+        [...expandedPaths.value].filter((item) => !removed.has(item)),
       )
       docsExpandedPaths.value = new Set(
-        [...docsExpandedPaths.value].filter((item) => !paths.includes(item)),
+        [...docsExpandedPaths.value].filter((item) => !removed.has(item)),
       )
+      selectedPaths.value = new Set(
+        [...selectedPaths.value].filter((item) => !removed.has(item)),
+      )
+      if (selectionAnchor.value && removed.has(selectionAnchor.value)) {
+        selectionAnchor.value = null
+      }
       persistTabs()
       await refreshTree()
       return true
@@ -856,6 +894,10 @@ export const useEditorStore = defineStore('editor', () => {
       fail(err)
       return false
     }
+  }
+
+  async function deleteNode(path: string) {
+    return deletePaths([path])
   }
 
   function openCreateDialog(
@@ -925,24 +967,39 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   function requestDelete(path: string) {
-    const node = resolveNode(path)
-    if (!node) return
+    requestDeletePaths([path])
+  }
 
+  /** 请求删除多个路径：自动去掉被其它选中目录包含的子路径 */
+  function requestDeletePaths(input: string[]) {
+    const targets: FileNode[] = []
+    for (const path of [...input].sort()) {
+      const node = resolveNode(path)
+      if (!node) continue
+      if (targets.some((item) => path === item.path || path.startsWith(`${item.path}/`))) {
+        continue
+      }
+      targets.push(node)
+    }
+    if (!targets.length) return
+
+    const paths = targets.map((item) => item.path)
     if (Date.now() < readDeleteSkipUntil()) {
-      void deleteNode(path)
+      void deletePaths(paths)
       return
     }
 
+    const inTargets = (path: string) =>
+      paths.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
     const dirty =
-      tabs.value.some(
-        (tab) => tab.dirty && (tab.path === path || tab.path.startsWith(`${path}/`)),
-      ) ||
+      tabs.value.some((tab) => tab.dirty && inTargets(tab.path)) ||
       Object.entries(docsContents.value).some(
         ([item, value]) =>
-          (item === path || item.startsWith(`${path}/`)) &&
-          value !== (docsSavedContents.value[item] ?? ''),
+          inTargets(item) && value !== (docsSavedContents.value[item] ?? ''),
       )
-    deleteDialog.value = { path, name: node.name, dirty }
+    const name =
+      targets.length === 1 ? targets[0].name : `${targets[0].name} 等 ${targets.length} 项`
+    deleteDialog.value = { paths, name, dirty }
   }
 
   function closeDeleteDialog() {
@@ -957,7 +1014,7 @@ export const useEditorStore = defineStore('editor', () => {
     deleteBusy.value = true
     try {
       if (skip) rememberDeleteSkip()
-      const ok = await deleteNode(target.path)
+      const ok = await deletePaths(target.paths)
       if (ok) deleteDialog.value = null
     } finally {
       deleteBusy.value = false
@@ -1059,6 +1116,11 @@ export const useEditorStore = defineStore('editor', () => {
 
   function openTreeMenu(event: MouseEvent, path: string | null) {
     event.preventDefault()
+    // 右键点击未选中的节点时，先把选择收敛到该节点
+    if (path && !selectedPaths.value.has(path)) {
+      selectedPaths.value = new Set([path])
+      selectionAnchor.value = path
+    }
     treeMenu.value = {
       x: Math.min(event.clientX, window.innerWidth - 200),
       y: Math.min(event.clientY, window.innerHeight - 340),
@@ -1068,6 +1130,66 @@ export const useEditorStore = defineStore('editor', () => {
 
   function closeTreeMenu() {
     treeMenu.value = null
+  }
+
+  /**
+   * 点击文件树节点：默认单选（同时沿用原有的打开/展开行为）；
+   * ctrl 切换选中、shift 按当前可见顺序区间选择。
+   */
+  function selectTreePath(
+    path: string,
+    modifiers: { ctrl?: boolean; shift?: boolean } = {},
+  ) {
+    if (modifiers.shift) {
+      const list = visibleTreePaths.value
+      const anchor =
+        selectionAnchor.value && list.includes(selectionAnchor.value)
+          ? selectionAnchor.value
+          : path
+      const from = list.indexOf(anchor)
+      const to = list.indexOf(path)
+      if (from === -1 || to === -1) {
+        selectedPaths.value = new Set([path])
+        selectionAnchor.value = path
+        return
+      }
+      const [start, end] = from <= to ? [from, to] : [to, from]
+      selectedPaths.value = new Set(list.slice(start, end + 1))
+      return
+    }
+
+    if (modifiers.ctrl) {
+      const next = new Set(selectedPaths.value)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      selectedPaths.value = next
+      selectionAnchor.value = path
+      return
+    }
+
+    selectedPaths.value = new Set([path])
+    selectionAnchor.value = path
+  }
+
+  function clearSelection() {
+    if (!selectedPaths.value.size && selectionAnchor.value === null) return
+    selectedPaths.value = new Set()
+    selectionAnchor.value = null
+  }
+
+  /** 普通点击目录只重置 Shift 锚点，不产生多选高亮 */
+  function resetSelectionAnchor(path: string) {
+    selectedPaths.value = new Set()
+    selectionAnchor.value = path
+  }
+
+  /** 右键菜单批量操作所用的当前选中路径（按文件树顺序） */
+  function orderedSelection(paths: Set<string>) {
+    const order = visibleTreePaths.value
+    const selected = [...paths].filter((path) => order.includes(path))
+    selected.sort((a, b) => order.indexOf(a) - order.indexOf(b))
+    // 收起后不可见的选中项也保留在末尾，避免操作遗漏
+    return [...selected, ...[...paths].filter((path) => !order.includes(path))]
   }
 
   function openDiff(path: string) {
@@ -1145,6 +1267,9 @@ export const useEditorStore = defineStore('editor', () => {
     deleteDialog,
     deleteBusy,
     uploading,
+    selectedPaths,
+    selectionAnchor,
+    visibleTreePaths,
     nodeAt,
     resolveNode,
     resolveDocNode,
@@ -1173,11 +1298,13 @@ export const useEditorStore = defineStore('editor', () => {
     renameNode,
     renameDocNode,
     deleteNode,
+    deletePaths,
     openCreateDialog,
     openRenameDialog,
     closeEntryDialog,
     submitEntryDialog,
     requestDelete,
+    requestDeletePaths,
     closeDeleteDialog,
     confirmDelete,
     copyNode,
@@ -1187,6 +1314,10 @@ export const useEditorStore = defineStore('editor', () => {
     toggleDocsExpanded,
     collapseAll,
     collapseDocsAll,
+    selectTreePath,
+    clearSelection,
+    resetSelectionAnchor,
+    orderedSelection,
     openTreeMenu,
     closeTreeMenu,
     openDiff,

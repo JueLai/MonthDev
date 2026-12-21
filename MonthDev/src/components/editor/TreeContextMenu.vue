@@ -13,12 +13,21 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'add-reference', path: string): void
+  (e: 'add-references', paths: string[]): void
 }>()
 
 const store = useEditorStore()
 const toast = useToastStore()
 const docsMode = computed(() => props.mode === 'docs')
 const explorerLabel = revealLabel()
+
+/** 右键点在多选范围内时，菜单换成批量操作（按文件树顺序） */
+const selectedList = computed(() => store.orderedSelection(store.selectedPaths))
+const multiSelect = computed(() => {
+  const path = store.treeMenu?.path
+  if (!path || docsMode.value) return false
+  return store.selectedPaths.size > 1 && store.selectedPaths.has(path)
+})
 
 const node = computed(() => {
   const path = store.treeMenu?.path
@@ -107,6 +116,28 @@ function addReference() {
   emit('add-reference', path)
 }
 
+function copySelectedPaths() {
+  const paths = selectedList.value
+  store.closeTreeMenu()
+  if (!paths.length) return
+  void navigator.clipboard.writeText(paths.join('\n'))
+  toast.success(`已复制 ${paths.length} 条相对路径`)
+}
+
+function addSelectedReferences() {
+  const paths = selectedList.value
+  store.closeTreeMenu()
+  if (!paths.length) return
+  emit('add-references', paths)
+}
+
+function removeSelected() {
+  const paths = selectedList.value
+  store.closeTreeMenu()
+  if (!paths.length) return
+  store.requestDeletePaths(paths)
+}
+
 async function reveal() {
   const path = store.treeMenu?.path ?? ''
   const projectId = store.projectId
@@ -147,7 +178,31 @@ onBeforeUnmount(() => {
       :style="{ left: `${store.treeMenu.x}px`, top: `${store.treeMenu.y}px` }"
       @contextmenu.prevent
     >
-      <template v-if="!node">
+      <template v-if="multiSelect">
+        <div class="tree-menu__hint">已选择 {{ selectedList.length }} 项</div>
+        <button
+          type="button"
+          class="tree-menu__item"
+          role="menuitem"
+          @click="copySelectedPaths"
+        >
+          复制相对路径
+        </button>
+        <button
+          type="button"
+          class="tree-menu__item"
+          role="menuitem"
+          @click="addSelectedReferences"
+        >
+          添加到引用
+        </button>
+        <div class="tree-menu__separator" />
+        <button type="button" class="tree-menu__item" role="menuitem" @click="removeSelected">
+          删除所选
+        </button>
+      </template>
+
+      <template v-else-if="!node">
         <button type="button" class="tree-menu__item" role="menuitem" @click="createNode('file')">
           创建文件
         </button>
@@ -308,6 +363,14 @@ onBeforeUnmount(() => {
   background: var(--surface);
   box-shadow: var(--shadow-2);
   font-family: 'Inter', -apple-system, 'Segoe UI', 'PingFang SC', sans-serif;
+}
+
+.tree-menu__hint {
+  padding: 3px 8px 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .tree-menu__item {

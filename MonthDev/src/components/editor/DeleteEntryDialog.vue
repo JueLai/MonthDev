@@ -22,6 +22,7 @@ const emit = defineEmits<{
 
 const skipConfirm = ref(false)
 const visible = computed(() => Boolean(props.target))
+const multiple = computed(() => (props.target?.paths.length ?? 0) > 1)
 
 watch(
   () => props.target,
@@ -46,11 +47,11 @@ function onVisible(value: boolean) {
   >
     <div class="delete-dialog">
       <p class="delete-dialog__text">
-        <template v-if="target?.dirty">
-          有未保存的修改，确定删除「{{ target.name }}」吗？
-        </template>
+        <template v-if="target?.dirty">有未保存的修改，</template>
+        <template v-if="multiple">确定删除所选的 {{ target?.paths.length }} 项吗？</template>
         <template v-else>确定删除「{{ target?.name }}」吗？</template>
       </p>
+      <p v-if="multiple" class="delete-dialog__list">{{ target?.name }}</p>
       <p class="delete-dialog__hint">删除后不可撤销。</p>
       <label class="delete-dialog__skip">
         <input v-model="skipConfirm" type="checkbox" :disabled="busy" />
@@ -79,6 +80,14 @@ function onVisible(value: boolean) {
   font-size: 14px;
   line-height: 1.6;
   word-break: break-word;
+}
+
+.delete-dialog__list {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
 }
 
 .delete-dialog__hint {

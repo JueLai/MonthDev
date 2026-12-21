@@ -374,6 +374,18 @@ async function handleAddReference(path: string) {
   await nextTick()
   chatRef.value?.referenceFile(path)
 }
+
+/** 文件树多选右键“添加到引用”：一次把所选文件全部加入引用 */
+async function handleAddReferences(paths: string[]) {
+  chatOpen.value = true
+  await nextTick()
+  let added = 0
+  for (const path of paths) {
+    if (chatRef.value?.referenceFile(path, false)) added += 1
+  }
+  if (added > 0) toast.success(`已添加 ${added} 个文件到对话引用`)
+  else toast.info('所选文件已在引用列表中')
+}
 const isControlPanel = computed(() => store.activePath === CONTROL_PANEL_PATH)
 const isMarkdown = computed(() => Boolean(store.activePath && isMarkdownFile(store.activePath)))
 const isImage = computed(() => Boolean(store.activePath && isImageFile(store.activePath)))
@@ -508,8 +520,21 @@ function handleResizeKey(event: KeyboardEvent) {
   )
 }
 
+/** 点击文件树空白区域时清空多选 */
+function handleTreeBackgroundClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('.file-tree__item, .file-tree__inline, input')) return
+  store.clearSelection()
+}
+
+/** Esc 清空文件树多选 */
+function handleTreeKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && activeSection.value === 'code') store.clearSelection()
+}
+
 onMounted(async () => {
   document.body.classList.add('fullscreen-route')
+  window.addEventListener('keydown', handleTreeKeydown)
   await enterProject(projectId.value)
 })
 
@@ -519,6 +544,7 @@ watch(projectId, (id) => {
 
 onBeforeUnmount(() => {
   store.stopTreeWatch()
+  window.removeEventListener('keydown', handleTreeKeydown)
   document.body.classList.remove('fullscreen-route')
 })
 </script>
@@ -604,6 +630,7 @@ onBeforeUnmount(() => {
                 'is-drop-root': treeDropActive && treeDropDir === '',
               }"
               @contextmenu.prevent="store.openTreeMenu($event, null)"
+              @click="handleTreeBackgroundClick"
               @dragenter="onTreeDragEnter"
               @dragover="onTreeDragOver"
               @dragleave="onTreeDragLeave"
@@ -827,6 +854,7 @@ onBeforeUnmount(() => {
     <TreeContextMenu
       :mode="activeSection === 'docs' ? 'docs' : 'code'"
       @add-reference="handleAddReference"
+      @add-references="handleAddReferences"
     />
     <ScratchPad v-if="scratchOpen" :project-id="projectId" @close="scratchOpen = false" />
     <DeleteEntryDialog

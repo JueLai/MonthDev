@@ -32,6 +32,33 @@ function openFile(path: string) {
   emit('open-file', path)
 }
 
+/** Ctrl 切换选中、Shift 区间选择；两者都不按时沿用原来的打开/展开行为 */
+function handleFileClick(event: MouseEvent, path: string) {
+  if (event.ctrlKey || event.metaKey) {
+    store.selectTreePath(path, { ctrl: true })
+    return
+  }
+  if (event.shiftKey) {
+    store.selectTreePath(path, { shift: true })
+    return
+  }
+  store.selectTreePath(path)
+  openFile(path)
+}
+
+function handleDirectoryClick(event: MouseEvent, path: string) {
+  if (event.ctrlKey || event.metaKey) {
+    store.selectTreePath(path, { ctrl: true })
+    return
+  }
+  if (event.shiftKey) {
+    store.selectTreePath(path, { shift: true })
+    return
+  }
+  store.resetSelectionAnchor(path)
+  store.toggleExpanded(path)
+}
+
 const entry = computed(() => store.entryDialog)
 const createState = computed(() => {
   const state = entry.value
@@ -99,9 +126,12 @@ function rowStyle(depth: number) {
         v-else-if="node.type === 'directory'"
         type="button"
         class="file-tree__item"
-        :class="{ 'is-drop-target': dropTarget === node.path }"
+        :class="{
+          'is-drop-target': dropTarget === node.path,
+          'is-selected': store.selectedPaths.has(node.path),
+        }"
         :style="rowStyle(depth)"
-        @click="store.toggleExpanded(node.path)"
+        @click="handleDirectoryClick($event, node.path)"
         @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
         @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
       >
@@ -119,9 +149,12 @@ function rowStyle(depth: number) {
         v-else
         type="button"
         class="file-tree__item"
-        :class="{ 'is-active': store.activePath === node.path }"
+        :class="{
+          'is-active': store.activePath === node.path,
+          'is-selected': store.selectedPaths.has(node.path),
+        }"
         :style="rowStyle(depth)"
-        @click="openFile(node.path)"
+        @click="handleFileClick($event, node.path)"
         @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
         @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
       >
@@ -181,8 +214,19 @@ function rowStyle(depth: number) {
   background: var(--surface-hover);
 }
 
+/* 多选高亮：Ctrl / Shift 选中的节点 */
+.file-tree__item.is-selected {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.file-tree__item.is-selected:hover {
+  background: var(--accent-soft);
+}
+
 .file-tree__item.is-active {
   background: var(--surface-active);
+  color: var(--text);
   font-weight: 500;
 }
 
