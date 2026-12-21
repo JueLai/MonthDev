@@ -73,6 +73,8 @@ export const useEditorStore = defineStore('editor', () => {
   const entryBusy = ref(false)
   const deleteDialog = ref<DeleteDialogState | null>(null)
   const deleteBusy = ref(false)
+  /** 还在上传中的文件数：拖入多个文件时逐个串行上传 */
+  const uploading = ref(0)
 
   const docsTree = computed<FileNode[]>(() =>
     docRepos.value.map((repo) => ({
@@ -993,6 +995,42 @@ export const useEditorStore = defineStore('editor', () => {
     }
   }
 
+  /**
+   * 把系统里拖入的本地文件上传到指定目录（空字符串为项目根）。
+   * 后端直接写入工作目录，同名文件会自动加序号，不会覆盖已有文件。
+   */
+  async function uploadFiles(parent: string, files: File[]): Promise<void> {
+    const id = projectId.value
+    if (!id || !files.length) return
+
+    uploading.value += files.length
+    let saved = 0
+    const failures: string[] = []
+    try {
+      // 串行上传：大文件同时传会抢带宽，而且需要逐条给出失败原因
+      for (const file of files) {
+        try {
+          await filesApi.uploadFile(id, parent, file)
+          saved += 1
+        } catch (err) {
+          failures.push(`${file.name}：${getErrorMessage(err)}`)
+        }
+      }
+    } finally {
+      uploading.value = Math.max(0, uploading.value - files.length)
+    }
+
+    if (saved) {
+      if (parent) {
+        expandedPaths.value = new Set([...expandedPaths.value, parent])
+        persistExpanded()
+      }
+      await refreshTree()
+      toast.success(parent ? `已上传 ${saved} 个文件到 ${parent}/` : `已上传 ${saved} 个文件`)
+    }
+    for (const item of failures) toast.error(`上传失败，${item}`)
+  }
+
   function toggleExpanded(path: string) {
     const next = new Set(expandedPaths.value)
     if (next.has(path)) next.delete(path)
@@ -1106,6 +1144,7 @@ export const useEditorStore = defineStore('editor', () => {
     entryBusy,
     deleteDialog,
     deleteBusy,
+    uploading,
     nodeAt,
     resolveNode,
     resolveDocNode,
@@ -1143,6 +1182,7 @@ export const useEditorStore = defineStore('editor', () => {
     confirmDelete,
     copyNode,
     pasteNode,
+    uploadFiles,
     toggleExpanded,
     toggleDocsExpanded,
     collapseAll,

@@ -11,10 +11,13 @@ const props = withDefaults(
     nodes: FileNode[]
     depth?: number
     parentPath?: string
+    /** 外部文件拖入时命中的目录路径，仅用于高亮 */
+    dropTarget?: string | null
   }>(),
   {
     depth: 0,
     parentPath: '',
+    dropTarget: null,
   },
 )
 
@@ -77,7 +80,11 @@ function rowStyle(depth: number) {
       />
     </li>
 
-    <li v-for="node in nodes" :key="node.path">
+    <li
+      v-for="node in nodes"
+      :key="node.path"
+      :data-drop-dir="node.type === 'directory' ? node.path : undefined"
+    >
       <TreeInlineInput
         v-if="renameState(node)"
         :key="`rename:${node.path}`"
@@ -92,6 +99,7 @@ function rowStyle(depth: number) {
         v-else-if="node.type === 'directory'"
         type="button"
         class="file-tree__item"
+        :class="{ 'is-drop-target': dropTarget === node.path }"
         :style="rowStyle(depth)"
         @click="store.toggleExpanded(node.path)"
         @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
@@ -127,6 +135,7 @@ function rowStyle(depth: number) {
         :nodes="node.children"
         :depth="depth + 1"
         :parent-path="node.path"
+        :drop-target="dropTarget"
         @open-file="emit('open-file', $event)"
       />
     </li>
@@ -179,6 +188,18 @@ function rowStyle(depth: number) {
 
 .file-tree__item.is-active:hover {
   background: var(--border-strong);
+}
+
+/* 外部文件拖入时高亮命中的目录 */
+.file-tree__item.is-drop-target {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.file-tree__item.is-drop-target .file-tree__folder,
+.file-tree__item.is-drop-target .file-tree__chevron {
+  color: var(--accent-text);
 }
 
 .file-tree__dot-slot {

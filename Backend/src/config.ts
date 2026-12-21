@@ -136,6 +136,8 @@ export const settings = {
   // 文件与文档
   maxFileSize: 2 * 1024 * 1024,
   maxAssetSize: 5 * 1024 * 1024,
+  /** 从系统拖入文件树上传时的单文件上限 */
+  maxUploadSize: 32 * 1024 * 1024,
   maxTreeNodes: 5000,
   maxTreeDepth: 20,
   docRoot: 'docs',

@@ -51,6 +51,32 @@ export function writeFile(projectId: string, path: string, content: string): Pro
   return api.put<{ path: string }>(`/projects/${projectId}/file`, { path, content })
 }
 
+export interface UploadResult {
+  /** 实际落盘的相对路径 */
+  path: string
+  /** 实际文件名（同名时自动加序号） */
+  name: string
+  /** 是否因同名被重命名 */
+  renamed: boolean
+}
+
+/**
+ * 把本地文件上传到项目内指定目录（dir 为空表示项目根）。
+ * 后端直接写入工作目录，等同于把文件复制进去。
+ */
+export function uploadFile(
+  projectId: string,
+  dir: string,
+  file: File,
+): Promise<UploadResult> {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  return api.upload<UploadResult>(
+    `/projects/${projectId}/upload?dir=${encodeURIComponent(dir)}`,
+    form,
+  )
+}
+
 export function createEntry(
   projectId: string,
   parent: string,

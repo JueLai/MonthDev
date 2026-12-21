@@ -279,6 +279,70 @@ export async function deleteEntry(projectId: string, relative: string): Promise<
   await refreshProject(projectId)
 }
 
+/** 上传文件名清洗：丢掉路径部分、替换 Windows 非法字符，并保留扩展名做长度截断。 */
+function sanitizeUploadName(raw: string): string {
+  const base = (raw ?? '').split(/[\\/]/).pop() ?? ''
+  const cleaned = base
+    // 控制字符与各平台保留字符统一换成短横线
+    .replace(/[\u0000-\u001f<>:"|?*]/g, '-')
+    // Windows 不允许文件名以点或空格结尾
+    .replace(/[.\s]+$/g, '')
+    .trim()
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    throw new HttpError(400, '文件名无效')
+  }
+  if (cleaned.length <= 120) return cleaned
+
+  const extension = path.extname(cleaned).slice(0, 20)
+  const stem = cleaned.slice(0, cleaned.length - extension.length)
+  return `${stem.slice(0, 120 - extension.length)}${extension}`
+}
+
+/** 同名文件已存在时追加 (2)、(3)…，上传不覆盖项目里已有的文件。 */
+function uniqueUploadName(directory: string, name: string): string {
+  if (!existsSync(path.join(directory, name))) return name
+
+  const extension = path.extname(name)
+  const stem = name.slice(0, name.length - extension.length)
+  let index = 2
+  let candidate = `${stem} (${index})${extension}`
+  while (existsSync(path.join(directory, candidate))) {
+    index += 1
+    candidate = `${stem} (${index})${extension}`
+  }
+  return candidate
+}
+
+/**
+ * 把外部文件（浏览器拖入）写入项目内的指定目录，本质是复制到工作目录下。
+ * 同名文件自动改用带序号的名称，返回实际落盘路径。
+ */
+export async function uploadFile(
+  projectId: string,
+  directory: string,
+  rawName: string,
+  data: Buffer
+): Promise<{ path: string; name: string; renamed: boolean }> {
+  const root = projectPath(projectId)
+  const destDir = resolvePath(projectId, directory)
+
+  if (!statSync(destDir, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new HttpError(400, '目标不是目录')
+  }
+  if (data.length === 0) throw new HttpError(400, '文件内容为空')
+  if (data.length > settings.maxUploadSize) {
+    throw new HttpError(413, `文件超过 ${Math.floor(settings.maxUploadSize / (1024 * 1024))} MB`)
+  }
+
+  const name = sanitizeUploadName(rawName)
+  const finalName = uniqueUploadName(destDir, name)
+  const target = path.join(destDir, finalName)
+
+  await writeTextFile(target, data)
+  await refreshProject(projectId)
+  return { path: relativeTo(root, target), name: finalName, renamed: finalName !== name }
+}
+
 function uniqueCopyName(source: string, directory: string): string {
   const isFile = statSync(source, { throwIfNoEntry: false })?.isFile() ?? false
   const stem = isFile ? path.basename(source, path.extname(source)) : path.basename(source)

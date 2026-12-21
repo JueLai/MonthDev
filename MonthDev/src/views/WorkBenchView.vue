@@ -12,6 +12,7 @@ import {
   RotateCw,
   Terminal,
   X,
+  Upload,
 } from 'lucide-vue-next'
 import SectionPlaceholder from './SectionPlaceholder.vue'
 import FileTree from '../components/editor/FileTree.vue'
@@ -48,6 +49,7 @@ import {
   languageLabel,
 } from '../utils/language'
 import { collapseHeight, collapseWidth } from '../utils/collapse'
+import { useTreeFileDrop } from '../utils/treeFileDrop'
 import { previewUrl, revealInExplorer } from '../api/files'
 import { useSelfBackendRestart } from '../utils/selfBackend'
 import { getErrorMessage } from '../api/client'
@@ -67,6 +69,18 @@ const projectId = computed(() =>
 )
 const projectName = ref('WorkBench')
 const projectLogo = `${import.meta.env.BASE_URL}favicon.svg`
+
+/** 从系统拖入文件到文件树：按命中的目录上传，没命中就放到项目根目录 */
+const {
+  active: treeDropActive,
+  targetDir: treeDropDir,
+  onDragEnter: onTreeDragEnter,
+  onDragOver: onTreeDragOver,
+  onDragLeave: onTreeDragLeave,
+  onDrop: onTreeDrop,
+} = useTreeFileDrop((files, dir) => {
+  void store.uploadFiles(dir, files)
+})
 
 const CHAT_OPEN_KEY = 'monthdev.ai.open'
 const CHAT_EXPANDED_KEY = 'monthdev.ai.expanded'
@@ -585,9 +599,25 @@ onBeforeUnmount(() => {
             <ExplorerHeader @collapse="collapseSidebar" />
             <div
               class="editor-sidebar__tree"
+              :class="{
+                'is-drop-active': treeDropActive,
+                'is-drop-root': treeDropActive && treeDropDir === '',
+              }"
               @contextmenu.prevent="store.openTreeMenu($event, null)"
+              @dragenter="onTreeDragEnter"
+              @dragover="onTreeDragOver"
+              @dragleave="onTreeDragLeave"
+              @drop="onTreeDrop"
             >
-              <FileTree :nodes="store.tree" @open-file="restoreChatSplit" />
+              <div v-if="treeDropActive" class="editor-sidebar__drop-hint">
+                <Upload :size="12" />
+                <span>释放以上传到 {{ treeDropDir || '项目根目录' }}</span>
+              </div>
+              <FileTree
+                :nodes="store.tree"
+                :drop-target="treeDropActive ? treeDropDir : null"
+                @open-file="restoreChatSplit"
+              />
             </div>
           </div>
         </aside>
@@ -1067,6 +1097,36 @@ onBeforeUnmount(() => {
   min-height: 0;
   padding: 2px 0 8px;
   overflow-y: auto;
+}
+
+/* 系统文件拖入文件树：整个树区域高亮，提示当前落点 */
+.editor-sidebar__tree.is-drop-active {
+  background: var(--accent-soft);
+  outline: 1px dashed var(--accent);
+  outline-offset: -4px;
+}
+
+.editor-sidebar__drop-hint {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 8px 4px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+.editor-sidebar__drop-hint span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 拖动调整宽度时关闭宽度过渡，仅在收起/展开时播放动画 */

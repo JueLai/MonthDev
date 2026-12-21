@@ -3,6 +3,8 @@ import { createReadStream, statSync } from 'node:fs'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { z } from 'zod'
 
+import { settings } from '../config.js'
+import { HttpError } from '../lib/errors.js'
 import { guessMimeType } from '../lib/mime.js'
 import { beginSse } from '../lib/sse.js'
 import { parseBody } from '../lib/validate.js'
@@ -131,6 +133,30 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
     const { path: relative = '' } = request.query as { path?: string }
     await service.deleteEntry(projectId, relative)
     return reply.code(204).send()
+  })
+
+  /** 拖入文件树上传：把系统里的文件复制到指定目录（?dir= 为目标目录，空为项目根）。 */
+  app.post('/projects/:projectId/upload', async (request, reply) => {
+    const { projectId } = request.params as { projectId: string }
+    const { dir = '' } = request.query as { dir?: string }
+
+    // 单文件上限单独放给上传接口，比全局的图片资源上限大；超限时自己拦，给出中文提示
+    const file = await request.file({
+      limits: { fileSize: settings.maxUploadSize, files: 1 },
+      throwFileSizeLimit: false,
+    })
+    if (!file) throw new HttpError(400, '缺少上传文件')
+
+    const buffer = await file.toBuffer()
+    if (file.file.truncated) {
+      throw new HttpError(
+        413,
+        `文件超过 ${Math.floor(settings.maxUploadSize / (1024 * 1024))} MB，暂不支持上传`
+      )
+    }
+
+    const result = await service.uploadFile(projectId, dir, file.filename, buffer)
+    return reply.code(201).send(result)
   })
 
   app.post('/projects/:projectId/transfer', async (request) => {
