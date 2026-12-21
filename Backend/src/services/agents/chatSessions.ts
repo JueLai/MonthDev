@@ -12,6 +12,7 @@ import { db } from '../../db/client.js'
 import { aiChatMessages, aiChatSessions, projects } from '../../db/schema.js'
 import { HttpError } from '../../lib/errors.js'
 import { copyTurnCheckpoint, removeSessionCheckpoints } from './checkpoints.js'
+import { clearSessionDraft } from './chatDrafts.js'
 import {
   imageToDto,
   readAttachmentDataUrl,
@@ -336,6 +337,7 @@ export async function deleteSession(sessionId: string): Promise<void> {
   db.delete(aiChatSessions).where(eq(aiChatSessions.id, sessionId)).run()
   await rm(sessionDir(sessionId), { recursive: true, force: true })
   removeSessionCheckpoints(sessionId)
+  clearSessionDraft(sessionId)
 }
 
 // ------------------------------------------------------------ 消息

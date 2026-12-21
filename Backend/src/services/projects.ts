@@ -18,6 +18,7 @@ import {
   repoAvatar,
   updateRepoAvatar,
 } from './gitea/index.js'
+import { removeProjectDraftImages } from './agents/chatDrafts.js'
 
 /** 内置自举项目：直接指向当前运行的 MonthDev 仓库根目录 */
 export const SELF_PROJECT_ID = 'monthdev-self'
@@ -464,6 +465,7 @@ export async function deleteProject(projectId: string, deleteFiles = true): Prom
   for (const session of chatSessionIds) {
     await rm(path.join(settings.chatAttachmentDir, session.id), { recursive: true, force: true })
   }
+  removeProjectDraftImages(projectId)
 
   if (deleteFiles) {
     await rm(path.join(settings.workspaceRoot, row.name), { recursive: true, force: true })

@@ -189,6 +189,16 @@ const STATEMENTS = [
     value text not null,
     updated_at text not null
   )`,
+  `create table if not exists ai_chat_drafts (
+    project_id text not null references projects(id) on delete cascade,
+    draft_key text not null,
+    content text not null default '',
+    references_json text not null default '[]',
+    skill_json text not null default '',
+    images_json text not null default '[]',
+    updated_at text not null,
+    primary key (project_id, draft_key)
+  )`,
   `create table if not exists prompt_versions (
     id integer primary key autoincrement,
     key text not null,

@@ -52,6 +52,7 @@ import type {
   AiChatRewindPreview,
   AiChatSession,
   AiChatSkill,
+  AiChatSkillRef,
   AiModelConfig,
 } from '../../api/aiChat'
 import type { AiChatBlock, AiChatContextTotals, AiChatMessage } from '../../stores/aiChat'
@@ -63,6 +64,7 @@ import { buildSessionMarkdown, sessionExportFileName } from '../../utils/aiChatE
 import { collapseHeight, collapseWidth } from '../../utils/collapse'
 import { vStickBottom } from '../../utils/stickBottom'
 import { useImageAttachments } from '../../utils/imageAttachments'
+import { useChatDraft, type ChatDraftSnapshot } from '../../utils/chatDraft'
 
 interface EditorSelection {
   path: string
@@ -611,6 +613,43 @@ function handleInputBlur() {
 // ------------------------------------------------------------ 文件与代码选区引用
 
 const references = ref<AiChatReference[]>([])
+
+// ------------------------------------------------------------ 输入框草稿持久化
+
+/** 技能以引用形式存进草稿，恢复时再按 id 映射回技能列表 */
+function draftSkillRef(): AiChatSkillRef | null {
+  const skill = selectedSkill.value
+  if (!skill) return null
+  return { id: skill.id, name: skill.name, ...(skill.slash ? { slash: skill.slash } : {}) }
+}
+
+function applyDraftSnapshot(snapshot: ChatDraftSnapshot) {
+  draft.value = snapshot.content
+  references.value = snapshot.references.map((item) => ({ ...item }))
+  attachments.value = [...snapshot.images]
+  const skillId = snapshot.skill?.id ?? ''
+  selectedSkill.value = skillId
+    ? (skills.value.find((item) => item.id === skillId) ?? null)
+    : null
+}
+
+/**
+ * 草稿按会话存取：刷新页面、切换会话后恢复文本、引用、技能与图片；
+ * 发送与取消编辑时删除服务端草稿。未落库的新对话用空串会话 ID，单独存一份。
+ */
+const chatDraft = useChatDraft({
+  projectId: () => props.projectId,
+  sessionKey: () => activeSessionId.value,
+  watchSource: () => [draft.value, references.value, selectedSkill.value, attachments.value],
+  read: () => ({
+    content: draft.value,
+    references: references.value,
+    skill: draftSkillRef(),
+    images: attachments.value,
+  }),
+  write: applyDraftSnapshot,
+})
+
 const mentionOpen = ref(false)
 const mentionQuery = ref('')
 const mentionIndex = ref(0)
@@ -920,10 +959,7 @@ function editUserMessage(message: AiChatMessage) {
 
 function cancelEdit() {
   editingMessage.value = null
-  draft.value = ''
-  attachments.value = []
-  references.value = []
-  selectedSkill.value = null
+  void chatDraft.clear()
 }
 
 async function openRewind(message: AiChatMessage) {
@@ -1001,10 +1037,8 @@ function submit() {
     : undefined
   const images = [...attachments.value]
   const refs = [...references.value]
-  draft.value = ''
-  attachments.value = []
-  references.value = []
-  selectedSkill.value = null
+  // 发送后清空输入框与草稿
+  void chatDraft.clear()
   editingMessage.value = null
   closeMention()
   closeSlash()
@@ -1122,11 +1156,12 @@ function formatSessionTime(value: string) {
 }
 
 function startNewChat() {
+  // 先把当前输入框内容落回当前会话，再清空回填新对话的草稿
+  void chatDraft.flush()
+  chatDraft.clearLocal()
   store.newChat(props.projectId)
   editingId.value = ''
   deleteTarget.value = null
-  references.value = []
-  selectedSkill.value = null
   editingMessage.value = null
   rewindTarget.value = null
   closeMention()
@@ -1138,10 +1173,11 @@ function startNewChat() {
 async function selectSession(sessionId: string) {
   if (sessionId === activeSessionId.value) return
   try {
+    // 先把当前输入框内容落回当前会话，再清空回填目标会话的草稿
+    await chatDraft.flush()
+    chatDraft.clearLocal()
     await store.openSession(props.projectId, sessionId)
     editingId.value = ''
-    references.value = []
-    selectedSkill.value = null
     editingMessage.value = null
     rewindTarget.value = null
     closeMention()
@@ -1236,6 +1272,8 @@ async function confirmDelete() {
   if (!target || deleting.value) return
   deleting.value = true
   try {
+    // 先把待保存的草稿落盘，避免删除会话后又把它的草稿存回去
+    await chatDraft.flush()
     await store.deleteSession(props.projectId, target.id)
     deleteTarget.value = null
     if (editingId.value === target.id) editingId.value = ''
@@ -1248,12 +1286,16 @@ async function confirmDelete() {
 }
 
 async function loadProjectChats(projectId: string) {
-  void store.loadSkills(projectId).catch(() => undefined)
   try {
-    await store.loadSessions(projectId)
+    // 技能列表就绪后再恢复草稿，恢复的草稿才能把选中的技能映射回来
+    await Promise.all([
+      store.loadSkills(projectId).catch(() => undefined),
+      store.loadSessions(projectId),
+    ])
   } catch (error) {
     toast.error(getErrorMessage(error))
   }
+  await chatDraft.load()
   void scrollToBottom()
 }
 
@@ -1477,10 +1519,11 @@ watch(
 watch(
   () => props.projectId,
   (projectId) => {
+    // 先把上一个项目的输入框内容落盘，再清空回填新项目的草稿
+    void chatDraft.flush()
+    chatDraft.clearLocal()
     editingId.value = ''
     deleteTarget.value = null
-    references.value = []
-    selectedSkill.value = null
     editingMessage.value = null
     rewindTarget.value = null
     closeMention()
@@ -2480,6 +2523,7 @@ onBeforeUnmount(() => {
 .ai-chat__session-running {
   flex-shrink: 0;
   color: var(--accent);
+  transition: opacity 150ms ease;
 }
 
 /* 操作按钮覆盖在时间位置，悬停或激活时淡入并隐藏时间，避免行尾预留空白 */
@@ -2515,9 +2559,13 @@ onBeforeUnmount(() => {
   right: 4px;
 }
 
+/* 操作按钮淡入时时间与运行指示一起让位，避免和覆盖按钮叠在一起 */
 .ai-chat__session:hover .ai-chat__session-time,
 .ai-chat__session.is-active .ai-chat__session-time,
-.ai-chat__session:focus-within .ai-chat__session-time {
+.ai-chat__session:focus-within .ai-chat__session-time,
+.ai-chat__session:hover .ai-chat__session-running,
+.ai-chat__session.is-active .ai-chat__session-running,
+.ai-chat__session:focus-within .ai-chat__session-running {
   opacity: 0;
 }
 
@@ -3424,6 +3472,7 @@ onBeforeUnmount(() => {
   .ai-chat__composer,
   .ai-chat__input-resize::after,
   .ai-chat__session-time,
+  .ai-chat__session-running,
   .ai-chat__session-action,
   .ai-chat__tool-btn,
   .ai-chat__ref-remove,

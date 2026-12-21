@@ -253,6 +253,23 @@ export const aiChatSessions = sqliteTable(
   ]
 )
 
+/** 代码页 AI 对话的输入框草稿：按 项目 + 会话（未落库的新对话用 new）各存一份。 */
+export const aiChatDrafts = sqliteTable(
+  'ai_chat_drafts',
+  {
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    draftKey: text('draft_key').notNull(),
+    content: text('content').notNull().default(''),
+    referencesJson: text('references_json').notNull().default('[]'),
+    skillJson: text('skill_json').notNull().default(''),
+    imagesJson: text('images_json').notNull().default('[]'),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.projectId, table.draftKey] })],
+)
+
 /** 代码页 AI 对话的消息：blocks 存渲染块 JSON（文本、工具卡片与审批状态）。 */
 export const aiChatMessages = sqliteTable(
   'ai_chat_messages',

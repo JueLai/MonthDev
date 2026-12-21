@@ -376,6 +376,46 @@ export function deleteAiChatSession(sessionId: string): Promise<void> {
   return api.delete<void>(`/chat/sessions/${encodeURIComponent(sessionId)}`)
 }
 
+/** 输入框草稿：文本、引用、技能与图片附件 */
+export interface AiChatDraft {
+  content: string
+  references: AiChatReference[]
+  skill: AiChatSkillRef | null
+  /** data URL 列表，与输入框里的附件结构一致 */
+  images: string[]
+  updated_at: string
+}
+
+export interface SaveAiChatDraftInput {
+  /** 空串表示未落库的新对话 */
+  session_id: string
+  content: string
+  references: AiChatReference[]
+  skill: AiChatSkillRef | null
+  /** 不传表示图片未变，服务端保留原有附件 */
+  images?: string[]
+}
+
+/** 读取某个会话的输入框草稿；没有保存过时返回空草稿。 */
+export function getAiChatDraft(projectId: string, sessionId = ''): Promise<AiChatDraft> {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
+  return api.get<AiChatDraft>(`/projects/${encodeURIComponent(projectId)}/chat/draft${query}`)
+}
+
+/** 保存输入框草稿；内容、引用、技能与图片都为空时服务端会自动清空。 */
+export function saveAiChatDraft(
+  projectId: string,
+  input: SaveAiChatDraftInput,
+): Promise<AiChatDraft> {
+  return api.put<AiChatDraft>(`/projects/${encodeURIComponent(projectId)}/chat/draft`, input)
+}
+
+/** 清空某个会话的输入框草稿（含图片附件）。 */
+export function clearAiChatDraft(projectId: string, sessionId = ''): Promise<void> {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
+  return api.delete<void>(`/projects/${encodeURIComponent(projectId)}/chat/draft${query}`)
+}
+
 export function forkAiChatSession(
   sessionId: string,
   messageId?: string,

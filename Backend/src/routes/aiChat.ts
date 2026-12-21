@@ -11,6 +11,7 @@ import { parseBody } from '../lib/validate.js'
 import * as aiModels from '../services/aiModels.js'
 import * as chatService from '../services/agents/chat.js'
 import * as chatSessions from '../services/agents/chatSessions.js'
+import * as chatDrafts from '../services/agents/chatDrafts.js'
 import { removeTurnCheckpoints } from '../services/agents/checkpoints.js'
 import { previewRewind, rewindSession } from '../services/agents/rewind.js'
 import type { Dict } from '../services/agents/types.js'
@@ -105,6 +106,22 @@ const SessionPinSchema = z.object({
 
 const SessionForkSchema = z.object({
   message_id: z.string().max(64).optional(),
+})
+
+const DraftSkillSchema = z.object({
+  id: z.string().min(1).max(200),
+  name: z.string().min(1).max(200),
+  slash: z.string().max(100).optional(),
+  active_file: z.string().max(500).optional(),
+})
+
+/** 输入框草稿：images 不传表示图片未变（沿用服务端已有附件） */
+const DraftSchema = z.object({
+  session_id: z.string().max(64).default(''),
+  content: z.string().max(200_000).default(''),
+  references: z.array(ReferenceSchema).max(20).default([]),
+  skill: DraftSkillSchema.nullable().optional(),
+  images: z.array(ImageSchema).max(6).optional(),
 })
 
 const SessionCompactSchema = z.object({
@@ -209,6 +226,26 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     const { projectId } = request.params as { projectId: string }
     const body = parseBody(SessionCreateSchema, request.body ?? {})
     return reply.code(201).send(chatSessions.createSession(projectId, body))
+  })
+
+  // 输入框草稿：按会话持久化文本、引用、技能与图片（session_id 为空表示未落库的新对话）
+  app.get('/projects/:projectId/chat/draft', async (request) => {
+    const { projectId } = request.params as { projectId: string }
+    const query = request.query as { session_id?: string }
+    return chatDrafts.getDraft(projectId, String(query?.session_id ?? ''))
+  })
+
+  app.put('/projects/:projectId/chat/draft', async (request) => {
+    const { projectId } = request.params as { projectId: string }
+    const body = parseBody(DraftSchema, request.body ?? {})
+    return chatDrafts.saveDraft(projectId, body)
+  })
+
+  app.delete('/projects/:projectId/chat/draft', async (request, reply) => {
+    const { projectId } = request.params as { projectId: string }
+    const query = request.query as { session_id?: string }
+    chatDrafts.clearDraft(projectId, String(query?.session_id ?? ''))
+    return reply.code(204).send()
   })
 
   app.get('/chat/sessions/:sessionId', async (request) => {
