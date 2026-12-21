@@ -36,6 +36,16 @@ function closeMenu() {
   menu.value = null
 }
 
+function onTabsWheel(event: WheelEvent) {
+  const el = event.currentTarget as HTMLElement
+  if (el.scrollWidth <= el.clientWidth) return
+  // 横向滚轮（触控板横滑）沿用原生行为，只把纵向滚动转换为横向滚动
+  if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+  const step = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
+  el.scrollLeft += step
+  event.preventDefault()
+}
+
 const pendingClose = ref<(() => void) | null>(null)
 const confirmOpen = computed({
   get: () => pendingClose.value !== null,
@@ -119,7 +129,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="tabs-bar">
-    <div class="tabs" @scroll="closeMenu">
+    <div class="tabs" @scroll="closeMenu" @wheel="onTabsWheel">
       <div
         v-for="tab in store.tabs"
         :key="tab.path"
