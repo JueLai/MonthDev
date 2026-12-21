@@ -72,9 +72,43 @@ export function resolveApiAsset(url: string): string {
   return `${API_BASE}${url.slice(4)}`
 }
 
+export interface SseOptions {
+  /**
+   * 空闲超时（毫秒）：这么久没有收到任何字节（含服务端心跳注释帧）就认为连接已断。
+   * 后端进程被重启时，代理可能既不关连接也不再送数据，光等流自然结束会一直挂住。
+   */
+  idleTimeoutMs?: number
+}
+
+/** 读一块数据；超过空闲时限就主动取消读取并抛错，交给调用方重连。 */
+function readWithIdle(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleMs: number,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  return new Promise((resolve, reject) => {
+    let timedOut = false
+    const timer = window.setTimeout(() => {
+      timedOut = true
+      void reader.cancel().catch(() => undefined)
+      reject(new Error('连接已中断，正在重试'))
+    }, idleMs)
+    reader.read().then(
+      (result) => {
+        window.clearTimeout(timer)
+        if (!timedOut) resolve(result)
+      },
+      (error) => {
+        window.clearTimeout(timer)
+        if (!timedOut) reject(error)
+      },
+    )
+  })
+}
+
 async function readSse(
   response: Response,
   onEvent: (data: unknown) => void,
+  options: SseOptions = {},
 ): Promise<void> {
   if (!response.ok) {
     let detail = `请求失败（${response.status}）`
@@ -92,9 +126,10 @@ async function readSse(
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  const idleMs = options.idleTimeoutMs ?? 0
 
   while (true) {
-    const { value, done } = await reader.read()
+    const { value, done } = idleMs > 0 ? await readWithIdle(reader, idleMs) : await reader.read()
     if (done) break
     buffer += decoder.decode(value, { stream: true })
     let index = buffer.indexOf('\n\n')
@@ -122,6 +157,7 @@ export async function postStream(
   body: unknown,
   onEvent: (data: unknown) => void,
   signal?: AbortSignal,
+  options: SseOptions = {},
 ): Promise<void> {
   const response = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
@@ -129,7 +165,7 @@ export async function postStream(
     body: JSON.stringify(body ?? {}),
     signal,
   })
-  await readSse(response, onEvent)
+  await readSse(response, onEvent, options)
 }
 
 /** GET 并按 SSE（data: 行）逐条回调服务端事件。 */
@@ -137,13 +173,14 @@ export async function getStream(
   path: string,
   onEvent: (data: unknown) => void,
   signal?: AbortSignal,
+  options: SseOptions = {},
 ): Promise<void> {
   const response = await fetch(`${API_BASE}${path}`, {
     method: 'GET',
     headers: { Accept: 'text/event-stream' },
     signal,
   })
-  await readSse(response, onEvent)
+  await readSse(response, onEvent, options)
 }
 
 export function getErrorMessage(error: unknown) {

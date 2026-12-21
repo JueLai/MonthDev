@@ -1485,6 +1485,7 @@ watch(
 
 onMounted(async () => {
   window.addEventListener('resize', handleViewportResize)
+  store.setPanelOpen(true)
   void nextTick(syncInputHeight)
   try {
     await store.loadModels()
@@ -1494,6 +1495,10 @@ onMounted(async () => {
   await loadProjectChats(props.projectId)
   // 热更新后 store 已重建，把仍在服务端运行的回答重新接上（没有遗留连接时是空操作）
   void store.reconnectAfterHmr()
+})
+
+onBeforeUnmount(() => {
+  store.setPanelOpen(false)
 })
 </script>
 

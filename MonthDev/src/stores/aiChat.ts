@@ -500,7 +500,12 @@ export const useAiChatStore = defineStore('aiChat', () => {
       if (!list) return
       const assistantIndex = list.findIndex((item) => item.id === messageId)
       if (assistantIndex < 0) return
-      list[assistantIndex].serverId = event.assistant_message_id
+      const target = list[assistantIndex]
+      target.serverId = event.assistant_message_id
+      // turn 是每轮流（含续接重放）的第一个事件：重放前先清空，保证同一批事件重复应用也不会叠加内容
+      target.blocks = []
+      target.text = ''
+      target.error = ''
       for (let index = assistantIndex - 1; index >= 0; index -= 1) {
         const item = list[index]
         if (item?.role === 'user') {
@@ -530,6 +535,17 @@ export const useAiChatStore = defineStore('aiChat', () => {
         return
       }
       if (event.type === 'tool_start') {
+        // 重放幂等：同一 id 的工具块已存在时只刷新标题摘要，不再重复入列，
+        // 否则续接重放叠在库里恢复的块上会多出一条永远停在“运行中”的副本
+        const existing = message.blocks.find(
+          (item): item is Extract<AiChatBlock, { type: 'tool' }> =>
+            item.type === 'tool' && item.id === event.id,
+        )
+        if (existing) {
+          existing.title = event.title
+          existing.summary = event.summary
+          return
+        }
         message.blocks.push({
           type: 'tool',
           id: event.id,
@@ -544,14 +560,12 @@ export const useAiChatStore = defineStore('aiChat', () => {
         return
       }
       if (event.type === 'tool_end') {
-        const block = message.blocks.find(
-          (item): item is Extract<AiChatBlock, { type: 'tool' }> =>
-            item.type === 'tool' && item.id === event.id,
-        )
-        if (block) {
-          block.state = event.state
-          block.summary = event.summary
-          block.detail = event.detail
+        // 更新所有同 id 的块：万一历史状态里残留了重复块，也不会留下永远转圈的副本
+        for (const item of message.blocks) {
+          if (item.type !== 'tool' || item.id !== event.id) continue
+          item.state = event.state
+          item.summary = event.summary
+          item.detail = event.detail
         }
         // Agent 终端发生创建、执行或关闭后同步刷新终端列表
         if (event.detail?.terminalId) {
@@ -607,6 +621,16 @@ export const useAiChatStore = defineStore('aiChat', () => {
         return
       }
       if (event.type === 'context_compacted') {
+        // 同样做重放幂等：同一份压缩记录不重复插入
+        const exists = message.blocks.some(
+          (item) =>
+            item.type === 'compaction' &&
+            item.scope === event.scope &&
+            item.compacted_messages === event.compacted_messages &&
+            item.tokens_before === event.tokens_before &&
+            item.tokens_after === event.tokens_after,
+        )
+        if (exists) return
         message.blocks.push({
           type: 'compaction',
           scope: event.scope,
@@ -652,8 +676,16 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const { controller } = run
     addRun(run)
     let reconnected = false
+    /** 是否收到了这一轮的收尾事件（done / error） */
+    let completed = false
     try {
-      await invoke((event) => applyEvent(run, assistantId, event), controller.signal)
+      await invoke((event) => {
+        if (event.type === 'done' || event.type === 'error') completed = true
+        applyEvent(run, assistantId, event)
+      }, controller.signal)
+      // 流结束却没有收尾事件：后端重启/代理断流会让连接静默结束，按连接中断处理，
+      // 否则界面会停在半截内容上，既不报错也不续接
+      if (!completed && !controller.signal.aborted) throw new Error('连接已中断')
     } catch (error) {
       const aborted = controller.signal.aborted
       if (!aborted) {
@@ -691,7 +723,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
   async function waitForLiveTurn(
     projectId: string,
     sessionId: string,
-    attempts = 45,
+    attempts = 60,
     intervalMs = 2000,
   ): Promise<boolean> {
     if (!sessionId) return false
@@ -721,25 +753,25 @@ export const useAiChatStore = defineStore('aiChat', () => {
     return false
   }
 
-  /**
-   * 页面刷新或连接中断后，续接该会话仍在服务端进行的回答。
-   * 服务端会从头回放整轮事件，所以先清掉已落库的半成品内容，避免与回放叠加。
-   * 本地找不到该轮回答时（例如重启后自动续接是全新的一轮）先从服务端重新拉一次会话。
-   */
-  async function resumeLiveTurn(projectId: string, sessionId: string): Promise<boolean> {
-    if (!sessionId) return false
-    const key = conversationKey(projectId, sessionId)
-    if (isKeyBusy(key)) return false
+  /** 正在建立续接中的会话：加载会话、会话事件、对账轮询可能同时触发，只允许一个生效 */
+  const resumingKeys = new Set<string>()
+
+  /** 续接前准备：查后端实时轮次并定位本地对应的助手消息，定位不到时先从服务端刷新会话。 */
+  async function prepareLiveResume(
+    projectId: string,
+    sessionId: string,
+    key: string,
+  ): Promise<{ turnId: string; assistant: AiChatMessage } | null> {
     // 没打开过的后台会话不必续接：切过去时会重新从服务端拉取
-    if (activeSessionId(projectId) !== sessionId && !chats.value[sessionId]) return false
+    if (activeSessionId(projectId) !== sessionId && !chats.value[sessionId]) return null
     const live = await getLiveAiChatTurn(sessionId)
-    if (!live.active || !live.turn_id || isKeyBusy(key)) return false
+    if (!live.active || !live.turn_id || isKeyBusy(key)) return null
     let assistant = chats.value[sessionId]?.find(
       (item) => item.serverId === live.assistant_message_id,
     )
     if (!assistant) {
       const detail = await getAiChatSession(sessionId).catch(() => null)
-      if (!detail) return false
+      if (!detail) return null
       chats.value = {
         ...chats.value,
         [sessionId]: detail.messages.map(messageFromDto),
@@ -748,8 +780,28 @@ export const useAiChatStore = defineStore('aiChat', () => {
         (item) => item.serverId === live.assistant_message_id,
       )
     }
-    if (!assistant) return false
-    if (isKeyBusy(key)) return false
+    if (!assistant || isKeyBusy(key)) return null
+    return { turnId: live.turn_id, assistant }
+  }
+
+  /**
+   * 页面刷新或连接中断后，续接该会话仍在服务端进行的回答。
+   * 服务端会从头回放整轮事件，所以先清掉已落库的半成品内容，避免与回放叠加。
+   * 本地找不到该轮回答时（例如重启后自动续接是全新的一轮）先从服务端重新拉一次会话。
+   */
+  async function resumeLiveTurn(projectId: string, sessionId: string): Promise<boolean> {
+    if (!sessionId) return false
+    const key = conversationKey(projectId, sessionId)
+    if (isKeyBusy(key) || resumingKeys.has(key)) return false
+    resumingKeys.add(key)
+    let prepared: { turnId: string; assistant: AiChatMessage } | null = null
+    try {
+      prepared = await prepareLiveResume(projectId, sessionId, key)
+    } finally {
+      resumingKeys.delete(key)
+    }
+    if (!prepared) return false
+    const { turnId, assistant } = prepared
 
     assistant.blocks = []
     assistant.text = ''
@@ -760,27 +812,37 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const run: ActiveRun = { projectId, sessionId, controller: new AbortController() }
     const { controller } = run
     addRun(run)
+    /** 是否收到了这一轮的收尾事件（done / error） */
+    let completed = false
     try {
       await streamAiChatTurn(
-        live.turn_id,
-        (event) => applyEvent(run, assistant.id, event),
+        turnId,
+        (event) => {
+          if (event.type === 'done' || event.type === 'error') completed = true
+          applyEvent(run, assistant.id, event)
+        },
         controller.signal,
       )
     } catch {
-      // 续接失败（轮次刚好结束被回收等）：以数据库内容为准重新拉一次会话
-      if (!controller.signal.aborted) {
+      // 续接中途断线（后端又重启、轮次刚结束被回收等）：到下面统一处理
+    } finally {
+      removeRun(controller)
+    }
+
+    if (!completed && !controller.signal.aborted) {
+      // 这轮没有收尾就断了：再等后端恢复续接一次，等不到再以数据库内容为准刷新
+      const continued = await waitForLiveTurn(projectId, sessionId, 15).catch(() => false)
+      if (!continued) {
         const detail = await getAiChatSession(sessionId).catch(() => null)
         if (detail) {
           chats.value = { ...chats.value, [sessionId]: detail.messages.map(messageFromDto) }
         }
       }
-    } finally {
-      removeRun(controller)
-      patchMessage(sessionId, assistant.id, (message) => {
-        message.streaming = false
-      })
-      void refreshSessions(projectId).catch(() => undefined)
     }
+    patchMessage(sessionId, assistant.id, (message) => {
+      message.streaming = false
+    })
+    void refreshSessions(projectId).catch(() => undefined)
     return true
   }
 
@@ -867,6 +929,77 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
 
   watch([activeSessionIds, sessions], syncSessionWatches, { immediate: true })
+
+  // ------------------------------------------------------------ 会话状态对账
+
+  /**
+   * SSE 连接在后端重启时可能既不报错也不结束（被代理挂住），光靠连接自己的状态不可靠。
+   * 因此再加一层定期对账：对话面板打开时用 /live 核对后端真实状态，
+   * 后端在跑而本地没跟上就续接，后端跑完了而本地还停在中间态就按数据库刷新。
+   */
+  const RECONCILE_INTERVAL_MS = 5000
+
+  /** 对账定时器挂到 hot.data：热更新后清掉上一份实例的定时器 */
+  const reconcileWatch: { timer: number } =
+    (import.meta.hot?.data.aiChatReconcileWatch as { timer: number } | undefined) ?? { timer: 0 }
+  if (import.meta.hot) import.meta.hot.data.aiChatReconcileWatch = reconcileWatch
+  if (reconcileWatch.timer) window.clearInterval(reconcileWatch.timer)
+  reconcileWatch.timer = 0
+
+  /** 对话面板是否打开：关着的时候不轮询，免得白费请求 */
+  const panelWatch: { open: boolean } =
+    (import.meta.hot?.data.aiChatPanelWatch as { open: boolean } | undefined) ?? { open: false }
+  if (import.meta.hot) import.meta.hot.data.aiChatPanelWatch = panelWatch
+
+  function setPanelOpen(open: boolean): void {
+    panelWatch.open = open
+  }
+
+  /** 本地会话是否停在“还在跑”的中间态（加载指示、待审批、待回答），用于发现漏掉的收尾 */
+  function hasPendingLocal(sessionId: string): boolean {
+    const list = chats.value[sessionId] ?? []
+    return list.some(
+      (message) =>
+        message.streaming ||
+        message.blocks.some(
+          (block) =>
+            block.type === 'tool' &&
+            (block.state === 'running' ||
+              block.approval?.state === 'pending' ||
+              block.question?.state === 'pending'),
+        ),
+    )
+  }
+
+  let reconciling = false
+
+  async function reconcileActive(): Promise<void> {
+    if (reconciling || !panelWatch.open || document.visibilityState === 'hidden') return
+    reconciling = true
+    try {
+      for (const projectId of Object.keys(sessions.value)) {
+        const sessionId = activeSessionId(projectId)
+        if (!sessionId) continue
+        // 本地已经有流在跑时由该流自己收尾（空闲超时后走续接），这里不插手
+        if (findRun(conversationKey(projectId, sessionId))) continue
+        const live = await getLiveAiChatTurn(sessionId).catch(() => null)
+        if (!live) continue
+        if (live.active) {
+          // 后端正在跑这一轮（例如重启后自动续接），本地没跟上就直接续接
+          await resumeLiveTurn(projectId, sessionId).catch(() => false)
+          continue
+        }
+        // 后端已经没有进行中的回答，本地却还停在中间态：以数据库为准刷新一次
+        if (hasPendingLocal(sessionId)) {
+          await reloadSession(projectId, sessionId).catch(() => undefined)
+        }
+      }
+    } finally {
+      reconciling = false
+    }
+  }
+
+  reconcileWatch.timer = window.setInterval(() => void reconcileActive(), RECONCILE_INTERVAL_MS)
 
   /**
    * 前端热更新后重新接上仍在进行的回答。
@@ -1216,6 +1349,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     sessionList,
     activeSessionId,
     loadSessions,
+    setPanelOpen,
     openSession,
     newChat,
     renameSession,

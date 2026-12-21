@@ -1,4 +1,13 @@
-import { api, getStream, postStream } from './client'
+import { api, getStream, postStream, type SseOptions } from './client'
+
+/**
+ * 回答流的空闲超时：后端每 5 秒发一次心跳注释帧，连续 12 秒收不到任何字节就说明
+ * 连接已经断了（例如后端重启时被代理挂住），主动断开交给上层重连续接，避免界面一直卡在“思考中”。
+ */
+const TURN_IDLE_TIMEOUT: SseOptions = { idleTimeoutMs: 12_000 }
+
+/** 会话事件流的心跳间隔是 10 秒，超时放宽到 30 秒 */
+const SESSION_IDLE_TIMEOUT: SseOptions = { idleTimeoutMs: 30_000 }
 
 export type AiThinkingMode = '' | 'enabled' | 'disabled'
 export type AiReasoningEffort = '' | 'low' | 'medium' | 'high' | 'max'
@@ -429,6 +438,7 @@ export function retryAiChat(
     payload,
     (data) => onEvent(data as AiChatEvent),
     signal,
+    TURN_IDLE_TIMEOUT,
   )
 }
 
@@ -443,6 +453,7 @@ export function streamAiChat(
     payload,
     (data) => onEvent(data as AiChatEvent),
     signal,
+    TURN_IDLE_TIMEOUT,
   )
 }
 
@@ -468,6 +479,7 @@ export function streamAiChatTurn(
     `/chat/turns/${encodeURIComponent(turnId)}/stream`,
     (data) => onEvent(data as AiChatEvent),
     signal,
+    TURN_IDLE_TIMEOUT,
   )
 }
 
@@ -494,6 +506,7 @@ export function streamAiChatSessionEvents(
     `/chat/sessions/${encodeURIComponent(sessionId)}/events`,
     (data) => onEvent(data as AiChatSessionEvent),
     signal,
+    SESSION_IDLE_TIMEOUT,
   )
 }
 
