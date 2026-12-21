@@ -117,6 +117,8 @@ const PARALLEL_READ_TOOLS = new Set([
   'search_code',
   'git_status',
   'git_diff',
+  'web_search',
+  'web_fetch',
 ])
 
 function toolDefs(mode: string, skill: SkillDef | null = null, selfProject = false): Dict[] {

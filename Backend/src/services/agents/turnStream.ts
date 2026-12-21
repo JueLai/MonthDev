@@ -166,6 +166,15 @@ export function turnExists(turnId: string): boolean {
   return _turns.has(turnId)
 }
 
+/** 当前正在回答的轮次：供自举重启前判断是不是还有别的会话在跑。 */
+export function listActiveTurns(): Array<{ sessionId: string; turnId: string }> {
+  const active: Array<{ sessionId: string; turnId: string }> = []
+  for (const turn of _turns.values()) {
+    if (!turn.finished) active.push({ sessionId: turn.sessionId, turnId: turn.id })
+  }
+  return active
+}
+
 /** 停止会话当前正在进行的回答；由后端主动中断，而不是依赖断开连接。 */
 export function stopTurn(sessionId: string): void {
   const turnId = _sessionTurn.get(sessionId) ?? ''

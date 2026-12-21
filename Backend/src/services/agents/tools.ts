@@ -13,7 +13,13 @@ import { clipOutput, stripShellNoise, summarizeOutput } from '../../lib/output.j
 import type { CommandResult, ProcessRunner } from '../execution/index.js'
 import { isSelfProject, SELF_IGNORED_DIRS } from '../projects.js'
 import { runSelfCheck, type SelfCheckScope } from '../selfcheck.js'
-import { isSupervisedSelfDev, savePendingResume, scheduleSelfRestart } from '../selfRestart.js'
+import {
+  isSupervisedSelfDev,
+  listRunningAgents,
+  savePendingResume,
+  scheduleDeferredRestart,
+  scheduleSelfRestart,
+} from '../selfRestart.js'
 import * as terminalService from '../terminal/index.js'
 import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
 import { webFetch, webSearch } from './web.js'
@@ -1045,7 +1051,8 @@ export async function executeTool(
       const target = String(args.url ?? '').trim()
       if (!target) throw new ToolError('url 不能为空')
       const maxChars = Math.max(500, Math.min(Number(args.max_chars ?? 0) || 8000, 40_000))
-      const page = await webFetch(target, maxChars, ctx.signal)
+      const offset = Math.max(0, Math.floor(Number(args.offset ?? 0) || 0))
+      const page = await webFetch(target, maxChars, ctx.signal, offset)
       if (page.status >= 400) throw new ToolError(`抓取失败：HTTP ${page.status}`)
       return toolOutcome({
         result: {
@@ -1054,11 +1061,13 @@ export async function executeTool(
           content_type: page.content_type,
           title: page.title,
           content: page.content,
-          truncated: page.truncated,
+          total_chars: page.total_chars,
+          offset: page.offset,
+          next_offset: page.next_offset,
         },
         tool,
         title,
-        summary: `${page.title || page.url} · ${page.content.length} 字符`,
+        summary: `${page.title || page.url} · ${page.offset + page.content.length}/${page.total_chars} 字符`,
         detail: { output: [page.content] },
         state: 'done',
       })
@@ -1115,13 +1124,43 @@ export async function executeTool(
       const sessionId = ctx.checkpoint?.sessionId ?? ''
       if (!sessionId) throw new ToolError('缺少会话上下文，无法安排重启后的自动续接')
       const resumePrompt = String(args.resume_prompt ?? '').trim().slice(0, 2000) || DEFAULT_RESUME_PROMPT
-      // 先落库续接请求：重启会杀掉当前进程，只有落库的数据能把“接着干”带过重启
+      // 先落库续接请求：重启会杀掉当前进程，只有落库的数据能把“接着干”带过重启。
+      // 多个会话可能先后请求重启，按会话各存一条，重启后逐个续上，互不覆盖。
       savePendingResume({
         project_id: ctx.project_id,
         session_id: sessionId,
         message: resumePrompt,
         payload: ctx.turn_payload ?? {},
       })
+
+      // 重启会打断所有正在跑的 Agent：还有别的在跑就先排队，等它们全部结束后再重启
+      const blocking = listRunningAgents({ excludeSessionId: sessionId })
+      if (blocking.length) {
+        scheduleDeferredRestart()
+        return toolOutcome({
+          result: {
+            ok: true,
+            queued: true,
+            waiting_for: blocking.map((item) => item.label),
+            resume_prompt: resumePrompt,
+          },
+          tool,
+          title,
+          summary: `已排队：${blocking.length} 个 Agent 正在运行，等它们结束后自动重启`,
+          detail: {
+            output: [
+              '当前还有其它 Agent 在运行，现在重启会把它们正在干的话打断：',
+              ...blocking.map((item) => `- ${item.label}`),
+              '本次重启请求已排队（续接消息已落库）；它们全部结束后会自动重新 typecheck + build 并拉起后端。',
+              '重启完成后会自动在各自会话发送对应的续接消息（多个会话同时在等时会被逐一续上）。',
+              '本轮不需要再调一次 restart_backend；直接告知用户已在等待即可。',
+              `重启后本会话会收到：${resumePrompt}`,
+            ],
+          },
+          state: 'done',
+        })
+      }
+
       // 留一点时间让本次工具结果落库与 SSE 收尾，再真正重启
       scheduleSelfRestart(1200)
       return toolOutcome({

@@ -112,6 +112,11 @@ export function forget(sessionId: string): void {
   busySessions.delete(sessionId)
 }
 
+/** 当前正在请求 AI 的终端会话：供自举重启前判断是不是还有终端 AI 在跑。 */
+export function listBusySessions(): string[] {
+  return [...busySessions]
+}
+
 function systemPrompt(session: TerminalSession, recent: string, mode: string): string {
   let environment: string
   if (session.kind === 'ssh') {

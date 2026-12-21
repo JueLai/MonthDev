@@ -375,7 +375,7 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'restart_backend',
       description:
-        'Rebuild and restart the running MonthDev backend (self-hosted supervised mode only, i.e. started by start-self.bat). This kills the current turn: your reply is interrupted, and once the backend is back up it automatically sends `resume_prompt` back to you in the same session so you can continue. Call it right after self_check passes for Backend changes instead of asking the user to restart manually. Do not call it twice for the same change.',
+        'Rebuild and restart the running MonthDev backend (self-hosted supervised mode only, i.e. started by start-self.bat). This kills the current turn: your reply is interrupted, and once the backend is back up it automatically sends `resume_prompt` back to you in the same session so you can continue. Call it right after self_check passes for Backend changes instead of asking the user to restart manually. Do not call it twice for the same change. If other agents (other chat sessions, terminal AI, task agents) are still running, the restart is queued instead and fires by itself once they finish; your resume_prompt is stored either way, and several sessions asking for a restart are all resumed after the restart.',
       parameters: {
         type: 'object',
         properties: {
@@ -394,7 +394,7 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'web_search',
       description:
-        'Search the public web (Bing HTML results, no API key needed) and return the top results with title, url and snippet. Use it to look up how other tools or projects implement something. Follow up with web_fetch to read a specific page.',
+        'Search the public web (Bing + 360 HTML results, no API key needed) and return a merged, de-duplicated list of title, url and snippet. Use it to look up how other tools or projects implement something. Prefer judging by the snippets first, and only call web_fetch when a page really needs to be read.',
       parameters: {
         type: 'object',
         properties: {
@@ -415,7 +415,7 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'web_fetch',
       description:
-        'Fetch a public http(s) URL and return its readable text (HTML tags stripped, scripts and styles removed). Use after web_search to read a specific page.',
+        'Fetch a public http(s) URL and return its main readable text (boilerplate such as nav/footer/scripts removed). Use after web_search to read a specific page. The response contains total_chars and next_offset: when next_offset is not null there is more content, pass it as offset to keep reading instead of fetching the same page again.',
       parameters: {
         type: 'object',
         properties: {
@@ -425,6 +425,11 @@ export const TOOL_DEFS: Dict[] = [
             minimum: 500,
             maximum: 40000,
             description: 'Maximum characters returned, default 8000',
+          },
+          offset: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Character offset to start reading from, default 0; use the previous next_offset to continue',
           },
         },
         required: ['url'],
