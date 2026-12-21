@@ -1273,7 +1273,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const result = await compactAiChatSession(sessionId, {
       model_id: selectedModelId.value,
     })
-    void refreshSessions(projectId).catch(() => undefined)
+    // 压缩后各条消息的上下文快照已经作废，重新拉取会话让界面按摘要重算占用
+    await refreshSessions(projectId).catch(() => undefined)
+    if (result.compacted) await reloadSession(projectId, sessionId)
     return result
   }
 

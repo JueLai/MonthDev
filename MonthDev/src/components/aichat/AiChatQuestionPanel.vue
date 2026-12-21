@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, MessageCircleQuestionMark } from 'lucide-vue-next'
+import { computed, nextTick, ref, watch } from 'vue'
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  MessageCircleQuestionMark,
+} from 'lucide-vue-next'
 import type { AiChatQuestion } from '../../api/aiChat'
 
 const props = defineProps<{
@@ -14,6 +20,11 @@ const emit = defineEmits<{
 
 /** 问答弹窗当前展示的问题下标 */
 const qaIndex = ref(0)
+/** 临时收起问题面板，只保留标题条，方便查看对话内容 */
+const collapsed = ref(false)
+/** 规划问答文本框与自定义回答输入框，用于回车切换问题后恢复输入焦点 */
+const qaPlanInput = ref<HTMLTextAreaElement | null>(null)
+const qaCustomInput = ref<HTMLInputElement | null>(null)
 /** 每个问题已选的选项标签与自定义输入，与问题下标对齐 */
 const qaSelected = ref<string[][]>([])
 const qaCustom = ref<string[]>([])
@@ -22,12 +33,18 @@ watch(
   () => props.question.id,
   () => {
     qaIndex.value = 0
+    collapsed.value = false
     const items = props.question.questions ?? []
     qaSelected.value = items.map(() => [])
     qaCustom.value = items.map(() => '')
   },
   { immediate: true },
 )
+
+/** 收起 / 展开问题面板 */
+function toggleCollapsed() {
+  collapsed.value = !collapsed.value
+}
 
 const currentQuestion = computed(
   () => props.question.questions[qaIndex.value] ?? null,
@@ -102,21 +119,79 @@ function submitAnswers() {
   emit('submit', answers)
 }
 
+/** 把输入焦点交给当前题的主要输入控件，方便回车后继续作答 */
+function focusCurrentInput() {
+  void nextTick(() => {
+    const target = currentQuestionType.value === 'plan' ? qaPlanInput.value : qaCustomInput.value
+    target?.focus()
+  })
+}
+
 /** 主按钮：非最后一题走下一题（不答也可以），最后一题才提交 */
 function advanceOrSubmit() {
   if (isLastQuestion.value) submitAnswers()
-  else switchQuestion(1)
+  else {
+    switchQuestion(1)
+    focusCurrentInput()
+  }
+}
+
+/**
+ * 面板内键盘操作：回车一律进入下一题（最后一题则提交）。
+ * 规划文本框保留回车换行，用 Ctrl/Cmd + Enter 提交；选项改用空格键切换选中，
+ * 避免回车被按钮默认行为吃掉只当成“再选中一次”。
+ */
+function handleQaKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter') return
+  // 面板收起时不再响应回车答题
+  if (collapsed.value) return
+  // 中文输入法组词确认的回车不算提交
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.altKey) return
+  const target = event.target as HTMLElement | null
+  if (target?.tagName === 'TEXTAREA' && !event.ctrlKey && !event.metaKey) return
+  // 底部“上一题 / 提交”按钮保留原生回车行为
+  if (target?.closest('.ai-chat__qa-foot')) return
+  event.preventDefault()
+  advanceOrSubmit()
 }
 </script>
 
 <template>
-  <div v-if="currentQuestion" class="ai-chat__qa" role="dialog" aria-label="AI 提问">
+  <div
+    v-if="currentQuestion"
+    class="ai-chat__qa"
+    :class="{ 'is-collapsed': collapsed }"
+    role="dialog"
+    aria-label="AI 提问"
+    @keydown="handleQaKeydown"
+  >
     <div class="ai-chat__qa-head">
       <MessageCircleQuestionMark :size="13" class="ai-chat__qa-icon" />
       <span class="ai-chat__qa-title">AI 提问</span>
       <span v-if="qaTotal > 1" class="ai-chat__qa-count">{{ qaIndex + 1 }} / {{ qaTotal }}</span>
+      <button
+        type="button"
+        class="ai-chat__qa-collapse"
+        :title="collapsed ? '展开问题' : '收起问题'"
+        :aria-label="collapsed ? '展开问题' : '收起问题'"
+        :aria-expanded="!collapsed"
+        @click="toggleCollapsed"
+      >
+        <ChevronDown v-if="collapsed" :size="14" />
+        <ChevronUp v-else :size="14" />
+      </button>
     </div>
-    <div class="ai-chat__qa-body">
+    <button
+      v-if="collapsed"
+      type="button"
+      class="ai-chat__qa-peek"
+      title="点击展开问题"
+      @click="collapsed = false"
+    >
+      {{ currentQuestion.question }}
+    </button>
+    <div v-if="!collapsed" class="ai-chat__qa-body">
       <div class="ai-chat__qa-question">
         <span v-if="currentQuestion.header" class="ai-chat__qa-tag">
           {{ currentQuestion.header }}
@@ -126,10 +201,11 @@ function advanceOrSubmit() {
       </div>
       <template v-if="currentQuestionType === 'plan'">
         <textarea
+          ref="qaPlanInput"
           class="ai-chat__qa-plan"
           rows="5"
           :value="qaCustom[qaIndex] ?? ''"
-          placeholder="请描述你的规划或想法…"
+          placeholder="请描述你的规划或想法…（Ctrl + Enter 提交）"
           @input="handleQaCustomInput"
         />
       </template>
@@ -147,6 +223,7 @@ function advanceOrSubmit() {
             class="ai-chat__qa-option"
             :class="{ 'is-selected': qaSelected[qaIndex]?.includes(option.label) }"
             :aria-pressed="qaSelected[qaIndex]?.includes(option.label) ?? false"
+            title="空格键切换选中，回车进入下一题"
             @click="toggleQaOption(option.label)"
           >
             <span
@@ -163,16 +240,18 @@ function advanceOrSubmit() {
           </button>
         </div>
         <input
+          ref="qaCustomInput"
           class="ai-chat__qa-custom"
           type="text"
           :value="qaCustom[qaIndex] ?? ''"
-          placeholder="其他（输入自定义回答）"
+          :placeholder="
+            isLastQuestion ? '其他（输入自定义回答，回车提交）' : '其他（输入自定义回答，回车下一题）'
+          "
           @input="handleQaCustomInput"
-          @keydown.enter.prevent
         />
       </template>
     </div>
-    <div class="ai-chat__qa-foot">
+    <div v-if="!collapsed" class="ai-chat__qa-foot">
       <button
         v-if="qaTotal > 1"
         type="button"
@@ -185,6 +264,11 @@ function advanceOrSubmit() {
         上一题
       </button>
       <span class="ai-chat__qa-spacer" />
+      <span class="ai-chat__qa-hint">
+        <template v-if="currentQuestionType === 'plan'">Ctrl + Enter 提交</template>
+        <template v-else-if="isLastQuestion">回车提交</template>
+        <template v-else>回车进入下一题</template>
+      </span>
       <button
         type="button"
         class="ai-chat__qa-submit"
@@ -262,6 +346,66 @@ function advanceOrSubmit() {
   font-family: var(--font-mono);
   font-size: 10.5px;
   line-height: 17px;
+}
+
+.ai-chat__qa-collapse {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.ai-chat__qa-collapse:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.ai-chat__qa-collapse:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ai-chat__qa.is-collapsed .ai-chat__qa-head {
+  padding-bottom: 8px;
+}
+
+/* 收起态：单行展示当前问题，点击展开 */
+.ai-chat__qa-peek {
+  display: block;
+  width: 100%;
+  padding: 0 10px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.ai-chat__qa-peek:hover {
+  color: var(--accent);
+}
+
+.ai-chat__qa-peek:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .ai-chat__qa-body {
@@ -462,6 +606,13 @@ function advanceOrSubmit() {
 
 .ai-chat__qa-spacer {
   flex: 1;
+}
+
+.ai-chat__qa-hint {
+  flex-shrink: 0;
+  color: var(--text-subtle);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .ai-chat__qa-nav-btn {

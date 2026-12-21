@@ -42,6 +42,8 @@ export interface AiChatMessage {
   id: string
   /** 后端落库后的真实消息 ID，尚未落库的本地消息为空 */
   serverId?: string
+  /** 后端落库后的消息序号（会话内递增），用于判断上下文快照是否已被历史摘要取代 */
+  seq?: number
   role: 'user' | 'assistant'
   text: string
   images: string[]
@@ -265,6 +267,7 @@ export function messageFromDto(item: AiChatMessageDto): AiChatMessage {
   return {
     id: item.id,
     serverId: item.id,
+    ...(item.seq ? { seq: item.seq } : {}),
     role: item.role,
     text: item.role === 'user' ? item.content : '',
     images: (Array.isArray(item.images) ? item.images : [])
