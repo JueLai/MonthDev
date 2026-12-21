@@ -49,8 +49,28 @@ function wakeTurn(turn: LiveTurn): void {
   turn.waiters.clear()
 }
 
-function waitTurn(turn: LiveTurn): Promise<void> {
-  return new Promise((resolve) => turn.waiters.add(resolve))
+/** 轮次订阅心跳间隔：长工具执行或模型长时间思考时也保持连接活跃，客户端据此判断连接是否还活着。 */
+const TURN_WATCH_HEARTBEAT_MS = 5_000
+
+/**
+ * 等下一批事件，超时返回 false：供订阅在空闲时补发心跳帧。
+ * 超时后把自己从 waiters 里摘掉，避免长时间空闲堆积无用回调。
+ */
+function waitTurnOrTimeout(turn: LiveTurn, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (value: boolean): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      turn.waiters.delete(wake)
+      resolve(value)
+    }
+    const wake = (): void => finish(true)
+    const timer = setTimeout(() => finish(false), ms)
+    timer.unref?.()
+    turn.waiters.add(wake)
+  })
 }
 
 /**
@@ -166,6 +186,8 @@ export async function* subscribeTurn(turnId: string): AsyncGenerator<string> {
   }
   turn.listeners.add(listener)
   try {
+    // 先回一帧注释：客户端立刻拿到响应头，之后按心跳判断连接是否还有响应
+    yield ': connected\n\n'
     for (const event of replay) yield sseFrame(event)
     while (true) {
       if (queue.length > 0) {
@@ -174,7 +196,8 @@ export async function* subscribeTurn(turnId: string): AsyncGenerator<string> {
         continue
       }
       if (turn.finished) break
-      await waitTurn(turn)
+      const hasEvent = await waitTurnOrTimeout(turn, TURN_WATCH_HEARTBEAT_MS)
+      if (!hasEvent && queue.length === 0 && !turn.finished) yield ': ping\n\n'
     }
   } finally {
     turn.listeners.delete(listener)
@@ -182,7 +205,7 @@ export async function* subscribeTurn(turnId: string): AsyncGenerator<string> {
 }
 
 /** 会话订阅的心跳间隔：定时写注释帧探活，也用于尽早发现客户端断开。 */
-const SESSION_WATCH_HEARTBEAT_MS = 20_000
+const SESSION_WATCH_HEARTBEAT_MS = 10_000
 
 /**
  * 订阅会话级事件：先给出当前状态，随后推送新一轮的开始与结束。
