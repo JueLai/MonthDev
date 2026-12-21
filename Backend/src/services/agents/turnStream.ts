@@ -13,13 +13,15 @@ import type { Dict } from './types.js'
 export interface LiveTurn {
   id: string
   sessionId: string
-  /** 本轮全部事件，供页面刷新后从头发送回前端重建视图 */
+  /** 本轮回放事件缓冲（连续文本/思考增量已合并），供页面刷新后从头发送回前端重建视图 */
   events: Dict[]
   finished: boolean
   userMessageId: string
   assistantMessageId: string
   controller: AbortController
   waiters: Set<() => void>
+  /** 实时订阅回调：直接接收每个原始事件，不受回放缓冲限制影响 */
+  listeners: Set<(event: Dict) => void>
 }
 
 /** 单轮事件缓冲上限，防止超长轮次把内存撑爆。 */
@@ -51,6 +53,25 @@ function waitTurn(turn: LiveTurn): Promise<void> {
   return new Promise((resolve) => turn.waiters.add(resolve))
 }
 
+/**
+ * 写入回放缓冲：合并连续的文本/思考增量，避免长轮次的事件条数把缓冲撑到上限。
+ * 实时订阅者走 listeners 直接拿原始事件，回放缓冲只服务于刷新后的重放。
+ */
+function bufferTurnEvent(turn: LiveTurn, event: Dict): void {
+  if (event.type === 'delta' || event.type === 'think_delta') {
+    const last = turn.events[turn.events.length - 1]
+    if (last && last.type === event.type) {
+      // 替换为新对象而不是原地修改，保证已取走的回放快照不受影响
+      turn.events[turn.events.length - 1] = {
+        ...last,
+        text: `${String(last.text ?? '')}${String(event.text ?? '')}`,
+      }
+      return
+    }
+  }
+  if (turn.events.length < TURN_EVENT_LIMIT) turn.events.push({ ...event })
+}
+
 export function recordTurnEvent(turn: LiveTurn, event: Dict): void {
   if (event.type === 'turn') {
     turn.userMessageId = String(event.user_message_id ?? '')
@@ -63,7 +84,8 @@ export function recordTurnEvent(turn: LiveTurn, event: Dict): void {
       assistant_message_id: turn.assistantMessageId,
     })
   }
-  if (turn.events.length < TURN_EVENT_LIMIT) turn.events.push(event)
+  bufferTurnEvent(turn, event)
+  for (const listener of turn.listeners) listener(event)
   wakeTurn(turn)
 }
 
@@ -78,6 +100,7 @@ export function createTurn(sessionId: string): LiveTurn {
     assistantMessageId: '',
     controller: new AbortController(),
     waiters: new Set(),
+    listeners: new Set(),
   }
   _turns.set(turn.id, turn)
   _sessionTurn.set(sessionId, turn.id)
@@ -131,19 +154,30 @@ export function stopTurn(sessionId: string): void {
   turn.controller.abort()
 }
 
-/** 订阅一轮回答：从头发送已缓冲事件，再实时跟随到结束。 */
+/** 订阅一轮回答：先回放已缓冲事件，再实时跟随新事件到结束。 */
 export async function* subscribeTurn(turnId: string): AsyncGenerator<string> {
   const turn = _turns.get(turnId)
   if (!turn) throw new HttpError(404, '该回答已结束')
-  let index = 0
-  while (true) {
-    while (index < turn.events.length) {
-      const event = turn.events[index]
-      if (event) yield sseFrame(event)
-      index += 1
+  // 同步取回放快照并登记实时监听，两者之间不会插入新事件，保证既不丢也不重复
+  const replay = turn.events.slice()
+  const queue: Dict[] = []
+  const listener = (event: Dict): void => {
+    queue.push(event)
+  }
+  turn.listeners.add(listener)
+  try {
+    for (const event of replay) yield sseFrame(event)
+    while (true) {
+      if (queue.length > 0) {
+        const pending = queue.splice(0, queue.length)
+        for (const event of pending) yield sseFrame(event)
+        continue
+      }
+      if (turn.finished) break
+      await waitTurn(turn)
     }
-    if (turn.finished && index >= turn.events.length) break
-    await waitTurn(turn)
+  } finally {
+    turn.listeners.delete(listener)
   }
 }
 
