@@ -21,5 +21,11 @@ Backend/*.log
 # Spike 验证工程（本地实验，不纳入版本控制）
 MonthDev/Spike/
 
+# 编辑器本地状态（AI 助手配置、窗口尺寸、接口调试记录等）
+/.monthdev/
+
+# 桌宠素材的未处理原图（体积大，可由 scripts/process-pet-frames.py 重新生成产物）
+MonthDev/public/pet/source/
+
 # 日志
 *.log
