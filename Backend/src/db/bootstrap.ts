@@ -244,6 +244,35 @@ function ensureAiModelColumns(): void {
   if (!has('reasoning_effort')) {
     sqlite.exec("alter table ai_models add column reasoning_effort text not null default ''")
   }
+  // 连接池化：启用状态、全局默认标记、接口方言与最近一次连通性测试结果
+  if (!has('enabled')) {
+    sqlite.exec('alter table ai_models add column enabled integer not null default 1')
+  }
+  if (!has('is_default')) {
+    sqlite.exec('alter table ai_models add column is_default integer not null default 0')
+  }
+  if (!has('kind')) {
+    sqlite.exec("alter table ai_models add column kind text not null default 'openai'")
+  }
+  if (!has('last_checked_at')) {
+    sqlite.exec("alter table ai_models add column last_checked_at text not null default ''")
+  }
+  if (!has('last_check_error')) {
+    sqlite.exec("alter table ai_models add column last_check_error text not null default ''")
+  }
+}
+
+/** 已有连接但没有全局默认时，把最早创建的一条设为默认（幂等）。 */
+function ensureDefaultAiModel(): void {
+  const total = sqlite.prepare('select count(*) as count from ai_models').get() as
+    | { count: number }
+    | undefined
+  if (!total?.count) return
+  const hasDefault = sqlite.prepare('select 1 from ai_models where is_default = 1 limit 1').get()
+  if (hasDefault) return
+  sqlite.exec(
+    'update ai_models set is_default = 1 where id = (select id from ai_models order by created_at asc limit 1)'
+  )
 }
 
 /** ai_chat_messages 的用量明细列是后加的，历史库在这里补齐。 */
@@ -319,6 +348,7 @@ export function ensureSchema(): void {
   for (const statement of STATEMENTS) sqlite.exec(statement)
   ensureProjectColumns()
   ensureAiModelColumns()
+  ensureDefaultAiModel()
   ensureAiChatMessageColumns()
   ensureAiChatSessionColumns()
 }

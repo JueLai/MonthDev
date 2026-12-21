@@ -10,16 +10,25 @@ import { getErrorMessage } from '../../api/client'
 import {
   listPromptHistory,
   listPrompts,
+  listProjectPrompts,
   resetPrompt,
+  resetProjectPrompt,
   rollbackPrompt,
   savePrompt,
+  saveProjectPrompt,
   type PromptDetail,
   type PromptKey,
   type PromptVersion,
 } from '../../api/settings'
 import { useToastStore } from '../../stores/toast'
 
-const props = withDefaults(defineProps<{ initialKey?: PromptKey }>(), { initialKey: 'chat' })
+const props = withDefaults(defineProps<{ initialKey?: PromptKey; projectId?: string }>(), {
+  initialKey: 'chat',
+  projectId: '',
+})
+
+/** 有 projectId = 项目作用域：读写 .monthdev/agent.json 的 prompt 段，历史交给 Git */
+const isProject = computed(() => Boolean(props.projectId))
 
 const toast = useToastStore()
 
@@ -41,6 +50,21 @@ const promptOptions = computed(() =>
 )
 const active = computed(() => prompts.value.find((item) => item.key === activeKey.value) ?? null)
 
+/** 当前作用域下是否存在可清除的自定义覆盖 */
+const hasOverride = computed(() =>
+  isProject.value ? active.value?.source === 'project' : Boolean(active.value?.is_custom),
+)
+
+/** 来源徽标文案：项目作用域看项目覆盖 / 继承全局 / 内置默认，全局作用域看自定义 / 默认模板 */
+const sourceLabel = computed(() => {
+  const detail = active.value
+  if (!detail) return ''
+  if (!isProject.value) return detail.is_custom ? '自定义' : '默认模板'
+  if (detail.source === 'project') return '项目自定义'
+  if (detail.source === 'global') return '继承全局'
+  return '内置默认'
+})
+
 const rollbackVisible = computed({
   get: () => Boolean(rollbackTarget.value),
   set: (value: boolean) => {
@@ -57,6 +81,11 @@ function syncDraft() {
 }
 
 async function loadHistory() {
+  // 项目级提示词不做文件级版本历史（历史由 Git 承担）
+  if (isProject.value) {
+    versions.value = []
+    return
+  }
   historyLoading.value = true
   try {
     versions.value = await listPromptHistory(activeKey.value as PromptKey)
@@ -71,7 +100,9 @@ async function loadHistory() {
 async function loadPrompts() {
   loading.value = true
   try {
-    prompts.value = await listPrompts()
+    prompts.value = isProject.value
+      ? await listProjectPrompts(props.projectId)
+      : await listPrompts()
     syncDraft()
     await loadHistory()
   } catch (err) {
@@ -104,12 +135,15 @@ async function submit() {
   }
   saving.value = true
   try {
-    const updated = await savePrompt(detail.key, draft.value, note.value.trim())
+    const noteText = note.value.trim()
+    const updated = isProject.value
+      ? await saveProjectPrompt(props.projectId, detail.key, draft.value, noteText)
+      : await savePrompt(detail.key, draft.value, noteText)
     replacePrompt(updated)
     draft.value = updated.content
     note.value = ''
     await loadHistory()
-    toast.success('系统提示词已保存')
+    toast.success(isProject.value ? '已保存项目提示词覆盖（仅当前项目生效）' : '系统提示词已保存')
   } catch (err) {
     toast.error(getErrorMessage(err))
   } finally {
@@ -122,11 +156,13 @@ async function confirmReset() {
   if (!detail || resetting.value) return
   resetting.value = true
   try {
-    const updated = await resetPrompt(detail.key)
+    const updated = isProject.value
+      ? await resetProjectPrompt(props.projectId, detail.key)
+      : await resetPrompt(detail.key)
     replacePrompt(updated)
     draft.value = updated.content
     resetVisible.value = false
-    toast.success('已恢复默认提示词')
+    toast.success(isProject.value ? '已恢复为继承全局 / 内置默认' : '已恢复默认提示词')
   } catch (err) {
     toast.error(getErrorMessage(err))
   } finally {
@@ -170,19 +206,19 @@ onMounted(() => {
       <div class="prompt__select">
         <span class="field__label">配置对象</span>
         <UiSelect v-model="activeKey" :options="promptOptions" placeholder="选择提示词" />
-        <span class="prompt__badge" :class="{ 'is-custom': active?.is_custom }">
-          {{ active?.is_custom ? '自定义' : '默认模板' }}
+        <span class="prompt__badge" :class="{ 'is-custom': hasOverride }">
+          {{ sourceLabel }}
         </span>
       </div>
       <UiButton
-        v-if="active?.is_custom"
+        v-if="hasOverride"
         variant="secondary"
         size="sm"
         :disabled="saving"
         @click="resetVisible = true"
       >
         <RotateCcw :size="13" />
-        恢复默认
+        {{ isProject ? '恢复为继承' : '恢复默认' }}
       </UiButton>
     </div>
 
@@ -212,14 +248,18 @@ onMounted(() => {
     </label>
 
     <div class="prompt__save">
-      <UiInput v-model="note" placeholder="版本备注（可选），例如：强调中文回答" />
+      <UiInput
+        v-if="!isProject"
+        v-model="note"
+        placeholder="版本备注（可选），例如：强调中文回答"
+      />
       <UiButton variant="primary" size="sm" :loading="saving" :disabled="loading || !active" @click="submit">
         <Save :size="13" />
         保存版本
       </UiButton>
     </div>
 
-    <div class="prompt__history">
+    <div v-if="!isProject" class="prompt__history">
       <div class="prompt__history-head">
         <History :size="13" />
         <span>历史版本</span>
@@ -251,15 +291,26 @@ onMounted(() => {
       </ul>
     </div>
 
+    <p v-else class="prompt__history-empty">
+      项目级提示词保存在 <code>.monthdev/agent.json</code>（随仓库提交，可 git diff 评审）；历史版本由 Git
+      记录，这里不做单独回退。
+    </p>
+
     <UiConfirmDialog
       v-model:visible="resetVisible"
-      title="恢复默认提示词"
-      confirm-text="恢复默认"
+      :title="isProject ? '恢复为继承' : '恢复默认提示词'"
+      :confirm-text="isProject ? '恢复继承' : '恢复默认'"
       danger
       :loading="resetting"
       @confirm="confirmReset"
     >
-      将删除「{{ active?.name }}」当前的自定义提示词并恢复默认模板，历史版本仍会保留。
+      <template v-if="isProject">
+        将删除「{{ active?.name }}」在本项目的提示词覆盖，回到继承全局 /
+        内置默认；改动会写回 <code>.monthdev/agent.json</code>。
+      </template>
+      <template v-else>
+        将删除「{{ active?.name }}」当前的自定义提示词并恢复默认模板，历史版本仍会保留。
+      </template>
     </UiConfirmDialog>
 
     <UiConfirmDialog

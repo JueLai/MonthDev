@@ -12,7 +12,7 @@ import { buildContextWindowOptions, isDeepSeekModel } from '../../utils/aiContex
 import { useAiChatStore } from '../../stores/aiChat'
 import { useToastStore } from '../../stores/toast'
 
-const props = defineProps<{ visible: boolean }>()
+const props = defineProps<{ visible: boolean; modelId?: string }>()
 const emit = defineEmits<{ (e: 'update:visible', value: boolean): void }>()
 
 const NEW_ID = '__new__'
@@ -213,7 +213,9 @@ async function init() {
     toast.error(getErrorMessage(error))
   }
   const preferred =
-    store.models.find((item) => item.id === store.selectedModelId) ?? store.models[0] ?? null
+    store.models.find((item) => item.id === (props.modelId || store.selectedModelId)) ??
+    store.models[0] ??
+    null
   if (preferred) selectModel(preferred.id)
   else startCreate()
 }

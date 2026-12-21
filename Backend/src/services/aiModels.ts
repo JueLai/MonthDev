@@ -68,6 +68,14 @@ function toDict(row: Row, apiKey?: string): Dict {
     context_window_label: window.label,
     thinking: row.thinking || '',
     reasoning_effort: row.reasoningEffort || '',
+    /** 1 = 启用；停用的连接不出现在模型选择器 */
+    enabled: row.enabled !== 0,
+    /** 1 = 全局默认连接（未指定连接时的兜底） */
+    is_default: row.isDefault === 1,
+    /** 接口方言，默认 openai */
+    kind: row.kind || 'openai',
+    last_checked_at: row.lastCheckedAt || '',
+    last_check_error: row.lastCheckError || '',
     created_at: row.createdAt,
   }
   if (apiKey !== undefined) data.api_key = apiKey
@@ -158,6 +166,8 @@ export function createModel(
   validateOptions(options)
 
   const timestamp = nowIso()
+  // 第一条连接、或当前没有任何默认连接时，新连接直接成为全局默认
+  const isDefault = db.select().from(aiModels).all().some((item) => item.isDefault === 1) ? 0 : 1
   const row: Row = {
     id: randomUUID().replace(/-/g, ''),
     name: trimmedName,
@@ -172,6 +182,11 @@ export function createModel(
     compactTokens: intOrNull(options.compact_tokens, null),
     thinking: normalizeThinking(options.thinking, ''),
     reasoningEffort: normalizeEffort(options.reasoning_effort, ''),
+    enabled: 1,
+    isDefault,
+    kind: 'openai',
+    lastCheckedAt: '',
+    lastCheckError: '',
     createdAt: timestamp,
     updatedAt: timestamp,
   }
@@ -220,6 +235,55 @@ export function deleteModel(modelId: string): void {
   const row = db.select().from(aiModels).where(eq(aiModels.id, modelId)).get()
   if (!row) throw new HttpError(404, '模型不存在')
   db.delete(aiModels).where(eq(aiModels.id, modelId)).run()
+  if (row.isDefault === 1) ensureDefaultModel(row.id)
+}
+
+/** 把全局默认让给最早创建的启用连接（没有启用连接时保持无默认）。 */
+function ensureDefaultModel(excludeId: string): void {
+  const candidates = db.select().from(aiModels).orderBy(asc(aiModels.createdAt)).all()
+  const next = candidates.find((item) => item.id !== excludeId && item.enabled !== 0)
+  if (next) db.update(aiModels).set({ isDefault: 1 }).where(eq(aiModels.id, next.id)).run()
+}
+
+/** 设为全局默认连接：同一时间只有一条 is_default = 1。 */
+export function setDefaultModel(modelId: string): Dict {
+  const row = db.select().from(aiModels).where(eq(aiModels.id, modelId)).get()
+  if (!row) throw new HttpError(404, '模型不存在')
+  if (row.enabled === 0) throw new HttpError(400, '已停用的连接不能设为默认')
+  const timestamp = nowIso()
+  db.update(aiModels).set({ isDefault: 0 }).run()
+  db.update(aiModels).set({ isDefault: 1, updatedAt: timestamp })
+    .where(eq(aiModels.id, modelId))
+    .run()
+  return toDict({ ...row, isDefault: 1, updatedAt: timestamp })
+}
+
+/** 启用 / 停用连接；停用当前的默认连接时，默认自动让给其他启用连接。 */
+export function setModelEnabled(modelId: string, enabled: boolean): Dict {
+  const row = db.select().from(aiModels).where(eq(aiModels.id, modelId)).get()
+  if (!row) throw new HttpError(404, '模型不存在')
+  const next: Row = {
+    ...row,
+    enabled: enabled ? 1 : 0,
+    updatedAt: nowIso(),
+  }
+  db.update(aiModels).set({ enabled: next.enabled, updatedAt: next.updatedAt })
+    .where(eq(aiModels.id, modelId))
+    .run()
+  if (!enabled && row.isDefault === 1) {
+    next.isDefault = 0
+    db.update(aiModels).set({ isDefault: 0 }).where(eq(aiModels.id, modelId)).run()
+    ensureDefaultModel(modelId)
+  }
+  return toDict(next)
+}
+
+/** 记录最近一次连通性测试结果；error 为空串表示测试通过。 */
+export function recordModelCheck(modelId: string, error: string): void {
+  db.update(aiModels)
+    .set({ lastCheckedAt: nowIso(), lastCheckError: error.slice(0, 500) })
+    .where(eq(aiModels.id, modelId))
+    .run()
 }
 
 function toRuntimeConfig(row: Row): Dict {
@@ -240,11 +304,17 @@ function toRuntimeConfig(row: Row): Dict {
   }
 }
 
-/** 按 ID 取模型配置；未指定时取最早接入的一个；返回空对象表示没有配置。 */
+/** 按 ID 取模型配置；未指定时按“默认连接 → 最早创建的启用连接 → 最早创建”兑底；返回空对象表示没有配置。 */
 export function resolveModel(modelId = ''): Dict {
-  const row = modelId
-    ? db.select().from(aiModels).where(eq(aiModels.id, modelId)).get()
-    : db.select().from(aiModels).orderBy(asc(aiModels.createdAt)).limit(1).get()
+  if (modelId) {
+    const row = db.select().from(aiModels).where(eq(aiModels.id, modelId)).get()
+    return row ? toRuntimeConfig(row) : {}
+  }
+  const rows = db.select().from(aiModels).orderBy(asc(aiModels.createdAt)).all()
+  const row =
+    rows.find((item) => item.isDefault === 1 && item.enabled !== 0) ??
+    rows.find((item) => item.enabled !== 0) ??
+    rows[0]
   if (!row) return {}
   return toRuntimeConfig(row)
 }

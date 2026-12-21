@@ -37,6 +37,15 @@ export interface AiModelConfig extends AiModelOptions {
   context_window_source?: 'model' | 'inferred' | 'default'
   /** 推断来源说明，例如 DeepSeek；非推断时为空串 */
   context_window_label?: string
+  /** 是否启用；停用的连接不出现在模型选择器 */
+  enabled?: boolean
+  /** 是否为全局默认连接 */
+  is_default?: boolean
+  /** 接口方言，默认 openai */
+  kind?: string
+  /** 最近一次连通性测试时间与失败原因 */
+  last_checked_at?: string
+  last_check_error?: string
   created_at: string
 }
 
@@ -291,6 +300,16 @@ export function updateAiModel(modelId: string, input: UpdateAiModelInput): Promi
 
 export function deleteAiModel(modelId: string): Promise<void> {
   return api.delete<void>(`/ai/models/${encodeURIComponent(modelId)}`)
+}
+
+/** 设为全局默认连接 */
+export function setDefaultAiModel(modelId: string): Promise<AiModelConfig> {
+  return api.post<AiModelConfig>(`/ai/models/${encodeURIComponent(modelId)}/default`, {})
+}
+
+/** 启用 / 停用连接 */
+export function setAiModelEnabled(modelId: string, enabled: boolean): Promise<AiModelConfig> {
+  return api.put<AiModelConfig>(`/ai/models/${encodeURIComponent(modelId)}/enabled`, { enabled })
 }
 
 export interface AiModelTestResult {

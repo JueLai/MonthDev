@@ -600,13 +600,15 @@ export function getSessionContext(sessionId: string): {
   summary: string
   summarySeq: number
   modelId: string
+  projectId: string
 } {
   const row = findSessionRow(sessionId)
-  if (!row) return { summary: '', summarySeq: 0, modelId: '' }
+  if (!row) return { summary: '', summarySeq: 0, modelId: '', projectId: '' }
   return {
     summary: row.contextSummary || '',
     summarySeq: row.contextSummarySeq || 0,
     modelId: row.modelId || '',
+    projectId: row.projectId || '',
   }
 }
 

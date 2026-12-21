@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { settings } from '../../config.js'
 import { HttpError } from '../../lib/errors.js'
 import * as aiModels from '../aiModels.js'
+import { resolveAgentConfig } from '../agentConfig.js'
 import { createExecution, type ProcessRunner } from '../execution/index.js'
 import { getProject, isSelfProject, projectPath } from '../projects.js'
 import type { PendingResume } from '../selfRestart.js'
@@ -351,8 +352,11 @@ function approvalDetail(name: string, args: Dict): Dict {
   return {}
 }
 
-function resolveModel(modelId: string): Dict {
-  const model = aiModels.effectiveModel(modelId)
+function resolveModel(modelId: string, projectId = ''): Dict {
+  // 带项目 id 时走项目治理配置的解析链（项目覆盖 → 全局连接 → .env 兜底）
+  const model = projectId
+    ? resolveAgentConfig(projectId, { modelId }).model
+    : aiModels.effectiveModel(modelId)
   if (Object.keys(model).length === 0) {
     throw new HttpError(400, '还没有接入模型，请在模型菜单中选择“接入模型”')
   }
@@ -631,7 +635,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   const requestedMode = String(payload.mode ?? 'agent')
   const approvalMode = String(payload.approval_mode ?? 'ask')
   const modelId = String(payload.model_id ?? '')
-  const model = resolveModel(modelId)
+  const model = resolveModel(modelId, projectId)
   const budget = resolveBudget(model)
 
   const skillId = String(payload.skill_id ?? '').trim()
@@ -655,7 +659,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   const git = await gitPromptInfo(root)
   // 系统提示词只放跨轮稳定的内容：Git 改动、当前打开文件这类每轮都会变的信息移到本轮用户消息，
   // 否则前缀每轮都变，整段历史上下文的多轮前缀缓存会全部失效。
-  const basePrompt = buildChatPrompt(mode, environment, root, git.stable, selfProject)
+  const basePrompt = buildChatPrompt(mode, environment, root, git.stable, selfProject, projectId)
   const rulesSection = buildRulesPromptSection(root)
   const promptWithRules = rulesSection ? `${basePrompt}\n\n${rulesSection}` : basePrompt
   const systemText = skill ? `${promptWithRules}\n\n${buildSkillPromptSection(skill)}` : promptWithRules
@@ -1034,7 +1038,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
             call.name === 'run_command' || call.name === 'run_in_terminal'
               ? String(args.command ?? '').trim()
               : ''
-          const policy = commandText ? checkCommandPolicy(commandText) : null
+          const policy = commandText ? checkCommandPolicy(commandText, { projectId }) : null
           const denied = policy?.decision === 'deny'
 
           let approved = true
@@ -1156,7 +1160,7 @@ export async function compactSession(sessionId: string, modelId = ''): Promise<D
   if (!chatSessions.sessionExists(sessionId)) throw new HttpError(404, '会话不存在')
   assertSessionIdle(sessionId)
   const sessionContext = chatSessions.getSessionContext(sessionId)
-  const model = resolveModel(modelId || sessionContext.modelId)
+  const model = resolveModel(modelId || sessionContext.modelId, sessionContext.projectId)
   const budget = resolveBudget(model)
   const history = chatSessions.loadHistory(sessionId, sessionContext.summarySeq)
   if (history.length === 0) throw new HttpError(400, '当前没有可压缩的历史消息')
@@ -1200,8 +1204,8 @@ export function assertSessionIdle(sessionId: string): void {
 }
 
 /** 校验模型配置可用，供需要先做数据变更的接口提前检查。 */
-export function assertModelReady(modelId: string): void {
-  resolveModel(modelId)
+export function assertModelReady(modelId: string, projectId = ''): void {
+  resolveModel(modelId, projectId)
 }
 
 function referenceList(raw: unknown): chatSessions.ChatReference[] {
@@ -1249,7 +1253,7 @@ export function startTurn(
 
   const root = projectPath(projectId)
   if (skillId) resolveSkill(root, skillId)
-  resolveModel(String(payload.model_id ?? ''))
+  resolveModel(String(payload.model_id ?? ''), projectId)
 
   const requested = String(payload.session_id ?? '').trim()
   if (requested) {

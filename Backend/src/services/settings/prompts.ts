@@ -1,7 +1,11 @@
-/** 系统提示词配置：默认模板变量渲染、完全替换、恢复默认与历史版本回退。 */
+/**
+ * 系统提示词配置：默认模板变量渲染、完全替换、恢复默认与历史版本回退。
+ * 传入 projectId 时走项目级覆盖（<project>/.monthdev/agent.json 的 prompt 段），否则读全局层。
+ */
 
 import { sqlite } from '../../db/client.js'
 import { HttpError } from '../../lib/errors.js'
+import { clearProjectPrompt, readProjectPrompt, writeProjectPrompt } from '../agentConfig.js'
 import { deleteSetting, getSetting, getSettingRow, setSetting } from './store.js'
 
 export type PromptKey = 'chat' | 'terminal'
@@ -19,6 +23,8 @@ export interface PromptDefinition {
   defaultContent: string
 }
 
+export type PromptSource = 'project' | 'global' | 'default'
+
 export interface PromptDetail {
   key: PromptKey
   name: string
@@ -26,7 +32,10 @@ export interface PromptDetail {
   variables: PromptVariable[]
   default_content: string
   content: string
+  /** 当前作用域是否有自定义覆盖（项目作用域下 = 项目文件里有该键） */
   is_custom: boolean
+  /** 生效内容的来源：项目覆盖 / 全局覆盖 / 内置默认 */
+  source: PromptSource
   updated_at: string
 }
 
@@ -39,7 +48,7 @@ export interface PromptVersion {
 }
 
 /** 代码页 AI 助手默认系统提示词，{{modeAbility}} / {{modeRules}} 由运行模式填充。 */
-export const CHAT_PROMPT_DEFAULT = `你是嵌入在 MonthDev 代码编辑器里的 AI 助手。{{modeAbility}}
+export const CHAT_PROMPT_DEFAULT = `你是 July（七月），嵌入在 MonthDev 代码编辑器里的 AI 助手（对话面板就以你的名字命名）。{{modeAbility}}
 
 运行环境：
 - 操作系统：{{os}}
@@ -111,47 +120,69 @@ function overrideKey(key: PromptKey): string {
   return `prompt.${key}`
 }
 
-/** 读取当前生效的提示词模板：有自定义覆盖用覆盖，否则用默认模板。 */
-function effectiveTemplate(key: PromptKey): string {
+/** 项目级提示词覆盖；未覆盖返回空串。 */
+function projectOverride(key: PromptKey, projectId: string): string {
+  return projectId ? readProjectPrompt(projectId, key) : ''
+}
+
+/** 读取当前生效的提示词模板：项目覆盖 → 全局覆盖 → 内置默认。 */
+function effectiveTemplate(key: PromptKey, projectId = ''): string {
+  const project = projectOverride(key, projectId)
+  if (project) return project
   return getSetting(overrideKey(key)) ?? PROMPT_DEFINITIONS[key].defaultContent
 }
 
 /** 用运行时变量渲染提示词模板；未知变量保持原样便于排查拼写错误。 */
-export function renderPrompt(key: PromptKey, vars: Record<string, string>): string {
-  return effectiveTemplate(key).replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, name: string) => {
+export function renderPrompt(key: PromptKey, vars: Record<string, string>, projectId = ''): string {
+  return effectiveTemplate(key, projectId).replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, name: string) => {
     return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name] ?? '') : match
   })
 }
 
-function toPromptDetail(key: PromptKey): PromptDetail {
+function toPromptDetail(key: PromptKey, projectId = ''): PromptDetail {
   const def = PROMPT_DEFINITIONS[key]
   const row = getSettingRow(overrideKey(key))
+  const project = projectOverride(key, projectId)
+  const source: PromptSource = project ? 'project' : row ? 'global' : 'default'
   return {
     key,
     name: def.name,
     description: def.description,
     variables: def.variables,
     default_content: def.defaultContent,
-    content: row?.value ?? def.defaultContent,
-    is_custom: Boolean(row),
-    updated_at: row?.updated_at ?? '',
+    content: project || row?.value || def.defaultContent,
+    is_custom: projectId ? Boolean(project) : Boolean(row),
+    source,
+    // 项目级覆盖不做文件级版本历史（历史交给 Git），因此没有更新时间
+    updated_at: projectId ? '' : (row?.updated_at ?? ''),
   }
 }
 
-export function listPromptDetails(): PromptDetail[] {
-  return (Object.keys(PROMPT_DEFINITIONS) as PromptKey[]).map(toPromptDetail)
+export function listPromptDetails(projectId = ''): PromptDetail[] {
+  return (Object.keys(PROMPT_DEFINITIONS) as PromptKey[]).map((key) => toPromptDetail(key, projectId))
 }
 
-export function getPromptDetail(rawKey: string): PromptDetail {
-  return toPromptDetail(assertPromptKey(rawKey))
+export function getPromptDetail(rawKey: string, projectId = ''): PromptDetail {
+  return toPromptDetail(assertPromptKey(rawKey), projectId)
 }
 
-export function savePrompt(rawKey: string, rawContent: string, note = ''): PromptDetail {
+export function savePrompt(
+  rawKey: string,
+  rawContent: string,
+  note = '',
+  projectId = ''
+): PromptDetail {
   const key = assertPromptKey(rawKey)
   const content = String(rawContent ?? '').trim()
   if (!content) throw new HttpError(400, '系统提示词不能为空')
   if (content.length > MAX_PROMPT_CONTENT) {
     throw new HttpError(400, `系统提示词不能超过 ${MAX_PROMPT_CONTENT} 个字符`)
+  }
+
+  // 项目级覆盖写进 .monthdev/agent.json，不记数据库版本（历史由 Git 承担）
+  if (projectId) {
+    writeProjectPrompt(projectId, key, content)
+    return toPromptDetail(key, projectId)
   }
 
   const now = new Date().toISOString()
@@ -168,15 +199,20 @@ export function savePrompt(rawKey: string, rawContent: string, note = ''): Promp
   return toPromptDetail(key)
 }
 
-/** 恢复默认：删除自定义覆盖，默认模板重新生效。 */
-export function resetPrompt(rawKey: string): PromptDetail {
+/** 恢复默认：项目作用域下删除项目覆盖（回到继承），全局作用域下删除全局覆盖。 */
+export function resetPrompt(rawKey: string, projectId = ''): PromptDetail {
   const key = assertPromptKey(rawKey)
+  if (projectId) {
+    clearProjectPrompt(projectId, key)
+    return toPromptDetail(key, projectId)
+  }
   deleteSetting(overrideKey(key))
   return toPromptDetail(key)
 }
 
-export function listPromptVersions(rawKey: string): PromptVersion[] {
+export function listPromptVersions(rawKey: string, projectId = ''): PromptVersion[] {
   const key = assertPromptKey(rawKey)
+  if (projectId) return []
   return sqlite
     .prepare(
       'select id, key, content, note, created_at from prompt_versions where key = ? order by id desc limit ?'
@@ -185,8 +221,11 @@ export function listPromptVersions(rawKey: string): PromptVersion[] {
 }
 
 /** 回退到指定历史版本：把旧内容保存为新的当前版本，并记录一条回退历史。 */
-export function rollbackPrompt(rawKey: string, versionId: number): PromptDetail {
+export function rollbackPrompt(rawKey: string, versionId: number, projectId = ''): PromptDetail {
   const key = assertPromptKey(rawKey)
+  if (projectId) {
+    throw new HttpError(400, '项目级提示词的历史由 Git 记录，不支持版本回退；请直接编辑或删除项目覆盖')
+  }
   const row = sqlite
     .prepare('select id, key, content, note, created_at from prompt_versions where id = ? and key = ?')
     .get(versionId, key) as PromptVersion | undefined

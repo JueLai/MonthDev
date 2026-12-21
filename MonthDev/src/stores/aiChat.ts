@@ -16,6 +16,8 @@ import {
   resolveAiQuestion,
   rewindAiChatSession,
   setAiChatSessionPinned,
+  setAiModelEnabled,
+  setDefaultAiModel,
   retryAiChat,
   stopAiChatTurn,
   streamAiChat,
@@ -173,8 +175,11 @@ export const useAiChatStore = defineStore('aiChat', () => {
   async function loadModels() {
     const list = await listAiModels()
     models.value = list
-    if (!list.some((item) => item.id === selectedModelId.value)) {
-      selectModel(list[0]?.id ?? '')
+    const enabled = list.filter((item) => item.enabled !== false)
+    if (!enabled.some((item) => item.id === selectedModelId.value)) {
+      // 未选中或选中的连接已停用：回退到全局默认连接，其次是第一条启用连接
+      const fallback = enabled.find((item) => item.is_default) ?? enabled[0]
+      selectModel(fallback?.id ?? '')
     }
   }
 
@@ -197,6 +202,20 @@ export const useAiChatStore = defineStore('aiChat', () => {
     if (selectedModelId.value === modelId) {
       selectModel(models.value[0]?.id ?? '')
     }
+  }
+
+  /** 设为全局默认连接：后端会把其他连接的同名标记清掉 */
+  async function setDefaultModel(modelId: string) {
+    const updated = await setDefaultAiModel(modelId)
+    models.value = models.value.map((item) => (item.id === updated.id ? updated : { ...item, is_default: false }))
+    return updated
+  }
+
+  async function setModelEnabled(modelId: string, enabled: boolean) {
+    const updated = await setAiModelEnabled(modelId, enabled)
+    // 停用默认连接时默认会转移给其他连接，因此直接重新拉一遍列表
+    await loadModels()
+    return updated
   }
 
   function mode(projectId: string): AiChatMode {
@@ -1339,6 +1358,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
     addModel,
     editModel,
     removeModel,
+    setDefaultModel,
+    setModelEnabled,
     mode,
     setMode,
     approvalMode,

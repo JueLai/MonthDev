@@ -49,6 +49,10 @@ const ModelTestSchema = z.object({
   model_id: z.string().max(120).default(''),
 })
 
+const ModelEnabledSchema = z.object({
+  enabled: z.boolean(),
+})
+
 const ApprovalSchema = z.object({ approved: z.boolean() })
 
 const QuestionAnswersSchema = z.object({
@@ -157,12 +161,32 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/ai/models/test', async (request) => {
     const body = parseBody(ModelTestSchema, request.body ?? {})
-    return aiModels.testConnection({
-      baseUrl: body.base_url,
-      model: body.model,
-      apiKey: body.api_key,
-      modelId: body.model_id || undefined,
-    })
+    try {
+      const result = await aiModels.testConnection({
+        baseUrl: body.base_url,
+        model: body.model,
+        apiKey: body.api_key,
+        modelId: body.model_id || undefined,
+      })
+      if (body.model_id) aiModels.recordModelCheck(body.model_id, '')
+      return result
+    } catch (error) {
+      if (body.model_id) {
+        aiModels.recordModelCheck(body.model_id, error instanceof Error ? error.message : '连接测试失败')
+      }
+      throw error
+    }
+  })
+
+  app.post('/ai/models/:modelId/default', async (request) => {
+    const { modelId } = request.params as { modelId: string }
+    return aiModels.setDefaultModel(modelId)
+  })
+
+  app.put('/ai/models/:modelId/enabled', async (request) => {
+    const { modelId } = request.params as { modelId: string }
+    const body = parseBody(ModelEnabledSchema, request.body ?? {})
+    return aiModels.setModelEnabled(modelId, body.enabled)
   })
 
   app.delete('/ai/models/:modelId', async (request, reply) => {
@@ -329,7 +353,7 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     const { projectId } = request.params as { projectId: string }
     const body = parseBody(RetrySchema, request.body ?? {})
     chatSessions.assertSessionProject(body.session_id, projectId)
-    chatService.assertModelReady(body.model_id)
+    chatService.assertModelReady(body.model_id, projectId)
     chatService.assertSessionIdle(body.session_id)
     const target = chatSessions.getRetryTarget(body.session_id, body.message_id)
     const payload: Dict = {

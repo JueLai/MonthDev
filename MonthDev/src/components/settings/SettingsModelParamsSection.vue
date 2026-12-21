@@ -33,7 +33,10 @@ const modelId = computed({
 })
 
 const modelOptions = computed(() =>
-  store.models.map((item) => ({ label: `${item.name}（${item.model}）`, value: item.id })),
+  store.models.map((item) => ({
+    label: `${item.name}（${item.model}）${item.enabled === false ? ' · 已停用' : ''}`,
+    value: item.id,
+  })),
 )
 const current = computed(
   () => store.models.find((item) => item.id === store.selectedModelId) ?? null,
@@ -179,7 +182,7 @@ onMounted(async () => {
 
     <div v-if="loading" class="model-params__state">加载模型配置…</div>
     <div v-else-if="store.models.length === 0" class="model-params__state">
-      还没有接入模型，请先在 AI 对话的模型菜单中接入模型。
+      还没有接入连接，请先在「连接与密钥」中接入。
     </div>
     <template v-else-if="current">
       <div class="model-params__grid">

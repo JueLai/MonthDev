@@ -493,7 +493,10 @@ const currentMode = computed(() => store.mode(props.projectId))
 const currentApproval = computed(() => store.approvalMode(props.projectId))
 
 const modelOptions = computed(() => [
-  ...store.models.map((item) => ({ label: item.name, value: item.id, icon: Sparkles })),
+  // 停用的连接不出现在模型选择器中
+  ...store.models
+    .filter((item) => item.enabled !== false)
+    .map((item) => ({ label: item.name, value: item.id, icon: Sparkles })),
   { label: '接入模型…', value: '__add__', icon: Plus },
 ])
 

@@ -1,13 +1,31 @@
 /**
- * 终端命令策略：内置硬黑名单 + 用户白名单/黑名单。
+ * 终端命令策略：内置硬黑名单 + 全局默认层 + 项目层（.monthdev/agent.json 的 command_policy 段）。
  * 按 Shell 语法拆分复合命令后逐段匹配，黑名单优先于白名单。
  */
 
+import {
+  clearProjectCommandPolicy as clearProjectPolicySection,
+  readProjectCommandPolicy,
+  writeProjectCommandPolicy,
+} from '../agentConfig.js'
 import { getSetting, setSetting } from '../settings/store.js'
 
 export interface CommandPolicy {
   whitelist: string[]
   blacklist: string[]
+}
+
+export interface ProjectCommandPolicyInput extends CommandPolicy {
+  /** 是否叠加全局默认层，缺省 true */
+  inherit_blacklist?: boolean
+}
+
+export interface CommandPolicyDetail extends CommandPolicy {
+  hard_blacklist: string[]
+  /** 项目层是否叠加全局默认层（全局作用域下恒为 true） */
+  inherit_blacklist: boolean
+  global: CommandPolicy
+  project: { whitelist: string[]; blacklist: string[]; inherit_blacklist: boolean; is_custom: boolean }
 }
 
 export interface CommandPolicyCheck {
@@ -194,6 +212,53 @@ export function getCommandPolicy(): CommandPolicy {
   }
 }
 
+/** 全局默认层命令策略（不含项目层）。 */
+export function getGlobalCommandPolicy(): CommandPolicy {
+  return getCommandPolicy()
+}
+
+/** 生效命令策略：项目层存在时按「项目 whitelist ∪（inherit ? 全局 whitelist）」合并。 */
+export function getEffectiveCommandPolicy(projectId = ''): CommandPolicy {
+  const global = getGlobalCommandPolicy()
+  if (!projectId) return global
+  const project = readProjectCommandPolicy(projectId)
+  if (!project) return global
+  const inherit = project.inherit_blacklist
+  return {
+    whitelist: normalizePatterns([
+      ...project.whitelist,
+      ...(inherit ? global.whitelist : []),
+    ]),
+    blacklist: normalizePatterns([
+      ...project.blacklist,
+      ...(inherit ? global.blacklist : []),
+    ]),
+  }
+}
+
+/** 给界面用的命令策略详情：生效值 + 全局层 + 项目层。 */
+export function describeCommandPolicy(projectId = ''): CommandPolicyDetail {
+  const global = getGlobalCommandPolicy()
+  const project = projectId ? readProjectCommandPolicy(projectId) : null
+  const effective = getEffectiveCommandPolicy(projectId)
+  return {
+    whitelist: effective.whitelist,
+    blacklist: effective.blacklist,
+    hard_blacklist: HARD_BLACKLIST,
+    inherit_blacklist: project ? project.inherit_blacklist : true,
+    global,
+    project: project
+      ? {
+          whitelist: project.whitelist,
+          blacklist: project.blacklist,
+          inherit_blacklist: project.inherit_blacklist,
+          is_custom: true,
+        }
+      : { whitelist: [], blacklist: [], inherit_blacklist: true, is_custom: false },
+  }
+}
+
+/** 保存全局默认层命令策略。 */
 export function saveCommandPolicy(input: Partial<CommandPolicy>): CommandPolicy {
   const policy: CommandPolicy = {
     whitelist: normalizePatterns(input.whitelist),
@@ -203,14 +268,36 @@ export function saveCommandPolicy(input: Partial<CommandPolicy>): CommandPolicy 
   return policy
 }
 
-/** 校验一条完整命令；复合命令逐段检查，任一段命中黑名单即拒绝。 */
-export function checkCommandPolicy(command: string): CommandPolicyCheck {
+/** 保存项目级命令策略（写 .monthdev/agent.json 的 command_policy 段）。 */
+export function saveProjectCommandPolicy(
+  projectId: string,
+  input: Partial<ProjectCommandPolicyInput>
+): CommandPolicyDetail {
+  writeProjectCommandPolicy(projectId, {
+    whitelist: input.whitelist,
+    blacklist: input.blacklist,
+    inherit_blacklist: input.inherit_blacklist,
+  })
+  return describeCommandPolicy(projectId)
+}
+
+/** 删除项目级命令策略（恢复为继承全局）。 */
+export function clearProjectCommandPolicy(projectId: string): CommandPolicyDetail {
+  clearProjectPolicySection(projectId)
+  return describeCommandPolicy(projectId)
+}
+
+/** 校验一条完整命令；复合命令逐段检查，任一段命中黑名单即拒绝。带 projectId 时叠加项目层策略。 */
+export function checkCommandPolicy(
+  command: string,
+  options: { projectId?: string } = {}
+): CommandPolicyCheck {
   const cleaned = splitSegments(command).map(cleanSegment).filter(Boolean)
   if (!cleaned.length) {
     return { decision: 'default', reason: '', pattern: '', scope: '' }
   }
 
-  const policy = getCommandPolicy()
+  const policy = getEffectiveCommandPolicy(options.projectId ?? '')
   const denyRules: Array<{ pattern: string; scope: 'hard' | 'blacklist' }> = [
     ...HARD_BLACKLIST.map((pattern) => ({ pattern, scope: 'hard' as const })),
     ...policy.blacklist.map((pattern) => ({ pattern, scope: 'blacklist' as const })),

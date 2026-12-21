@@ -7,7 +7,7 @@ import { and, asc, eq } from 'drizzle-orm'
 import { db } from '../db/client.js'
 import { projectTasks } from '../db/schema.js'
 import { HttpError } from '../lib/errors.js'
-import * as aiModels from './aiModels.js'
+import { resolveAgentConfig } from './agentConfig.js'
 import { OpenAICompatibleProvider } from './agents/providers.js'
 import { getProject } from './projects.js'
 
@@ -208,7 +208,7 @@ export async function generateTasks(
   const text = goal.trim()
   if (!text) throw new HttpError(400, '请填写任务目标')
 
-  const model = aiModels.effectiveModel(modelId)
+  const model = resolveAgentConfig(projectId, { modelId }).model
   if (!model.model || !model.api_key) {
     throw new HttpError(400, '还没有接入模型，请先在模型菜单中接入模型')
   }

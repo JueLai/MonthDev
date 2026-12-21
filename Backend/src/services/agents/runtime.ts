@@ -7,7 +7,7 @@ import { AsyncQueue, TIMEOUT } from '../../lib/asyncQueue.js'
 import { clipOutput } from '../../lib/output.js'
 import { HttpError } from '../../lib/errors.js'
 import { createExecution, type ProcessRunner, type WorkspaceManager } from '../execution/index.js'
-import * as aiModels from '../aiModels.js'
+import { resolveAgentConfig } from '../agentConfig.js'
 import { getProject, isSelfProject, projectPath } from '../projects.js'
 import { buildRulesPromptSection } from '../rules/loader.js'
 import { runSelfCheck } from '../selfcheck.js'
@@ -145,7 +145,7 @@ export class AgentRuntime {
         ? (payload.agent as Dict)
         : {}
 
-    const model = aiModels.effectiveModel(stored?.model_id ?? '')
+    const model = resolveAgentConfig(projectId, { modelId: stored?.model_id ?? '' }).model
     if (!model.model || !model.api_key) {
       throw new HttpError(400, '未配置 Agent 模型，请先在模型菜单中接入模型')
     }

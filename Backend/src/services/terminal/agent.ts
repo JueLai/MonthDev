@@ -2,6 +2,7 @@
 
 import { AsyncQueue } from '../../lib/asyncQueue.js'
 import { HttpError } from '../../lib/errors.js'
+import { resolveAgentConfig } from '../agentConfig.js'
 import * as aiModels from '../aiModels.js'
 import * as sshFiles from '../sshFiles.js'
 import { projectPath } from '../projects.js'
@@ -147,14 +148,18 @@ function systemPrompt(session: TerminalSession, recent: string, mode: string): s
         '6. 最终用中文简要说明你做了什么、结果如何，不要重复大段命令输出。',
       ]
 
-  const rendered = renderPrompt('terminal', {
-    modeAbility: ability,
-    modeRules: rules.join('\n'),
-    sessionTitle: session.title,
-    environment,
-    terminalState: session.state,
-    recent,
-  })
+  const rendered = renderPrompt(
+    'terminal',
+    {
+      modeAbility: ability,
+      modeRules: rules.join('\n'),
+      sessionTitle: session.title,
+      environment,
+      terminalState: session.state,
+      recent,
+    },
+    session.projectId
+  )
 
   let root: string | null = null
   if (session.projectId) {
@@ -175,7 +180,7 @@ async function runCommand(
 ): Promise<Dict> {
   const text = (command ?? '').trim()
   if (!text) return { error: '命令不能为空' }
-  const verdict = checkCommandPolicy(text)
+  const verdict = checkCommandPolicy(text, { projectId: session.projectId })
   if (verdict.decision === 'deny') {
     return { error: `命令被策略禁止：${verdict.reason}` }
   }
@@ -261,7 +266,7 @@ async function runChat(
     { role: 'user', content: message },
   ]
 
-  const model = aiModels.effectiveModel()
+  const model = resolveModelFor(session.projectId)
   const provider = new OpenAICompatibleProvider(
     mode === 'manual' ? MANUAL_TOOL_DEFS : AUTO_TOOL_DEFS,
     model
@@ -397,11 +402,16 @@ export async function runOnce(
   }
 }
 
-function validateChat(message: string, mode: string): string {
+/** 终端 AI 的模型：有项目时走项目治理配置的解析链（项目覆盖 → 全局 → .env），否则只走全局层。 */
+function resolveModelFor(projectId: string): Dict {
+  return projectId ? resolveAgentConfig(projectId, {}).model : aiModels.effectiveModel('')
+}
+
+function validateChat(message: string, mode: string, projectId: string): string {
   const text = (message ?? '').trim()
   if (!text) throw new HttpError(400, '请输入内容')
   if (mode !== 'auto' && mode !== 'manual') throw new HttpError(400, '不支持的运行模式')
-  if (Object.keys(aiModels.effectiveModel()).length === 0) {
+  if (Object.keys(resolveModelFor(projectId)).length === 0) {
     throw new HttpError(400, '还没有接入模型，请在模型菜单中选择“接入模型”')
   }
   return text
@@ -414,7 +424,7 @@ export function startStream(
   mode = 'auto',
   signal?: AbortSignal
 ): AsyncGenerator<string> {
-  const text = validateChat(message, mode)
+  const text = validateChat(message, mode, session.projectId)
 
   if (busySessions.has(session.id)) {
     throw new HttpError(409, 'AI 正在处理上一条指令，请稍候')

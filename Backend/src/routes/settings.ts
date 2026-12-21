@@ -6,11 +6,11 @@ import { z } from 'zod'
 import { HttpError } from '../lib/errors.js'
 import { parseBody } from '../lib/validate.js'
 import {
-  HARD_BLACKLIST,
   checkCommandPolicy,
-  getCommandPolicy,
+  describeCommandPolicy,
   saveCommandPolicy,
 } from '../services/agents/commandPolicy.js'
+import { getGlobalFileGuard, saveGlobalFileGuard } from '../services/agents/fileGuard.js'
 import { projectPath } from '../services/projects.js'
 import * as rules from '../services/rules/loader.js'
 import * as prompts from '../services/settings/prompts.js'
@@ -38,6 +38,13 @@ const CommandPolicySchema = z.object({
 
 const CommandCheckSchema = z.object({
   command: z.string().min(1).max(4000),
+  /** 可选：带上项目 id 时按该项目的生效策略校验（项目层 ∪ 全局层） */
+  project_id: z.string().max(200).optional(),
+})
+
+const FileGuardSchema = z.object({
+  deny: z.array(z.string().max(200)).max(200).default([]),
+  allow: z.array(z.string().max(200)).max(200).default([]),
 })
 
 function projectRootFromQuery(query: unknown): string | null {
@@ -114,11 +121,8 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(204).send()
   })
 
-  // 终端命令策略
-  app.get('/settings/command-policy', async () => ({
-    ...getCommandPolicy(),
-    hard_blacklist: HARD_BLACKLIST,
-  }))
+  // 终端命令策略（全局默认层）
+  app.get('/settings/command-policy', async () => describeCommandPolicy())
 
   app.put('/settings/command-policy', async (request) => {
     const body = parseBody(CommandPolicySchema, request.body ?? {})
@@ -127,6 +131,14 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/settings/command-policy/check', async (request) => {
     const body = parseBody(CommandCheckSchema, request.body ?? {})
-    return checkCommandPolicy(body.command)
+    return checkCommandPolicy(body.command, { projectId: body.project_id ?? '' })
+  })
+
+  // 文件写入保护（全局默认层；项目层在 /projects/:projectId/file-guard）
+  app.get('/settings/file-guard', async () => getGlobalFileGuard())
+
+  app.put('/settings/file-guard', async (request) => {
+    const body = parseBody(FileGuardSchema, request.body ?? {})
+    return saveGlobalFileGuard(body)
   })
 }

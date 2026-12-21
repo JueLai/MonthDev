@@ -33,6 +33,8 @@ export interface PromptVariable {
 
 export type PromptKey = 'chat' | 'terminal'
 
+export type ConfigSource = 'project' | 'global' | 'default'
+
 export interface PromptDetail {
   key: PromptKey
   name: string
@@ -40,7 +42,10 @@ export interface PromptDetail {
   variables: PromptVariable[]
   default_content: string
   content: string
+  /** 当前作用域是否有自定义覆盖 */
   is_custom: boolean
+  /** 生效内容的来源：项目覆盖 / 全局覆盖 / 内置默认 */
+  source?: ConfigSource
   updated_at: string
 }
 
@@ -59,6 +64,17 @@ export interface CommandPolicy {
 
 export interface CommandPolicyResponse extends CommandPolicy {
   hard_blacklist: string[]
+  /** 项目层是否叠加全局默认层 */
+  inherit_blacklist?: boolean
+  /** 全局默认层 */
+  global?: CommandPolicy
+  /** 项目层（项目作用域下有意义） */
+  project?: {
+    whitelist: string[]
+    blacklist: string[]
+    inherit_blacklist: boolean
+    is_custom: boolean
+  }
 }
 
 export interface CommandPolicyCheck {
@@ -66,6 +82,63 @@ export interface CommandPolicyCheck {
   reason: string
   pattern: string
   scope: string
+}
+
+export interface FileGuardPolicy {
+  /** 命中即拒绝写入的 glob 列表 */
+  deny: string[]
+  /** deny 内部的例外 glob 列表 */
+  allow: string[]
+}
+
+export interface FileGuardResponse extends FileGuardPolicy {
+  global?: FileGuardPolicy
+  project?: FileGuardPolicy & { is_custom: boolean }
+}
+
+/** 项目级连接字段覆盖：缺键 = 继承全局；null = 显式清空 */
+export interface ProjectConnectionOverride {
+  model?: string | null
+  base_url?: string | null
+  temperature?: number | null
+  top_p?: number | null
+  max_tokens?: number | null
+  context_window?: number | null
+  compact_ratio?: number | null
+  compact_tokens?: number | null
+  thinking?: string | null
+  reasoning_effort?: string | null
+}
+
+export interface ProjectAgentConfig {
+  /** 合并后的生效配置（不含明文 api_key） */
+  effective: Record<string, unknown> & {
+    has_api_key?: boolean
+    effective_context_window?: number
+    context_window_source?: 'model' | 'inferred' | 'default'
+    context_window_label?: string
+  }
+  /** `.monthdev/agent.json` 里的原始覆盖 */
+  overrides: {
+    connection_id: string
+    connection_alias: string
+    connection: ProjectConnectionOverride
+  }
+  /** 每个连接字段的来源 */
+  sources: Record<string, ConfigSource>
+  /** connection_id → 是否配置了项目级 api_key（永不回明文） */
+  secrets: Record<string, { has_api_key: boolean }>
+  connection_id: string
+  connection_name: string
+  has_file: boolean
+  updated_at: string
+  warnings: string[]
+}
+
+export interface ProjectAgentConfigInput {
+  connection_id?: string
+  connection_alias?: string
+  connection?: ProjectConnectionOverride
 }
 
 function projectQuery(projectId?: string): string {
@@ -129,6 +202,119 @@ export function saveCommandPolicy(policy: CommandPolicy): Promise<CommandPolicy>
   return api.put<CommandPolicy>('/settings/command-policy', policy)
 }
 
-export function checkCommandPolicy(command: string): Promise<CommandPolicyCheck> {
-  return api.post<CommandPolicyCheck>('/settings/command-policy/check', { command })
+export function checkCommandPolicy(
+  command: string,
+  projectId?: string,
+): Promise<CommandPolicyCheck> {
+  return api.post<CommandPolicyCheck>('/settings/command-policy/check', {
+    command,
+    project_id: projectId ?? '',
+  })
+}
+
+// ------------------------------------------------------------ 文件写入保护
+
+export function getFileGuard(): Promise<FileGuardPolicy> {
+  return api.get<FileGuardPolicy>('/settings/file-guard')
+}
+
+export function saveFileGuard(policy: FileGuardPolicy): Promise<FileGuardPolicy> {
+  return api.put<FileGuardPolicy>('/settings/file-guard', policy)
+}
+
+// ------------------------------------------------------------ 项目级治理配置（.monthdev/）
+
+export function getProjectAgentConfig(projectId: string): Promise<ProjectAgentConfig> {
+  return api.get<ProjectAgentConfig>(`/projects/${encodeURIComponent(projectId)}/agent-config`)
+}
+
+/** 保存项目覆盖：body 即全部覆盖（缺键 = 删除该覆盖） */
+export function saveProjectAgentConfig(
+  projectId: string,
+  input: ProjectAgentConfigInput,
+): Promise<ProjectAgentConfig> {
+  return api.put<ProjectAgentConfig>(
+    `/projects/${encodeURIComponent(projectId)}/agent-config`,
+    input,
+  )
+}
+
+/** 清空本项目全部覆盖（回到纯继承） */
+export function clearProjectAgentConfig(projectId: string): Promise<ProjectAgentConfig> {
+  return api.delete<ProjectAgentConfig>(`/projects/${encodeURIComponent(projectId)}/agent-config`)
+}
+
+/** 设置 / 清除项目级 api_key（api_key 传空串表示清除） */
+export function saveProjectAgentSecret(
+  projectId: string,
+  input: { connection_id: string; api_key: string },
+): Promise<ProjectAgentConfig> {
+  return api.put<ProjectAgentConfig>(
+    `/projects/${encodeURIComponent(projectId)}/agent-config/secret`,
+    input,
+  )
+}
+
+// ------------------------------------------------------------ 项目级治理：提示词 / 命令策略 / 文件保护
+
+/** 项目级提示词（含来源：项目覆盖 / 继承全局 / 内置默认） */
+export function listProjectPrompts(projectId: string): Promise<PromptDetail[]> {
+  return api.get<PromptDetail[]>(`/projects/${encodeURIComponent(projectId)}/prompts`)
+}
+
+export function saveProjectPrompt(
+  projectId: string,
+  key: PromptKey,
+  content: string,
+  note = '',
+): Promise<PromptDetail> {
+  return api.put<PromptDetail>(`/projects/${encodeURIComponent(projectId)}/prompts/${key}`, {
+    content,
+    note,
+  })
+}
+
+/** 删除项目覆盖 = 恢复为继承全局 / 内置默认 */
+export function resetProjectPrompt(projectId: string, key: PromptKey): Promise<PromptDetail> {
+  return api.delete<PromptDetail>(`/projects/${encodeURIComponent(projectId)}/prompts/${key}`)
+}
+
+export function getProjectCommandPolicy(projectId: string): Promise<CommandPolicyResponse> {
+  return api.get<CommandPolicyResponse>(
+    `/projects/${encodeURIComponent(projectId)}/command-policy`,
+  )
+}
+
+export function saveProjectCommandPolicy(
+  projectId: string,
+  policy: CommandPolicy & { inherit_blacklist: boolean },
+): Promise<CommandPolicyResponse> {
+  return api.put<CommandPolicyResponse>(
+    `/projects/${encodeURIComponent(projectId)}/command-policy`,
+    policy,
+  )
+}
+
+export function resetProjectCommandPolicy(projectId: string): Promise<CommandPolicyResponse> {
+  return api.delete<CommandPolicyResponse>(
+    `/projects/${encodeURIComponent(projectId)}/command-policy`,
+  )
+}
+
+export function getProjectFileGuard(projectId: string): Promise<FileGuardResponse> {
+  return api.get<FileGuardResponse>(`/projects/${encodeURIComponent(projectId)}/file-guard`)
+}
+
+export function saveProjectFileGuard(
+  projectId: string,
+  policy: FileGuardPolicy,
+): Promise<FileGuardResponse> {
+  return api.put<FileGuardResponse>(
+    `/projects/${encodeURIComponent(projectId)}/file-guard`,
+    policy,
+  )
+}
+
+export function resetProjectFileGuard(projectId: string): Promise<FileGuardResponse> {
+  return api.delete<FileGuardResponse>(`/projects/${encodeURIComponent(projectId)}/file-guard`)
 }

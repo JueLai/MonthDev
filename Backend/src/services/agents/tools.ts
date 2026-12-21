@@ -18,6 +18,7 @@ import * as terminalService from '../terminal/index.js'
 import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
 import { webFetch, webSearch } from './web.js'
 import { checkCommandPolicy } from './commandPolicy.js'
+import { checkFileWrite } from './fileGuard.js'
 import { toolOutcome, type Dict, type ToolOutcome } from './types.js'
 import { TOOL_DEFS, TOOL_META } from './toolDefs.js'
 import { ToolError } from './toolError.js'
@@ -237,6 +238,19 @@ export function normalizeQuestions(raw: unknown): AskUserQuestionInput[] {
       options,
     }
   })
+}
+
+/**
+ * 可配置的文件写入保护：命中全局 / 项目 file_guard 的 deny 且未被 allow 反悔时直接拒绝。
+ * 属于项目治理策略（不是审批），因此不走审批流程，理由写进 tool 错误里让模型放弃重试。
+ */
+function assertFileWritable(ctx: ToolContext, target: string, action: '写入' | '删除'): void {
+  const result = checkFileWrite(ctx.project_id, relativePath(ctx.root, target))
+  if (!result.denied) return
+  throw new ToolError(
+    `${action}被文件保护策略拒绝：${result.reason}。这是项目/全局安全策略，请勿重试；` +
+      '如确需修改该文件，请让用户在「安全策略 → 文件写入保护」中调整（例外放行）'
+  )
 }
 
 export interface ToolContext {
@@ -543,6 +557,7 @@ export async function executeTool(
       const target = resolvePath(ctx.root, String(args.path ?? ''))
       if (target === path.resolve(ctx.root)) throw new ToolError('不能写入工作区根目录')
       if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止写入')
+      assertFileWritable(ctx, target, '写入')
       const content = String(args.content ?? '')
       if (Buffer.byteLength(content, 'utf8') > settings.agentMaxFileBytes) {
         throw new ToolError('写入内容过大')
@@ -566,6 +581,7 @@ export async function executeTool(
     if (name === 'apply_patch') {
       const target = resolvePath(ctx.root, String(args.path ?? ''))
       if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止写入')
+      assertFileWritable(ctx, target, '写入')
       const many = Array.isArray(args.edits) && args.edits.length > 0
       if (many && (args.edits as unknown[]).length > 20) throw new ToolError('edits 最多 20 处')
       const rawHunk = (item: unknown): Dict => (item ?? {}) as Dict
@@ -644,6 +660,7 @@ export async function executeTool(
         throw new ToolError('只能删除单个文件')
       }
       if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止删除')
+      assertFileWritable(ctx, target, '删除')
       const old = readText(target)
       const relative = relativePath(ctx.root, target)
       checkpointBeforeWrite(ctx, target)
@@ -662,7 +679,7 @@ export async function executeTool(
     if (name === 'run_command') {
       const command = String(args.command ?? '').trim()
       if (!command) throw new ToolError('command 不能为空')
-      const verdict = checkCommandPolicy(command)
+      const verdict = checkCommandPolicy(command, { projectId: ctx.project_id })
       if (verdict.decision === 'deny') throw new ToolError(`命令被策略禁止：${verdict.reason}`)
       const cwd = resolvePath(ctx.root, String(args.cwd ?? '.') || '.')
       if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
@@ -794,7 +811,7 @@ export async function executeTool(
       if (session.owner !== 'agent') throw new ToolError('只能操作 Agent 创建的终端')
       const command = String(args.command ?? '').trim()
       if (!command) throw new ToolError('command 不能为空')
-      const verdict = checkCommandPolicy(command)
+      const verdict = checkCommandPolicy(command, { projectId: ctx.project_id })
       if (verdict.decision === 'deny') throw new ToolError(`命令被策略禁止：${verdict.reason}`)
       const waitSeconds = Math.max(1, Math.min(Number(args.wait_seconds ?? 0) || 5, 30))
       let result: Awaited<ReturnType<typeof runSessionCommand>>

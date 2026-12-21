@@ -130,7 +130,8 @@ export function buildChatPrompt(
   environment: Record<string, string>,
   workspace: string,
   gitSummary: string,
-  selfDev = false
+  selfDev = false,
+  projectId = ''
 ): string {
   let ability: string
   let rules: string
@@ -165,13 +166,17 @@ export function buildChatPrompt(
       '11. 完成后用中文给出结果：先给结论与改动摘要，再列验证结果，不要复述内部思考过程。'
   }
 
-  const prompt = renderPrompt('chat', {
-    modeAbility: ability,
-    modeRules: rules,
-    os: environment.os ?? 'windows',
-    shell: environment.shell ?? 'powershell',
-    workspace: workspace || '',
-    gitSummary: gitSummary || '未检测到 Git 仓库',
-  })
+  const prompt = renderPrompt(
+    'chat',
+    {
+      modeAbility: ability,
+      modeRules: rules,
+      os: environment.os ?? 'windows',
+      shell: environment.shell ?? 'powershell',
+      workspace: workspace || '',
+      gitSummary: gitSummary || '未检测到 Git 仓库',
+    },
+    projectId
+  )
   return selfDev ? `${prompt}\n\n${buildSelfDevPromptSection('chat')}` : prompt
 }

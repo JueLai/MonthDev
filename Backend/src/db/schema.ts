@@ -111,6 +111,15 @@ export const aiModels = sqliteTable('ai_models', {
   compactTokens: integer('compact_tokens'),
   thinking: text('thinking').notNull().default(''),
   reasoningEffort: text('reasoning_effort').notNull().default(''),
+  /** 1 = 启用；停用的连接不出现在模型选择器 */
+  enabled: integer('enabled').notNull().default(1),
+  /** 1 = 全局默认连接 */
+  isDefault: integer('is_default').notNull().default(0),
+  /** 接口方言，默认 openai */
+  kind: text('kind').notNull().default('openai'),
+  /** 最近一次连通性测试时间与失败原因 */
+  lastCheckedAt: text('last_checked_at').notNull().default(''),
+  lastCheckError: text('last_check_error').notNull().default(''),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 })
