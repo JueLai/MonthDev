@@ -1033,8 +1033,7 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-/* 对话全宽模式：隐藏编辑区与分隔条，保留左侧目录，点击文件恢复分栏 */
-.editor-body.is-chat-expanded .editor-splitter,
+/* 对话全宽模式：隐藏编辑区，保留左侧目录与分隔条（仍可拖拽调整目录宽度），点击文件恢复分栏 */
 .editor-body.is-chat-expanded .editor-main {
   display: none;
 }
