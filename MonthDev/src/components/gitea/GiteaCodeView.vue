@@ -27,6 +27,8 @@ import UiSearch from '../ui/UiSearch.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import UiTextarea from '../ui/UiTextarea.vue'
 import { getErrorMessage } from '../../api/client'
+import { mermaidPlugin } from '../../utils/markdownMermaid'
+import { useMermaidRender } from '../../utils/mermaid'
 import {
   deleteGiteaFile,
   fetchGiteaContents,
@@ -64,6 +66,7 @@ const emit = defineEmits<{
 
 const toast = useToastStore()
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
+mermaidPlugin(md)
 
 const MAX_UPLOAD_FILES = 200
 const MAX_UPLOAD_SIZE = 10 * 1024 * 1024
@@ -79,6 +82,9 @@ const file = ref<GiteaFileContent | null>(null)
 const latest = ref<GiteaCommit | null>(null)
 const commitTotal = ref(0)
 const readme = ref<{ name: string; html: string } | null>(null)
+/** README 渲染容器，用于把其中的 mermaid 代码块画成图表 */
+const readmeBody = ref<HTMLElement | null>(null)
+useMermaidRender(readmeBody)
 
 const loading = ref(false)
 /** 正在拉取文件内容（含图片），期间按预览态收起 README 与项目信息。 */
@@ -741,7 +747,7 @@ defineExpose({ reload: () => loadDir(path.value), openPath, currentRef: refName 
             <FileText :size="13" />
             {{ readme.name }}
           </header>
-          <div class="code-view__markdown" v-html="readme.html" />
+          <div ref="readmeBody" class="code-view__markdown" v-html="readme.html" />
         </section>
       </div>
 

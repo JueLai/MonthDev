@@ -13,6 +13,8 @@ import MarkdownIt from 'markdown-it'
 import UiButton from '../ui/UiButton.vue'
 import { getErrorMessage } from '../../api/client'
 import { collapseHeight } from '../../utils/collapse'
+import { mermaidPlugin } from '../../utils/markdownMermaid'
+import { useMermaidRender } from '../../utils/mermaid'
 import type { TerminalChatMode } from '../../api/terminal'
 import { useTerminalChatStore } from '../../stores/terminalChat'
 import { useToastStore } from '../../stores/toast'
@@ -60,6 +62,7 @@ function formatDuration(ms: number) {
 }
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
+mermaidPlugin(markdown)
 const linkOpen =
   markdown.renderer.rules.link_open ??
   ((tokens, index, options, _, self) => self.renderToken(tokens, index, options))
@@ -72,6 +75,8 @@ markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
 function renderText(text: string) {
   return markdown.render(text)
 }
+
+useMermaidRender(scroller)
 
 const messages = computed(() => store.messages(props.sessionId))
 const busy = computed(() => store.isBusy(props.sessionId))

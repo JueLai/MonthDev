@@ -160,3 +160,116 @@ body.is-resizing-row {
 .app-tooltip.is-visible {
   opacity: 1;
 }
+
+/* ---------- Markdown 中的 mermaid 图表 ---------- */
+.md-mermaid {
+  position: relative;
+  margin: 12px 0;
+  overflow-x: auto;
+}
+
+/* 右上角工具条：源码/视图切换、复制源码、放大查看；图表有结果后才出现 */
+.md-mermaid__tools {
+  display: none;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  align-items: center;
+  gap: 4px;
+}
+
+.md-mermaid.is-rendered .md-mermaid__tools,
+.md-mermaid.is-error .md-mermaid__tools {
+  display: flex;
+}
+
+.md-mermaid__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0.75;
+  transition:
+    opacity 120ms ease,
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.md-mermaid__btn svg {
+  display: block;
+}
+
+.md-mermaid__btn:hover {
+  opacity: 1;
+  background: var(--surface-hover);
+  color: var(--accent);
+}
+
+/* 切换按钮按当前模式换图标：视图模式显示“源码”图标，源码模式显示“视图”图标 */
+.md-mermaid__btn .md-mermaid__icon-view {
+  display: none;
+}
+
+.md-mermaid.is-source .md-mermaid__btn .md-mermaid__icon-code {
+  display: none;
+}
+
+.md-mermaid.is-source .md-mermaid__btn .md-mermaid__icon-view {
+  display: block;
+}
+
+.md-mermaid__zoom {
+  cursor: zoom-in;
+}
+
+/* 画好之前（或语法出错时）只显示源码块，画好之后用 SVG 替换显示 */
+.md-mermaid__canvas {
+  display: none;
+}
+
+.md-mermaid.is-rendered .md-mermaid__canvas {
+  display: block;
+}
+
+.md-mermaid.is-rendered .md-mermaid__source {
+  display: none;
+}
+
+.md-mermaid__canvas svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.md-mermaid.is-error .md-mermaid__canvas {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+/* 语法出错时没有图可切，也不该放大 */
+.md-mermaid.is-error .md-mermaid__toggle,
+.md-mermaid.is-error .md-mermaid__zoom {
+  display: none;
+}
+
+/* 源码模式：强制显示源码块、隐藏图与放大按钮 */
+.md-mermaid.is-source .md-mermaid__canvas,
+.md-mermaid.is-source .md-mermaid__zoom {
+  display: none;
+}
+
+.md-mermaid.is-source .md-mermaid__source {
+  display: block;
+}

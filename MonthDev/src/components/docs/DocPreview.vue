@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { renderMarkdown } from '../../utils/markdown'
+import { useMermaidRender } from '../../utils/mermaid'
 
 const props = defineProps<{
   content: string
@@ -15,6 +16,9 @@ const html = computed(() =>
     ? ''
     : renderMarkdown(props.content, { projectId: props.projectId, path: props.path }),
 )
+
+const body = ref<HTMLElement | null>(null)
+useMermaidRender(body)
 </script>
 
 <template>
@@ -22,6 +26,7 @@ const html = computed(() =>
     <pre v-if="isPlainText" class="doc-preview__plain" :class="{ 'is-full': fullWidth }">{{ content }}</pre>
     <article
       v-else
+      ref="body"
       class="doc-preview__body"
       :class="{ 'is-full': fullWidth }"
       v-html="html"

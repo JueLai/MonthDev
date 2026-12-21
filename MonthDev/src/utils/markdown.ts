@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it'
 import { rawImageUrl } from '../api/docs'
+import { mermaidPlugin } from './markdownMermaid'
 import { dirname } from './path'
 
 export interface MarkdownContext {
@@ -11,6 +12,7 @@ const markdown = new MarkdownIt({
   html: false,
   linkify: true,
 })
+mermaidPlugin(markdown)
 
 function resolveImageSrc(src: string, context: MarkdownContext): string {
   const value = src.trim()

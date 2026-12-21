@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, FileText, GitCommitHorizontal, LoaderCircle, X 
 import type { CommitDetail } from '../../api/git'
 import { formatRelativeTime } from '../../utils/time'
 import { renderMarkdown } from '../../utils/markdown'
+import { useMermaidRender } from '../../utils/mermaid'
 import { collapseHeight } from '../../utils/collapse'
 import PatchView from './PatchView.vue'
 import UiAvatar from '../ui/UiAvatar.vue'
@@ -34,6 +35,10 @@ const activeFile = computed(() =>
 
 /** 提交信息区可折叠，折叠后让出高度给 diff。 */
 const summaryCollapsed = ref(false)
+
+/** 提交信息渲染容器，用于把其中的 mermaid 代码块画成图表 */
+const bodyRef = ref<HTMLElement | null>(null)
+useMermaidRender(bodyRef)
 
 function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') emit('close')
@@ -82,7 +87,12 @@ onBeforeUnmount(() => {
         </div>
         <Transition v-bind="collapseHeight">
           <div v-if="!summaryCollapsed" class="detail__summary-body">
-            <div v-if="detail.body" class="detail__body" v-html="renderMarkdown(detail.body)" />
+            <div
+              v-if="detail.body"
+              ref="bodyRef"
+              class="detail__body"
+              v-html="renderMarkdown(detail.body)"
+            />
             <div class="detail__meta">
               <UiAvatar
                 :src="detail.author_avatar"

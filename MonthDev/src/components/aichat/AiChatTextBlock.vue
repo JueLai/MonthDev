@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import MarkdownIt from 'markdown-it'
 import type { AiChatBlock as ChatBlock } from '../../stores/aiChat'
+import { mermaidPlugin } from '../../utils/markdownMermaid'
+import { useMermaidRender } from '../../utils/mermaid'
 
 type TextBlock = Extract<ChatBlock, { type: 'text' }>
 
@@ -23,6 +26,8 @@ function looksLikePath(text: string): boolean {
 }
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
+mermaidPlugin(markdown)
+
 const linkOpen =
   markdown.renderer.rules.link_open ??
   ((tokens, index, options, _, self) => self.renderToken(tokens, index, options))
@@ -52,6 +57,10 @@ function renderText(text: string) {
   return markdown.render(text)
 }
 
+const html = computed(() => renderText(props.block.text))
+const root = ref<HTMLElement | null>(null)
+useMermaidRender(root)
+
 /** 点击正文中可识别的文件路径时在编辑器打开对应文件 */
 function handleTextClick(event: MouseEvent) {
   const target = event.target instanceof Element ? event.target.closest('code.ai-chat__code-path') : null
@@ -70,8 +79,9 @@ function handleTextDblclick(event: MouseEvent) {
 
 <template>
   <div
+    ref="root"
     class="ai-chat__text"
-    v-html="renderText(props.block.text)"
+    v-html="html"
     @click="handleTextClick"
     @dblclick="handleTextDblclick"
   />
