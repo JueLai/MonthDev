@@ -133,6 +133,32 @@ export const useEditorStore = defineStore('editor', () => {
     return nodeAt(path) ?? nodeAt(path, docsTree.value)
   }
 
+  /**
+   * 按相对路径后缀在文件树中查找文件（大小写不敏感）：
+   * 对话正文里的路径可能只写文件名或省略了外层目录，这里补全成真实相对路径。
+   */
+  function resolveLoosePath(rawPath: string): FileNode | undefined {
+    const normalized = rawPath.replace(/\\/g, '/').replace(/^\.?\//, '').trim()
+    if (!normalized) return undefined
+    const needle = normalized.toLowerCase()
+    const collect = (nodes: FileNode[], out: FileNode[]): void => {
+      for (const node of nodes) {
+        if (node.type === 'file') {
+          const lower = node.path.toLowerCase()
+          if (lower === needle || lower.endsWith(`/${needle}`)) out.push(node)
+        }
+        if (node.children) collect(node.children, out)
+      }
+    }
+    const matches: FileNode[] = []
+    collect(tree.value, matches)
+    if (matches.length === 0) collect(docsTree.value, matches)
+    if (matches.length === 0) return undefined
+    // 多个同名文件时优先路径最短（更靠近根目录）的一个
+    matches.sort((left, right) => left.path.length - right.path.length)
+    return matches[0]
+  }
+
   /** 文档页优先用文档树节点，避免拿到代码树里没有仓库信息的同名目录。 */
   function resolveDocNode(path: string): FileNode | undefined {
     return nodeAt(path, docsTree.value) ?? nodeAt(path)
@@ -427,16 +453,18 @@ export const useEditorStore = defineStore('editor', () => {
     }
   }
 
-  async function openFile(path: string) {
-    if (path === CONTROL_PANEL_PATH) {
-      activePath.value = path
+  async function openFile(rawPath: string) {
+    if (rawPath === CONTROL_PANEL_PATH) {
+      activePath.value = rawPath
       diffPath.value = null
       return
     }
     if (!projectId.value) return
 
-    const node = resolveNode(path)
+    // 对话里只写文件名或部分路径时，按后缀在文件树中定位真实文件
+    const node = resolveNode(rawPath) ?? resolveLoosePath(rawPath)
     if (node && node.type !== 'file') return
+    const path = node?.path ?? rawPath
 
     if (!tabs.value.some((tab) => tab.path === path)) {
       tabs.value.push({ path, name: node?.name ?? baseName(path), dirty: false })
