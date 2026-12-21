@@ -255,6 +255,10 @@ export const aiChatMessages = sqliteTable(
     seq: integer('seq').notNull(),
     role: text('role').notNull(),
     content: text('content').notNull().default(''),
+    /** 本轮用户消息实际发送给模型的文本，用于多轮前缀缓存一致 */
+    modelContent: text('model_content').notNull().default(''),
+    /** 本轮 assistant/tool 原样模型消息，供下一轮历史原样回放并命中前缀缓存 */
+    rawMessages: text('raw_messages', { mode: 'json' }).$type<Record<string, unknown>[]>().notNull(),
     images: text('images', { mode: 'json' }).$type<Record<string, unknown>[]>().notNull(),
     blocks: text('blocks', { mode: 'json' }).$type<Record<string, unknown>[]>().notNull(),
     status: text('status').notNull().default('done'),

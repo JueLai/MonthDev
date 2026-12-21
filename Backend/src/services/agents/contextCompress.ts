@@ -9,6 +9,8 @@ export interface HistoryItem {
   role: 'user' | 'assistant'
   content: string
   images: string[]
+  /** assistant 消息本轮原样保存的模型消息（含 tool_calls 与 tool 结果），有值时直接回放 */
+  rawMessages?: Dict[]
 }
 
 export interface ContextBudget {
@@ -196,11 +198,14 @@ export function createUserContent(text: string, images: string[]): unknown {
 }
 
 function estimateHistoryItemTokens(item: HistoryItem): number {
-  return (
-    estimateTextTokens((item.content ?? '').slice(0, MAX_HISTORY_MESSAGE_CHARS)) +
-    item.images.length * IMAGE_TOKEN_ESTIMATE +
-    4
-  )
+  if (item.role === 'assistant' && item.rawMessages && item.rawMessages.length > 0) {
+    return estimateMessagesTokens(item.rawMessages) + item.images.length * IMAGE_TOKEN_ESTIMATE
+  }
+  const content =
+    item.role === 'user'
+      ? (item.content ?? '')
+      : (item.content ?? '').slice(0, MAX_HISTORY_MESSAGE_CHARS)
+  return estimateTextTokens(content) + item.images.length * IMAGE_TOKEN_ESTIMATE + 4
 }
 
 /**
@@ -242,15 +247,17 @@ function selectKeptImageSeqs(history: HistoryItem[]): Set<number> {
 
 /**
  * 历史消息转模型消息：
- * 按 selectKeptImageSeqs 决定哪些图片保留原图，被回收的替换为文字占位；同时按字符上限截断。
+ * 按 selectKeptImageSeqs 决定哪些图片保留原图，被回收的替换为文字占位；
+ * assistant 有原样模型消息时直接回放，用户文本原样保留，其余消息按字符上限截断。
  */
 export function historyToMessages(history: HistoryItem[]): Dict[] {
   const keepImages = selectKeptImageSeqs(history)
 
   const messages: Dict[] = []
   for (const item of history) {
-    let content = (item.content ?? '').slice(0, MAX_HISTORY_MESSAGE_CHARS)
     if (item.role === 'user') {
+      // 用户消息按原样发送文本回放，不再截断，避免改写上一轮内容导致前缀缓存失效
+      let content = item.content ?? ''
       const images = keepImages.has(item.seq) ? item.images : []
       if (item.images.length > 0 && images.length === 0) {
         content = content
@@ -259,9 +266,15 @@ export function historyToMessages(history: HistoryItem[]): Dict[] {
       }
       if (!content && images.length === 0) continue
       messages.push({ role: 'user', content: createUserContent(content, images) })
-    } else if (content) {
-      messages.push({ role: 'assistant', content })
+      continue
     }
+    // 有原样模型消息时直接回放，避免汇总改写历史导致前缀缓存失效
+    if (item.rawMessages && item.rawMessages.length > 0) {
+      for (const raw of item.rawMessages) messages.push({ ...raw })
+      continue
+    }
+    const content = (item.content ?? '').slice(0, MAX_HISTORY_MESSAGE_CHARS)
+    if (content) messages.push({ role: 'assistant', content })
   }
   return messages
 }
@@ -285,11 +298,35 @@ export function buildModelMessages(
 
 // ------------------------------------------------------------ 历史压缩（跨轮摘要）
 
+/** 将一条历史转成摘要可读文本；assistant 有原样模型消息时把工具调用与结果也展开。 */
+function historyItemText(item: HistoryItem): string {
+  if (item.role === 'assistant' && item.rawMessages && item.rawMessages.length > 0) {
+    const parts: string[] = []
+    for (const message of item.rawMessages) {
+      const text = typeof message.content === 'string' ? message.content.trim() : ''
+      if (message.role === 'assistant') {
+        if (text) parts.push(text)
+        const calls = Array.isArray(message.tool_calls) ? (message.tool_calls as Dict[]) : []
+        for (const call of calls) {
+          const fn = (call?.function ?? {}) as Dict
+          const name = String(fn.name ?? '').trim()
+          const args = String(fn.arguments ?? '').trim()
+          if (name) parts.push(`[调用工具] ${name}(${args.slice(0, 500)})`)
+        }
+      } else if (message.role === 'tool' && text) {
+        parts.push(`[工具结果] ${text.slice(0, 1000)}`)
+      }
+    }
+    return parts.join('\n')
+  }
+  return (item.content ?? '').trim()
+}
+
 function transcriptFromHistory(items: HistoryItem[]): string {
   const lines: string[] = []
   for (const item of items) {
     const label = item.role === 'user' ? '用户' : '助手'
-    let text = (item.content ?? '').trim()
+    let text = historyItemText(item)
     if (item.images.length > 0) {
       text = text ? `${text}\n[附带了 ${item.images.length} 张图片]` : `[附带了 ${item.images.length} 张图片]`
     }
@@ -355,20 +392,19 @@ async function summarizeInChunks(
   }
 
   for (const item of items) {
-    const snippet = (item.content ?? '').slice(0, MAX_HISTORY_MESSAGE_CHARS)
-    const textTokens = estimateTextTokens(snippet)
-    if (textTokens > chunkLimit) {
+    const itemTokens = estimateHistoryItemTokens(item)
+    if (itemTokens > chunkLimit) {
       await flush()
       const clipped: HistoryItem = {
         ...item,
-        content: `${clipTextToTokens(snippet, chunkLimit)}\n...[过长内容已截断]`,
+        rawMessages: undefined,
+        content: `${clipTextToTokens(historyItemText(item), chunkLimit)}\n...[过长内容已截断]`,
       }
       chunk.push(clipped)
       chunkTokens = chunkLimit
       await flush()
       continue
     }
-    const itemTokens = textTokens + (item.images.length > 0 ? 20 : 0)
     if (chunkTokens + itemTokens > chunkLimit) await flush()
     chunk.push(item)
     chunkTokens += itemTokens
@@ -497,6 +533,62 @@ export function trimHistoryToFit(
     while (items.length > 1 && items[0]?.role !== 'user') items = items.slice(1)
   }
   return items
+}
+
+// ------------------------------------------------------------ 本轮原样消息
+
+/**
+ * 清理本轮要原样落库的 assistant/tool 模型消息：
+ * 丢弃未配对的 tool 调用与结果，避免下一轮历史出现非法配对破坏请求或前缀缓存。
+ */
+export function sanitizeTurnMessages(messages: Dict[]): Dict[] {
+  const result: Dict[] = []
+  let index = 0
+  while (index < messages.length) {
+    const message = messages[index]
+    if (!message) {
+      index += 1
+      continue
+    }
+    if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+      const toolMessages: Dict[] = []
+      let next = index + 1
+      while (next < messages.length && messages[next]?.role === 'tool') {
+        toolMessages.push(messages[next] as Dict)
+        next += 1
+      }
+      const byId = new Map<string, Dict>()
+      for (const tool of toolMessages) {
+        const id = String(tool.tool_call_id ?? '')
+        if (id && !byId.has(id)) byId.set(id, tool)
+      }
+      const calls: Dict[] = []
+      const matched: Dict[] = []
+      for (const call of message.tool_calls as Dict[]) {
+        const id = String(call?.id ?? '')
+        const tool = id ? byId.get(id) : undefined
+        if (!tool) continue
+        calls.push(call)
+        matched.push(tool)
+      }
+      const content = typeof message.content === 'string' ? message.content : ''
+      if (calls.length > 0) {
+        result.push({ ...message, tool_calls: calls })
+        for (const tool of matched) result.push({ ...tool })
+      } else if (content) {
+        result.push({ role: 'assistant', content })
+      }
+      index = next
+      continue
+    }
+    if (message.role === 'tool') {
+      index += 1
+      continue
+    }
+    result.push({ ...message })
+    index += 1
+  }
+  return result
 }
 
 // ------------------------------------------------------------ 轮内微压缩与兜底

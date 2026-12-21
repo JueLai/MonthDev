@@ -166,6 +166,8 @@ const STATEMENTS = [
     seq integer not null,
     role text not null,
     content text not null default '',
+    model_content text not null default '',
+    raw_messages text not null default '[]',
     images text not null default '[]',
     blocks text not null default '[]',
     status text not null default 'done',
@@ -274,6 +276,12 @@ function ensureAiChatMessageColumns(): void {
   }
   if (!has('api_duration_ms')) {
     sqlite.exec('alter table ai_chat_messages add column api_duration_ms integer not null default 0')
+  }
+  if (!has('model_content')) {
+    sqlite.exec("alter table ai_chat_messages add column model_content text not null default ''")
+  }
+  if (!has('raw_messages')) {
+    sqlite.exec("alter table ai_chat_messages add column raw_messages text not null default '[]'")
   }
 }
 

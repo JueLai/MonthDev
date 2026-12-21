@@ -22,6 +22,7 @@ import {
   microCompactToolResults,
   pruneInTurnHistory,
   resolveBudget,
+  sanitizeTurnMessages,
   trimHistoryToFit,
   trimToolResult,
   type CompactionStats,
@@ -489,23 +490,6 @@ function blocksText(blocks: Dict[]): string {
     .trim()
 }
 
-/**
- * 本轮工具调用统计，写在落库 content 的头部，让后续轮次知道上一轮动过什么。
- * 只在轮次结束时写入一次、之后不再变化，所以不会破坏多轮前缀缓存。
- */
-function toolDigestText(blocks: Dict[]): string {
-  const counts = new Map<string, number>()
-  for (const block of blocks) {
-    if (block.type !== 'tool') continue
-    const name = String(block.tool ?? '').trim()
-    if (!name) continue
-    counts.set(name, (counts.get(name) ?? 0) + 1)
-  }
-  if (counts.size === 0) return ''
-  const parts = [...counts.entries()].map(([name, count]) => `${name}×${count}`)
-  return `[本轮工具调用] ${parts.join('、')}`
-}
-
 /** 清理模型返回的标题文本，异常时回退到用户消息前缀。 */
 function cleanTitle(raw: string, message: string, hasImages: boolean): string {
   const line =
@@ -772,6 +756,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     sessionId,
     projectId,
     message,
+    modelContent: turnMessage,
     images,
     modelId,
     mode,
@@ -920,19 +905,19 @@ async function runChat(options: TurnOptions): Promise<Dict> {
       cacheHitTokens += result.cache_hit_tokens
       cacheMissTokens += result.cache_miss_tokens
       apiDurationMs += result.duration_ms
-      // 上下文分子只算本次请求 messages 数组（system + 历史 + 本轮）的真实 token 数：
-      // prompt_tokens 里还含随请求发送的 tools 函数定义（请求参数，不属于消息），这部分按估算比例扣除。
+      // 上下文占用直接取模型 API 返回的本次请求输入 token（prompt_tokens，含 tools 定义），不再自行估算扣减；
       // 仍取最后一次模型调用的快照，不跨步累加。
+      if (result.input_tokens > 0) contextTokens = result.input_tokens
       const breakdown = estimateContextBreakdown(messages)
       const estimatedTotal = breakdown.system + breakdown.tool + breakdown.dialog + toolDefTokens
       if (result.input_tokens > 0 && estimatedTotal > 0) {
+        // 仅用于弹窗里系统/工具/对话的构成占比，按真实总量等比缩放
         const ratio = result.input_tokens / estimatedTotal
-        const schemaTokens = Math.min(Math.round(toolDefTokens * ratio), result.input_tokens)
-        contextTokens = result.input_tokens - schemaTokens
-        contextSystemTokens = Math.round(breakdown.system * ratio)
-        contextToolTokens = Math.round(breakdown.tool * ratio)
-      } else if (result.input_tokens > 0) {
-        contextTokens = result.input_tokens
+        contextSystemTokens = Math.min(Math.round(breakdown.system * ratio), result.input_tokens)
+        contextToolTokens = Math.min(
+          Math.round((breakdown.tool + toolDefTokens) * ratio),
+          Math.max(0, result.input_tokens - contextSystemTokens)
+        )
       }
       // 每次模型响应后立刻上报当前上下文占用，运行中界面也能看到实时增长
       if (result.input_tokens > 0) {
@@ -1126,14 +1111,15 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   settleBlocks(blocks)
   if (status === 'done' && !blocksText(blocks)) appendTextBlock(blocks, reply)
   const finalError = status === 'stopped' ? error || '已停止' : error
-  const digest = toolDigestText(blocks)
-  const contentText = digest ? `${digest}\n\n${blocksText(blocks)}` : blocksText(blocks)
+  // 不汇总工具调用：本轮 assistant/tool 模型消息原样落库，下一轮历史原样回放以命中前缀缓存
+  const rawMessages = sanitizeTurnMessages(messages.slice(currentUserIndex + 1))
 
   chatSessions.finishTurn({
     sessionId,
     messageId: turn.assistantMessageId,
     blocks,
-    content: contentText,
+    content: blocksText(blocks),
+    rawMessages,
     status,
     error: finalError,
     tokensIn,

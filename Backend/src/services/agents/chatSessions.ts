@@ -78,6 +78,8 @@ export interface HistoryItem {
   role: 'user' | 'assistant'
   content: string
   images: string[]
+  /** assistant 消息本轮原样保存的模型消息（含 tool_calls 与 tool 结果） */
+  rawMessages?: Dict[]
 }
 
 /** 用户消息中主动引用的文件或代码选区。 */
@@ -342,6 +344,8 @@ export interface PrepareTurnInput {
   sessionId: string
   projectId: string
   message: string
+  /** 本轮用户消息实际发送给模型的文本，落库后供后续轮次原样重建前缀 */
+  modelContent?: string
   images: string[]
   modelId: string
   mode: string
@@ -442,6 +446,8 @@ export async function prepareTurn(input: PrepareTurnInput): Promise<TurnHandle> 
         seq: userSeq,
         role: 'user',
         content: input.message,
+        modelContent: input.modelContent ?? input.message,
+        rawMessages: [],
         images: refs as unknown as Dict[],
         blocks: [
           ...referenceBlocks(input.references ?? []),
@@ -467,6 +473,8 @@ export async function prepareTurn(input: PrepareTurnInput): Promise<TurnHandle> 
         seq: userSeq + 1,
         role: 'assistant',
         content: '',
+        modelContent: '',
+        rawMessages: [],
         images: [],
         blocks: [],
         status: 'streaming',
@@ -513,6 +521,8 @@ export interface FinishTurnInput {
   messageId: string
   blocks: Dict[]
   content: string
+  /** 本轮 assistant/tool 原样模型消息，供下一轮历史原样回放 */
+  rawMessages?: Dict[]
   status: string
   error: string
   tokensIn: number
@@ -534,6 +544,7 @@ export function finishTurn(input: FinishTurnInput): void {
       .set({
         blocks: input.blocks as unknown as Dict[],
         content: input.content,
+        rawMessages: (input.rawMessages ?? []) as unknown as Dict[],
         status: input.status,
         error: input.error,
         tokensIn: input.tokensIn,
@@ -637,14 +648,25 @@ export function loadHistory(sessionId: string, afterSeq = 0): HistoryItem[] {
   const items: HistoryItem[] = []
   for (const row of rows) {
     if (row.role !== 'user' && row.role !== 'assistant') continue
-    let content =
-      row.role === 'user'
-        ? formatMessageWithReferences(row.content.trim(), collectReferences(row.blocks)).trim()
-        : row.content.trim()
+    let content = ''
     if (row.role === 'user') {
-      const skill = collectSkill(row.blocks)
-      if (skill) content = content ? `【技能：${skill.name}】\n${content}` : `【技能：${skill.name}】`
+      // 优先用当轮实际发送给模型的文本，保证多轮前缀一致；旧数据回退到重新拼接引用与技能
+      const stored = row.modelContent ?? ''
+      if (stored) {
+        content = stored
+      } else {
+        content = formatMessageWithReferences(row.content.trim(), collectReferences(row.blocks)).trim()
+        const skill = collectSkill(row.blocks)
+        if (skill) content = content ? `【技能：${skill.name}】\n${content}` : `【技能：${skill.name}】`
+      }
+    } else {
+      content = row.content.trim()
     }
+
+    const rawMessages =
+      row.role === 'assistant' && Array.isArray(row.rawMessages)
+        ? (row.rawMessages as unknown as Dict[])
+        : []
 
     const images: string[] = []
     if (row.role === 'user' && Array.isArray(row.images)) {
@@ -654,8 +676,10 @@ export function loadHistory(sessionId: string, afterSeq = 0): HistoryItem[] {
         if (dataUrl) images.push(dataUrl)
       }
     }
-    if (!content && images.length === 0) continue
-    items.push({ seq: row.seq, role: row.role, content, images })
+    if (!content && images.length === 0 && rawMessages.length === 0) continue
+    const item: HistoryItem = { seq: row.seq, role: row.role, content, images }
+    if (rawMessages.length > 0) item.rawMessages = rawMessages
+    items.push(item)
   }
   return items
 }
@@ -744,6 +768,8 @@ export function forkSession(sessionId: string, messageId = ''): ChatSessionDto {
           seq: row.seq,
           role: row.role,
           content: row.content,
+          modelContent: row.modelContent,
+          rawMessages: row.rawMessages as unknown as Dict[],
           images: row.images as unknown as Dict[],
           blocks: row.blocks as unknown as Dict[],
           status: row.status === 'streaming' ? 'stopped' : row.status,
