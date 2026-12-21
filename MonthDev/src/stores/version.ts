@@ -420,6 +420,34 @@ export const useVersionStore = defineStore('version', () => {
     await loadCommits(true)
   }
 
+  /** 轮询在途标记，避免上一轮还没回来又发起下一轮 */
+  let pollPending = false
+
+  /**
+   * 轮询用的静默刷新：只拉取会随时间变化的数据（摘要、分支、变更、提交第一页）。
+   * 不改 loading 状态、不写 error，请求失败时保留现有数据，交由下一次轮询重试。
+   */
+  async function pollRefresh() {
+    if (!projectId.value || busy.value || pollPending) return
+    const key = scope()
+    pollPending = true
+    try {
+      try {
+        const data = await gitApi.fetchSummary(projectId.value, repo.value)
+        if (key !== scope()) return
+        summary.value = data
+      } catch {
+        return
+      }
+      const jobs = [loadBranches(true), loadChanges(true)]
+      // 已往下翻过页时不动提交列表，避免把用户展开的历史收起来
+      if (commitPage.value === 1) jobs.push(loadCommits(true, true))
+      await Promise.all(jobs)
+    } finally {
+      pollPending = false
+    }
+  }
+
   async function checkoutBranch(branch: string) {
     if (!summary.value || branch === summary.value.branch) return
     await run('checkout', () => gitApi.checkoutBranch(projectId.value, branch, repo.value), async () => {
@@ -675,6 +703,7 @@ export const useVersionStore = defineStore('version', () => {
     clearError,
     clearNotice,
     loadAll,
+    pollRefresh,
     selectRepo,
     loadCommits,
     loadChanges,

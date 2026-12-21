@@ -26,9 +26,14 @@ import { useToastStore } from '../../stores/toast'
 import { listGiteaInstances, type GiteaInstance } from '../../api/gitea'
 import { fetchHeatmap, type GitChange, type GitRemote, type GitRepo, type PushInput, type RemoteInput } from '../../api/git'
 
-const props = defineProps<{
-  projectId: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    projectId: string
+    /** 当前是否处于可见分区：不可见时暂停轮询 */
+    active?: boolean
+  }>(),
+  { active: true },
+)
 
 const version = useVersionStore()
 const workspace = useWorkspaceStore()
@@ -266,14 +271,34 @@ async function load(id: string) {
   if (sha) await version.openCommit(sha)
 }
 
+/** 版本管理每 5 秒静默轮询一次，外部提交、切分支等变化能自动反映到页面 */
+const POLL_INTERVAL = 5000
+/** 热力图统计开销较大，每 12 次轮询（约 1 分钟）才刷新一次 */
+const ACTIVITY_POLL_TICKS = 12
+
+let pollTimer: number | undefined
+let pollTicks = 0
+
+function pollVersion() {
+  if (!props.active || !props.projectId) return
+  if (document.visibilityState === 'hidden') return
+  // 有操作在进行或有加载尚未结束时跳过这一轮，避免数据互相覆盖
+  if (version.busy || version.loading.summary || version.loading.repos) return
+  void version.pollRefresh()
+  pollTicks = (pollTicks + 1) % ACTIVITY_POLL_TICKS
+  if (pollTicks === 0) void loadActivity()
+}
+
 onMounted(() => {
   window.addEventListener('resize', handleWindowResize)
   load(props.projectId)
   void loadGiteaInstances()
+  pollTimer = window.setInterval(pollVersion, POLL_INTERVAL)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleWindowResize)
+  if (pollTimer !== undefined) window.clearInterval(pollTimer)
 })
 
 watch(

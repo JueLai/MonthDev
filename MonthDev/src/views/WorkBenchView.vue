@@ -331,8 +331,9 @@ const diffTitle = computed(() => {
   return store.diffCustom ? `${name} · AI 修改` : `${name} · 已保存 ↔ 当前`
 })
 
-/** 从 AI 对话打开工具修改前后的对比视图 */
+/** 从 AI 对话打开工具修改前后的对比视图，对话全宽时同样恢复分栏让对比视图可见 */
 function openAiDiff(payload: { path: string; original: string; modified: string }) {
+  restoreChatSplit()
   store.openTextDiff(payload.path, payload.original, payload.modified)
 }
 const diffLanguage = computed(() =>
@@ -721,6 +722,7 @@ onBeforeUnmount(() => {
           v-if="gitMounted"
           v-show="activeSection === 'versions'"
           :project-id="projectId"
+          :active="activeSection === 'versions'"
         />
         <DocsWorkspace
           v-if="docsMounted"
