@@ -34,8 +34,9 @@ export function useSelfBackendRestart(isSelfProject: () => boolean) {
     restartingBackend.value = true
     try {
       await restartSelfBackend()
-      toast.info('后端正在重启，等待就绪…')
-      const deadline = Date.now() + 30_000
+      toast.info('后端正在重启（重新构建约需 10-60 秒），等待就绪…')
+      // 重启包含 typecheck + build，给足时间，避免还没构建完就报超时
+      const deadline = Date.now() + 120_000
       let ready = false
       let delay = 600
       while (Date.now() < deadline) {

@@ -16,6 +16,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const backendDir = path.join(root, 'Backend')
 const distEntry = path.join(backendDir, 'dist', 'index.js')
 const isWindows = process.platform === 'win32'
+/** 后端收到重启请求后最多等它多久自行退出，超时直接强杀，避免重启卡住。 */
+const EXIT_GRACE_MS = 8_000
 
 function runNpmScript(script) {
   const command = isWindows ? 'npm.cmd' : 'npm'
@@ -36,12 +38,14 @@ function rebuild() {
 let child = null
 let stopping = false
 let restartRequested = false
+let killTimer = null
 
 function launch() {
   if (!existsSync(distEntry)) {
     console.error('[self-dev] 未找到 Backend/dist/index.js，后端构建产物缺失')
     process.exit(1)
   }
+  const startedAt = Date.now()
   const current = spawn(process.execPath, [distEntry], {
     cwd: backendDir,
     env: { ...process.env, MONTHDEV_SELF_DEV: '1' },
@@ -51,16 +55,34 @@ function launch() {
   current.on('message', (message) => {
     if (message && typeof message === 'object' && message.type === 'restart') {
       restartRequested = true
+      console.log('\n[self-dev] 已收到重启请求，正在等待后端退出…')
+      // 后端迟迟不退出（关闭卡住）时直接强杀，保证重启总能继续
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          killTimer = null
+          if (child !== current) return
+          console.warn('[self-dev] 后端超过 8 秒未退出，强制结束进程')
+          try {
+            current.kill()
+          } catch {
+            // 进程可能已退出
+          }
+        }, EXIT_GRACE_MS)
+      }
     }
   })
   current.on('exit', (code, signal) => {
     if (child === current) child = null
+    if (killTimer) {
+      clearTimeout(killTimer)
+      killTimer = null
+    }
     if (stopping) {
       process.exit(0)
     }
     if (restartRequested) {
       restartRequested = false
-      console.log('\n[self-dev] 收到重启请求，重新检查并构建后端…')
+      console.log(`[self-dev] 后端已退出（${Date.now() - startedAt} ms），重新检查并构建后端…`)
       if (!rebuild()) {
         console.warn('[self-dev] 构建未通过，继续使用上一次的构建产物')
       }

@@ -48,17 +48,27 @@ for (const stale of orphanRuns) {
 }
 
 async function shutdown(signal: string): Promise<void> {
+  const startedAt = Date.now()
+  const elapsed = (): number => Date.now() - startedAt
   app.log.info(`收到 ${signal}，正在关闭`)
   // 兜底：优雅关闭若被长连接等内容卡住，也不允许拖住进程（否则自举重启无法生效）
-  setTimeout(() => process.exit(0), 3000)
+  const watchdog = setTimeout(() => {
+    app.log.warn({ elapsed: elapsed() }, '优雅关闭超时，强制退出')
+    process.exit(0)
+  }, 3000)
   try {
     await shutdownAll()
+    app.log.info({ elapsed: elapsed() }, '关闭阶段：终端会话已清理')
     await shutdownApiTests()
+    app.log.info({ elapsed: elapsed() }, '关闭阶段：接口测试已停止')
     await app.close()
+    app.log.info({ elapsed: elapsed() }, '关闭阶段：HTTP 服务已关闭')
   } catch (error) {
     app.log.warn({ err: error }, `${signal} 关闭过程中出错，继续退出`)
   } finally {
     closeDatabase()
+    app.log.info({ elapsed: elapsed() }, '关闭阶段：数据库已关闭')
+    clearTimeout(watchdog)
   }
   process.exit(0)
 }

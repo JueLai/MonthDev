@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { statSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -191,13 +191,34 @@ export class TerminalSession {
       // 先杀进程树：脚本会话的 npm/node 子进程挂在 PTY 下面，
       // 先 kill 父进程会让 taskkill 找不到子进程，导致进程残留。
       killTree(proc.pid)
-      try {
-        proc.kill()
-      } catch {
-        /* 已退出 */
-      }
-      this.proc = null
+      this.afterKill(proc)
     }
+    this.clearListeners()
+  }
+
+  /**
+   * 退出时的异步终止：杀进程树改成异步子进程，不阻塞事件循环。
+   * 服务关闭（自举重启）时用这个，避免 taskkill 卡住时连退出兜底定时器都无法执行。
+   */
+  async terminateAsync(): Promise<void> {
+    const proc = this.proc
+    if (proc) {
+      await killTreeAsync(proc.pid)
+      this.afterKill(proc)
+    }
+    this.clearListeners()
+  }
+
+  private afterKill(proc: import('node-pty').IPty): void {
+    try {
+      proc.kill()
+    } catch {
+      /* 已退出 */
+    }
+    this.proc = null
+  }
+
+  private clearListeners(): void {
     this.listeners.clear()
     this.exitListeners.clear()
     this.cleanupScript()
@@ -370,9 +391,11 @@ export function killTree(pid: number | undefined): void {
   if (!pid) return
   try {
     if (process.platform === 'win32') {
+      // 加超时：taskkill 在少数情况下会卡很久，不能让它长期阻塞事件循环
       spawnSync('taskkill', ['/pid', String(pid), '/f', '/t'], {
         windowsHide: true,
         stdio: 'ignore',
+        timeout: 5_000,
       })
     } else {
       process.kill(-pid, 'SIGKILL')
@@ -380,6 +403,39 @@ export function killTree(pid: number | undefined): void {
   } catch {
     /* 进程可能已退出 */
   }
+}
+
+/** killTree 的异步版本：退出时批量清理会话用，不阻塞事件循环，超时就直接放弃等待。 */
+export function killTreeAsync(pid: number | undefined): Promise<void> {
+  if (!pid) return Promise.resolve()
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-pid, 'SIGKILL')
+    } catch {
+      /* 进程可能已退出 */
+    }
+    return Promise.resolve()
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    try {
+      const child = spawn('taskkill', ['/pid', String(pid), '/f', '/t'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      })
+      child.once('exit', finish)
+      child.once('error', finish)
+    } catch {
+      finish()
+    }
+    const timer = setTimeout(finish, 3_000)
+    timer.unref?.()
+  })
 }
 
 function shellCommand(scriptPath: string): string[] {

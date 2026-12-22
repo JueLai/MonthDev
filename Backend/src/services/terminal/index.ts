@@ -292,11 +292,14 @@ export async function shutdownAll(): Promise<void> {
   stopReaper()
   const all = [...sessions.values()]
   sessions.clear()
-  for (const session of all) {
-    session.terminate()
-    closeSshFiles(session.id)
-    agent.forget(session.id)
-  }
+  // 并行异步终止：不阻塞事件循环，避免自举重启期间被单个卡住的 taskkill 拖住
+  await Promise.all(
+    all.map(async (session) => {
+      await session.terminateAsync()
+      closeSshFiles(session.id)
+      agent.forget(session.id)
+    })
+  )
   for (const dir of scriptDirs) {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
