@@ -44,7 +44,7 @@
 - **Gitea 集成**：仓库、Issue、Pull Request、成员与提交
 - **Agent 管理**：自定义 Agent、工具注入、提示词调试、运行记录、步骤与摘要
 - **AI 对话**：默认对接 DeepSeek，支持会话历史、上下文压缩、图片输入、模型高级参数、用量统计与分叉重试；Agent 支持只读工具并行、多步骤任务清单（`todo_write`）、错误优先的命令输出摘要与 `apply_patch` 失败诊断
-- **自举开发**：内置自身项目、`self_check` 隔离自检（typecheck / 隔离构建 / 影子实例冒烟 / 前端构建）、自举监督重启（`start-self.bat` + 顶栏「重启后端」）
+- **自举开发**：内置自身项目、`self_check` 隔离自检（typecheck / 隔离构建 / 影子实例冒烟 / 前端构建）、自举监督重启（`start-self.bat` + 顶栏「重启后端」）；详见 [自举开发指南](docs/dev/MonthDev自举开发指南.md)
 
 ## 技术栈
 
@@ -109,6 +109,8 @@ npm run dev
 | MonthDev | `npm run build`     | 类型检查并构建生产包                   |
 
 ## 自举开发（用 MonthDev 开发 MonthDev）
+
+> 完整说明（自检步骤、重启排队与自动续接、排查清单）见 [MonthDev 自举开发指南](docs/dev/MonthDev自举开发指南.md)。
 
 克隆仓库后首次启动，项目列表会自动出现一个内置的 **MonthDev** 项目（来源为「内置自身项目」，使用 MonthDev 自己的 Logo，不可改名/删除），它直接指向当前仓库，不需要复制或导入。
 

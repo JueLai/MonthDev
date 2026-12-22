@@ -22,3 +22,20 @@ export function relativePath(fromDir: string, target: string): string {
   parts.push(...to.slice(shared))
   return parts.join('/')
 }
+
+/**
+ * 把文档里的相对链接（如 ./guide.md、../docs/api.md、/docs/readme.md）
+ * 解析成相对项目根的路径。base 为当前文件路径，绝对路径直接从项目根算。
+ */
+export function resolvePath(base: string, target: string): string {
+  const value = target.trim().replace(/\\/g, '/')
+  if (!value) return ''
+  const absolute = value.startsWith('/')
+  const segments = absolute ? [] : dirname(base).split('/').filter(Boolean)
+  for (const part of value.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') segments.pop()
+    else segments.push(part)
+  }
+  return segments.join('/')
+}

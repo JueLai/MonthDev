@@ -205,7 +205,8 @@ export interface AskUserQuestionInput {
   type: AskUserQuestionType
   /** 兼容旧字段，type 为 multi 时同步置为 true */
   multi_select?: boolean
-  options: Array<{ label: string; description?: string }>
+  /** 单选题：总是存在且仅有 1 个推荐选项，并固定排在第一位 */
+  options: Array<{ label: string; description?: string; recommended?: boolean }>
 }
 
 /** 清洗 ask_user 的问题参数，非法结构抛 ToolError。 */
@@ -229,7 +230,7 @@ export function normalizeQuestions(raw: unknown): AskUserQuestionInput[] {
       type = 'multi'
     }
 
-    const options: Array<{ label: string; description?: string }> = []
+    const options: Array<{ label: string; description?: string; recommended?: boolean }> = []
     // 规划问答只使用大文本框，忽略多余的选项
     if (type !== 'plan' && Array.isArray(value.options)) {
       for (const option of value.options) {
@@ -237,9 +238,28 @@ export function normalizeQuestions(raw: unknown): AskUserQuestionInput[] {
         const label = String(obj.label ?? '').trim().slice(0, 80)
         if (!label) continue
         const description = String(obj.description ?? '').trim().slice(0, 300)
-        options.push(description ? { label, description } : { label })
+        const recommended = obj.recommended === true || obj.recommended === 'true'
+        options.push({
+          label,
+          ...(description ? { description } : {}),
+          ...(recommended ? { recommended: true } : {}),
+        })
         if (options.length >= 4) break
       }
+    }
+    if (type === 'single' && options.length) {
+      // 单选题必须有推荐选项：模型未标记时默认第一个选项，并把它固定排到第一位
+      const recommendedIndex = options.findIndex((option) => option.recommended)
+      const recommendedOption = options[recommendedIndex >= 0 ? recommendedIndex : 0]
+      options.forEach((option) => delete option.recommended)
+      if (recommendedOption) {
+        recommendedOption.recommended = true
+        options.splice(options.indexOf(recommendedOption), 1)
+        options.unshift(recommendedOption)
+      }
+    } else {
+      // 推荐选项只用于单选题
+      options.forEach((option) => delete option.recommended)
     }
 
     return {

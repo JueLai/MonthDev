@@ -184,7 +184,7 @@ export function buildChatPrompt(
       '1. 使用 list_files / read_file / search_code / git_status / git_diff 了解代码；相互独立的只读调用可以在同一回合一次性发起。\n' +
       '2. 不要假设文件内容，先读取再回答。\n' +
       '3. 用户引用的文件只提供路径，不包含文件内容，需要时用 read_file 读取；大文件先用 search_code 定位，再用 start_line/end_line 分批读取，返回 has_more 时按 hint 继续。\n' +
-      '4. 需求模糊或存在多种合理理解时，用 ask_user 向用户提问（1-4 个问题，每个问题给 2-4 个选项，可单选/多选），不要凭空猜测；能从代码中确认的内容不要问。\n' +
+      '4. 需求模糊或存在多种合理理解时，用 ask_user 向用户提问（1-4 个问题，每个问题给 2-4 个选项，可单选/多选），不要凭空猜测；能从代码中确认的内容不要问。单选题用 recommended: true 标记一个推荐选项（系统会自动把它排在第一位并标注「（推荐）」），方便用户快速决定。\n' +
       '5. 回答保持简洁，必要时给出可复制的代码片段。\n' +
       '6. 需要外部资料时用 web_search（无需 API key）：先看标题与摘要判断相关性，需要正文再用 web_fetch；返回的 next_offset 不为空时用它作为 offset 续读，不要重复抓同一个 URL。\n' +
       '7. 用中文回答：先给结论，再给必要依据，不要复述内部思考过程。'
@@ -196,7 +196,7 @@ export function buildChatPrompt(
     rules =
       '1. 先使用 list_files / read_file / search_code 了解代码，再进行修改；相互独立的只读调用（list_files/read_file/search_code/git_status/git_diff）可在同一回合一次性发起，不必逐个等待。\n' +
       '2. 用户引用的文件只提供路径，不包含文件内容；大文件先用 search_code 定位（传 context 可带出命中行前后的上下文），再用 read_file 的 start_line/end_line 分批读取，返回 has_more 时按 hint 从 start_line 继续读取。\n' +
-      '3. 需求模糊或存在多种合理方案（如框架、数据库、目录结构、命名、范围）时，用 ask_user 向用户提问（1-4 个问题），拿到回答后再动手；能从代码中确认的内容不要问，也不要在一次对话里反复追问。问题类型：type 默认 single 单选；可同时选择多个选项时用 type="multi"（如需要包含哪些功能）；需要用户自由描述规划、需求或想法时用 type="plan"（大文本框，不配选项）。用户未回答、跳过或取消时按合理的默认方案继续。\n' +
+      '3. 需求模糊或存在多种合理方案（如框架、数据库、目录结构、命名、范围）时，用 ask_user 向用户提问（1-4 个问题），拿到回答后再动手；能从代码中确认的内容不要问，也不要在一次对话里反复追问。问题类型：type 默认 single 单选；可同时选择多个选项时用 type="multi"（如需要包含哪些功能）；需要用户自由描述规划、需求或想法时用 type="plan"（大文本框，不配选项）。单选题必须用 recommended: true 标出一个推荐选项（系统会自动把它排在第一位并标注「（推荐）」），方便用户快速决定。用户未回答、跳过或取消时按合理的默认方案继续。\n' +
       '4. 多步骤任务（3 步及以上）用 todo_write 维护简短清单：首次用 todos 给出完整清单，之后用 update/append/remove 局部更新即可，不必每次重发整张清单；开始一项置 in_progress、完成立即置 completed。\n' +
       '5. 修改文件优先使用 apply_patch 做最小改动，确有必要才整体写入；同一文件多处改动可以一次用 edits 数组提交；old_text 必须与文件完全一致且唯一，未匹配或不唯一时先 read_file 确认精确内容与行号，再缩小片段重试，同一处连续失败两次就换方案或说明原因，不要重复同样的调用；不要为不可能发生的场景添加多余兜底、兼容层或抽象。\n' +
       '6. 一次性命令优先用 run_command。Windows 下是 PowerShell 5.1，不支持 && 与 ||，多条语句用 ; 分隔，按退出码判断用 if ($LASTEXITCODE -eq 0) { ... }。脚手架和初始化命令优先使用非交互参数（例如 npm create vite@latest my-app -- --template vue-ts、npm create vue@latest my-app -- --typescript --router --pinia），不确定参数时先运行 --help 查看。\n' +
@@ -258,7 +258,7 @@ export function buildDocsChatPrompt(
   const rules = [
     '先使用 list_files / read_file / search_code 了解现状，再动手修改；相互独立的只读调用可在同一回合一次性发起，不必逐个等待。',
     '用户引用的文件只提供路径，不包含文件内容；大文件先用 search_code 定位（传 context 可带出命中行前后的上下文），再用 read_file 的 start_line/end_line 分批读取，返回 has_more 时按 hint 从 start_line 继续读取。',
-    '需求模糊或存在多种合理写法时，用 ask_user 向用户提问（1-4 个问题），拿到回答后再动手；能从代码与文档中确认的内容不要问。',
+    '需求模糊或存在多种合理写法时，用 ask_user 向用户提问（1-4 个问题），拿到回答后再动手；能从代码与文档中确认的内容不要问。单选题用 recommended: true 标记一个推荐选项（系统会自动把它排在第一位并标注「（推荐）」）。',
     '多步骤任务（3 步及以上）用 todo_write 维护简短清单：首次用 todos 给出完整清单，之后用 update/append/remove 局部更新即可；开始一项置 in_progress、完成立即置 completed。',
     '修改文档优先使用 apply_patch 做最小改动，确有必要才整体写入；old_text 必须与文件完全一致且唯一，未匹配或不唯一时先 read_file 确认精确内容与行号，再缩小片段重试。',
     '写文档前先阅读相关代码与现有文档，确保描述与实现一致；保持原有写作风格与目录结构，改动要克制。',

@@ -33,8 +33,12 @@ const linkOpen =
   markdown.renderer.rules.link_open ??
   ((tokens, index, options, _, self) => self.renderToken(tokens, index, options))
 markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
-  tokens[index].attrSet('target', '_blank')
-  tokens[index].attrSet('rel', 'noopener noreferrer')
+  // 只有外部链接新窗口打开；项目内的文件链接由点击拦截在应用内跳转
+  const href = String(tokens[index].attrGet('href') ?? '')
+  if (isExternalHref(href)) {
+    tokens[index].attrSet('target', '_blank')
+    tokens[index].attrSet('rel', 'noopener noreferrer')
+  }
   return linkOpen(tokens, index, options, env, self)
 }
 
@@ -62,9 +66,45 @@ const html = computed(() => renderText(props.block.text))
 const root = ref<HTMLElement | null>(null)
 useMermaidRender(root)
 
-/** 点击正文中可识别的文件路径时在编辑器打开对应文件 */
+/** 外部链接（http/https/mailto 等协议或 // 开头）直接用新窗口打开 */
+function isExternalHref(href: string): boolean {
+  const value = href.trim()
+  if (!value) return false
+  return /^(?:https?:)?\/\//i.test(value) || /^[a-z][a-z0-9+.-]*:/i.test(value)
+}
+
+/**
+ * 对话正文里的链接转项目内文件路径：去掉 #锚点、查询串与前导 / 与 ./，
+ * 并还原百分号转义（如 docs/dev/xxx.md）。
+ */
+function linkToProjectPath(href: string): string {
+  const value = href.trim().split('#')[0]?.split('?')[0] ?? ''
+  let path = value.replace(/\\/g, '/')
+  try {
+    path = decodeURIComponent(path)
+  } catch {
+    // 非法的转义序列按原样使用
+  }
+  return path.replace(/^\/+/, '').replace(/^\.\//, '')
+}
+
+/** 点击正文中可识别的文件路径或项目内链接时在编辑器打开对应文件 */
 function handleTextClick(event: MouseEvent) {
-  const target = event.target instanceof Element ? event.target.closest('code.ai-chat__code-path') : null
+  const element = event.target instanceof Element ? event.target : null
+  if (!element) return
+
+  const link = element.closest('a[href]')
+  if (link) {
+    const href = link.getAttribute('href') ?? ''
+    // 外部链接保留新窗口打开；纯锚点链接不跳页也不打开文件
+    if (isExternalHref(href)) return
+    event.preventDefault()
+    const path = linkToProjectPath(href)
+    if (path) emit('open-file', path)
+    return
+  }
+
+  const target = element.closest('code.ai-chat__code-path')
   if (!target) return
   emit('open-file', (target.textContent ?? '').trim())
 }

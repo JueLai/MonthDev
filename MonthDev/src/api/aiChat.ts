@@ -138,6 +138,8 @@ export interface AiDiffLine {
 export interface AiChatQuestionOption {
   label: string
   description?: string
+  /** 单选题的推荐选项：后端固定排在第一位，界面在标签后追加“（推荐）” */
+  recommended?: boolean
 }
 
 export type AiChatQuestionType = 'single' | 'multi' | 'plan'

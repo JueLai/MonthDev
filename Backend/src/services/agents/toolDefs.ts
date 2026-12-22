@@ -300,12 +300,17 @@ export const TOOL_DEFS: Dict[] = [
                   type: 'array',
                   maxItems: 4,
                   description:
-                    'Selectable options for single/multi questions, 2-4 recommended; omit for plan questions. Users can still type a custom answer for single/multi',
+                    'Selectable options for single/multi questions, 2-4 recommended; omit for plan questions. Single questions MUST mark exactly one option as recommended (recommended: true) — it is the default choice so the user can decide fast, and the backend always moves it to the first position and shows “（推荐）” after its label; if none is marked the first option becomes the recommended one. Users can still type a custom answer for single/multi',
                   items: {
                     type: 'object',
                     properties: {
                       label: { type: 'string', description: 'Option label, 1-5 words' },
                       description: { type: 'string', description: 'Short explanation of the option' },
+                      recommended: {
+                        type: 'boolean',
+                        description:
+                          'Single questions only: mark the option you recommend (exactly one per single question, shown first with “（推荐）”)',
+                      },
                     },
                     required: ['label'],
                   },

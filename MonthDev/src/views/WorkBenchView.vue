@@ -334,6 +334,12 @@ function openScriptFile(path: string) {
   void store.openFile(path)
 }
 
+/** 代码页 Markdown 预览里点击相对链接：直接在编辑器标签里打开目标文件 */
+function openPreviewLink(payload: { path: string }) {
+  const value = payload.path.trim()
+  if (value) void store.openFile(value)
+}
+
 function handleProjectUpdated(project: Project) {
   projectName.value = project.name
 }
@@ -744,6 +750,7 @@ onBeforeUnmount(() => {
               :content="store.activeContent"
               :path="store.activePath"
               :project-id="projectId"
+              @open-link="openPreviewLink"
             />
             <MonacoEditor
               v-show="!isImage && !(isMarkdown && previewMode)"

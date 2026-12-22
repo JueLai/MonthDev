@@ -1554,6 +1554,41 @@ watch(
   { deep: true },
 )
 
+/** 会写磁盘文件的工具：文档页 Agent（四月）写完这些工具后要立刻对齐文档内容 */
+const DOC_WRITE_TOOLS = new Set(['write_file', 'apply_patch', 'delete_file'])
+
+/** 已结束的写文件工具签名：任意一个变化就说明磁盘上的文档可能被改过了 */
+const docWriteSignature = computed(() => {
+  if (props.scope !== 'docs') return ''
+  const parts: string[] = []
+  for (const message of messages.value) {
+    for (const block of message.blocks) {
+      if (block.type !== 'tool' || !DOC_WRITE_TOOLS.has(block.tool)) continue
+      if (block.state === 'running') continue
+      parts.push(`${block.id}:${block.state}`)
+    }
+  }
+  return parts.join('|')
+})
+
+let docsResyncTimer: number | undefined
+
+/** 合并连续写入，避免一次批量改文档时反复重读 */
+function scheduleDocsResync() {
+  if (props.scope !== 'docs' || docsResyncTimer !== undefined) return
+  docsResyncTimer = window.setTimeout(() => {
+    docsResyncTimer = undefined
+    void editorStore.resyncDocs()
+  }, 200)
+}
+
+watch(docWriteSignature, () => scheduleDocsResync())
+// 一轮回答结束时再对齐一次：兜住文档目录轮询的延迟与遗漏
+watch(busy, (running, wasRunning) => {
+  if (props.scope !== 'docs' || running || !wasRunning) return
+  scheduleDocsResync()
+})
+
 watch(
   () => props.projectId,
   (projectId) => {
@@ -1585,6 +1620,10 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  if (docsResyncTimer !== undefined) {
+    window.clearTimeout(docsResyncTimer)
+    docsResyncTimer = undefined
+  }
   store.setPanelOpen(false)
 })
 </script>

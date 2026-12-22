@@ -1,13 +1,23 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { renderMarkdown } from '../../utils/markdown'
 import { useMermaidRender } from '../../utils/mermaid'
+import { resolvePath } from '../../utils/path'
 
 const props = defineProps<{
   content: string
   path: string
   projectId: string
   fullWidth?: boolean
+  /** 要对齐到的锚点（跨文档跳转时由父组件传入），完成后通过 anchor-done 通知清除 */
+  anchor?: string
+}>()
+
+const emit = defineEmits<{
+  /** 点击了指向其他文件的链接：path 已解析成相对项目根的路径 */
+  (e: 'open-link', payload: { path: string; anchor?: string }): void
+  /** 传入的锚点已经滚动到位 */
+  (e: 'anchor-done'): void
 }>()
 
 const isPlainText = computed(() => props.path.toLowerCase().endsWith('.txt'))
@@ -19,6 +29,95 @@ const html = computed(() =>
 
 const body = ref<HTMLElement | null>(null)
 useMermaidRender(body)
+
+/** 把锚点滚到正文顶部：标题可能尚未渲染（文档还在加载），返回是否成功 */
+function scrollToAnchor(anchor: string): boolean {
+  const root = body.value
+  if (!root) return false
+  let id = anchor.trim()
+  try {
+    id = decodeURIComponent(id)
+  } catch {
+    // 锚点不是合法的转义序列时按原样使用
+  }
+  if (!id) return false
+  const target = root.querySelector<HTMLElement>(`[id="${id.replace(/"/g, '\\"')}"]`)
+  if (!target) return false
+  target.scrollIntoView({ block: 'start' })
+  return true
+}
+
+/** 正文或锚点变化后对齐一次：内容尚未渲染时留着待下次内容变化再试 */
+watch(
+  [html, () => props.anchor, () => props.path],
+  () => {
+    const anchor = props.anchor
+    if (!anchor) return
+    void nextTick(() => {
+      if (scrollToAnchor(anchor)) emit('anchor-done')
+    })
+  },
+  { immediate: true, flush: 'post' },
+)
+
+interface LinkTarget {
+  /** 外部链接 */
+  external?: string
+  /** 同一文档内的锚点 */
+  anchor?: string
+  /** 目标文档路径（相对项目根） */
+  path?: string
+}
+
+function parseLink(href: string): LinkTarget | null {
+  const value = href.trim()
+  if (!value) return null
+  if (/^(?:https?:)?\/\//i.test(value)) {
+    return { external: value.startsWith('//') ? `${location.protocol}${value}` : value }
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return { external: value }
+  const hashIndex = value.indexOf('#')
+  const rawPath = (hashIndex === -1 ? value : value.slice(0, hashIndex)).split('?')[0] ?? ''
+  const anchor = hashIndex === -1 ? '' : value.slice(hashIndex + 1)
+  if (!rawPath) return anchor ? { anchor } : null
+  let decoded = rawPath
+  try {
+    decoded = decodeURIComponent(rawPath)
+  } catch {
+    // 非法的转义序列按原样使用
+  }
+  const path = resolvePath(props.path, decoded)
+  if (!path) return null
+  return { path, ...(anchor ? { anchor } : {}) }
+}
+
+/** 拦截正文里的链接点击：外部链接新窗口打开，文档链接在应用内跳转 */
+function handleBodyClick(event: MouseEvent) {
+  if (event.button !== 0) return
+  const target = event.target as HTMLElement | null
+  const link = target?.closest('a[href]') as HTMLAnchorElement | null
+  if (!link) return
+
+  const parsed = parseLink(link.getAttribute('href') ?? '')
+  if (!parsed) return
+  event.preventDefault()
+  event.stopPropagation()
+
+  if (parsed.external) {
+    window.open(parsed.external, '_blank', 'noopener,noreferrer')
+    return
+  }
+  if (parsed.path) {
+    // 指向当前文档时只做锚点滚动，不重新加载
+    if (parsed.path === props.path) {
+      if (parsed.anchor) scrollToAnchor(parsed.anchor)
+      return
+    }
+    emit('open-link', { path: parsed.path, ...(parsed.anchor ? { anchor: parsed.anchor } : {}) })
+    return
+  }
+  if (parsed.anchor) scrollToAnchor(parsed.anchor)
+}
 </script>
 
 <template>
@@ -30,6 +129,7 @@ useMermaidRender(body)
       class="doc-preview__body"
       :class="{ 'is-full': fullWidth }"
       v-html="html"
+      @click="handleBodyClick"
     />
   </div>
 </template>

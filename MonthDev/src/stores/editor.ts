@@ -723,7 +723,13 @@ export const useEditorStore = defineStore('editor', () => {
 
     docsActivePath.value = path
 
-    if (docsContents.value[path] !== undefined) return
+    if (docsContents.value[path] !== undefined) {
+      // 已有缓存：非脏文档重读一次，避免显示磁盘上已被外部（如 Agent）改写的旧内容
+      if (docsContents.value[path] === docsSavedContents.value[path]) {
+        await reloadFileContent(path)
+      }
+      return
+    }
 
     docsLoadingFiles.value = new Set([...docsLoadingFiles.value, path])
     try {
@@ -1293,6 +1299,30 @@ export const useEditorStore = defineStore('editor', () => {
     await refreshDocs()
   }
 
+  /**
+   * 重新对齐文档页：刷新文档树并重读当前打开的文档。
+   * 供文档页 Agent（四月）写完文档后主动调用：目录轮询有延迟，且脏文档要保留本地改动。
+   */
+  async function resyncDocs() {
+    if (!projectId.value) return
+
+    await refreshDocs(true)
+    const target = docsActivePath.value
+    if (!target || isImageFile(target)) return
+    const loaded = docsContents.value[target] !== undefined
+    // 有未保存的本地编辑时不覆盖用户内容
+    if (loaded && docsContents.value[target] !== docsSavedContents.value[target]) return
+
+    try {
+      const file = await filesApi.readFile(projectId.value, target)
+      docsContents.value[target] = file.content
+      docsSavedContents.value[target] = file.content
+      boms.value[target] = file.has_bom
+    } catch {
+      // 文档可能已被删除，交给文档树刷新处理
+    }
+  }
+
   return {
     projectId,
     tree,
@@ -1388,5 +1418,6 @@ export const useEditorStore = defineStore('editor', () => {
     closeDiff,
     reloadFiles,
     reloadDocsFiles,
+    resyncDocs,
   }
 })

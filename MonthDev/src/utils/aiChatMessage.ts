@@ -127,9 +127,17 @@ function normalizeQuestion(raw: unknown): AiChatQuestion | null {
           const label = String(opt.label ?? '').trim()
           if (!label) return null
           const description = String(opt.description ?? '').trim()
-          return description ? { label, description } : { label }
+          const recommended = opt.recommended === true
+          return {
+            label,
+            ...(description ? { description } : {}),
+            ...(recommended ? { recommended: true } : {}),
+          }
         })
-        .filter((option): option is { label: string; description?: string } => Boolean(option))
+        .filter(
+          (option): option is { label: string; description?: string; recommended?: boolean } =>
+            Boolean(option)
+        )
       const header = String(q.header ?? '').trim()
       const rawType = String(q.type ?? '').trim().toLowerCase()
       const type: AiChatQuestionItem['type'] =

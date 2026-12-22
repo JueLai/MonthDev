@@ -221,7 +221,10 @@ function handleQaKeydown(event: KeyboardEvent) {
             :key="oIndex"
             type="button"
             class="ai-chat__qa-option"
-            :class="{ 'is-selected': qaSelected[qaIndex]?.includes(option.label) }"
+            :class="{
+              'is-selected': qaSelected[qaIndex]?.includes(option.label),
+              'is-recommended': option.recommended,
+            }"
             :aria-pressed="qaSelected[qaIndex]?.includes(option.label) ?? false"
             title="空格键切换选中，回车进入下一题"
             @click="toggleQaOption(option.label)"
@@ -232,7 +235,10 @@ function handleQaKeydown(event: KeyboardEvent) {
               aria-hidden="true"
             />
             <span class="ai-chat__qa-option-text">
-              <span class="ai-chat__qa-option-label">{{ option.label }}</span>
+              <span class="ai-chat__qa-option-label">
+                {{ option.label }}
+                <span v-if="option.recommended" class="ai-chat__qa-option-rec">（推荐）</span>
+              </span>
               <span v-if="option.description" class="ai-chat__qa-option-desc">
                 {{ option.description }}
               </span>
@@ -489,6 +495,11 @@ function handleQaKeydown(event: KeyboardEvent) {
   background: var(--accent-soft);
 }
 
+/* 推荐选项未选中时也高亮描边，一眼看出推荐项 */
+.ai-chat__qa-option.is-recommended {
+  border-color: var(--accent);
+}
+
 .ai-chat__qa-option:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 1px;
@@ -529,6 +540,13 @@ function handleQaKeydown(event: KeyboardEvent) {
   font-weight: 500;
   line-height: 1.45;
   word-break: break-word;
+}
+
+/* 推荐选项紧跟标签的“（推荐）”标注，帮助用户快速决定 */
+.ai-chat__qa-option-rec {
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .ai-chat__qa-option-desc {

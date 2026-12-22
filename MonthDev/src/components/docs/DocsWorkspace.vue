@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Bot, Check, ChevronRight } from 'lucide-vue-next'
+import type { FileNode } from '../../types/editor'
 import DocPreview from './DocPreview.vue'
 import DocsSidebarHeader from './DocsSidebarHeader.vue'
 import DocsTree from './DocsTree.vue'
@@ -31,6 +32,8 @@ const fullWidth = ref(false)
 const contextMenu = ref<{ x: number; y: number } | null>(null)
 const activeImage = ref<string | null>(null)
 const editorRef = ref<{ insertSnippet: (text: string) => void } | null>(null)
+/** 跨文档跳转后要对齐的锚点，预览完成滚动后清空 */
+const docAnchor = ref('')
 
 /** 文档侧栏宽度：与代码页文件树一致，可拖动调整，拖到阈值以下自动收起 */
 const MIN_SIDEBAR_WIDTH = 200
@@ -124,7 +127,21 @@ function openImage(path: string) {
 function openDoc(path: string) {
   activeImage.value = null
   mode.value = 'preview'
+  docAnchor.value = ''
   void store.openDocFile(path)
+}
+
+/** 文档预览里点击链接：文档链接在应用内跳转，图片直接开大图 */
+function openDocLink(payload: { path: string; anchor?: string }) {
+  const value = payload.path.trim()
+  if (!value) return
+  if (isImageFile(value)) {
+    openImage(value)
+    return
+  }
+  openDoc(value)
+  // openDoc 会清空锚点，这里在它之后再设回来，预览渲染完成后自动滚动
+  docAnchor.value = payload.anchor ?? ''
 }
 
 /** 文档页 AI 的工具结果里点开的文件：图片看大图，其余打开到文档编辑器（非文档只读查看） */
@@ -246,6 +263,54 @@ watch(
     // 文档看预览；非文档文件（例如 AI 引用的代码）直接进编辑区只读查看
     mode.value = path && !DOC_EXTENSIONS.includes(extensionOf(path)) ? 'edit' : 'preview'
   },
+)
+
+/** 深度优先取文档树里第一篇文档的路径（图片与代码文件不算） */
+function firstDocPath(): string {
+  const walk = (nodes: FileNode[]): string => {
+    for (const node of nodes) {
+      if (node.type === 'file') {
+        if (DOC_EXTENSIONS.includes(extensionOf(node.path))) return node.path
+        continue
+      }
+      const found = walk(node.children ?? [])
+      if (found) return found
+    }
+    return ''
+  }
+  for (const repo of store.docRepos) {
+    const found = walk(repo.nodes ?? [])
+    if (found) return found
+  }
+  return ''
+}
+
+/** 是否已做过“默认打开第一篇文档”：同一轮文档加载只做一次，不打扰用户后续的选择 */
+const autoOpened = ref(false)
+
+// 进入文档页默认打开第一篇文档；对话面板全屏（文档区被隐藏）时不自动打开
+watch(
+  [
+    () => store.docsLoaded,
+    () => props.projectId,
+    () => store.docsActivePath,
+    () => activeImage.value,
+    () => chatOpen.value && chatExpanded.value,
+  ],
+  ([loaded, projectId, activePath, image, chatFull]) => {
+    // 文档被重置（切项目 / 重载项目）后允许再次自动打开
+    if (!loaded) {
+      autoOpened.value = false
+      return
+    }
+    if (!projectId || autoOpened.value) return
+    if (activePath || image || chatFull) return
+    const path = firstDocPath()
+    if (!path) return
+    autoOpened.value = true
+    openDoc(path)
+  },
+  { immediate: true },
 )
 
 watch(
@@ -384,6 +449,9 @@ watch(
             :path="store.docsActivePath ?? ''"
             :project-id="projectId"
             :full-width="fullWidth"
+            :anchor="docAnchor"
+            @open-link="openDocLink"
+            @anchor-done="docAnchor = ''"
           />
           <div
             v-else
