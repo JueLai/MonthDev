@@ -16,6 +16,7 @@ const router = createRouter({
           path: 'agents',
           name: 'agents',
           component: () => import('../views/AgentsView.vue'),
+          meta: { fullBleed: true },
         },
         {
           path: 'database',

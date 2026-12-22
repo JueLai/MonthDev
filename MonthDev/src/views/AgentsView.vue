@@ -142,65 +142,68 @@ onMounted(async () => {
 <template>
   <div class="agents">
     <header class="agents__head">
-      <div class="agents__intro">
-        <h1 class="agents__title">Agent</h1>
-        <p class="agents__desc">统一管理系统提示词、工具注入与模型。</p>
-      </div>
-      <div class="agents__actions">
-        <UiButton size="sm" @click="createAgent">
-          <Plus :size="13" />
-          新建 Agent
-        </UiButton>
-        <UiButton variant="secondary" size="sm" :loading="store.saving" @click="resetDefaults">
-          <RotateCcw :size="13" />
-          恢复默认
-        </UiButton>
-      </div>
+      <h1 class="agents__title">Agent</h1>
+      <p class="agents__desc">统一管理系统提示词、工具注入与模型。</p>
     </header>
 
     <p v-if="store.error" class="agents__error">{{ store.error }}</p>
 
     <div class="agents__body">
       <aside class="agents__list">
-        <div class="agents__group">
-          <span class="agents__group-title">内置</span>
-          <button
-            v-for="agent in builtinAgents"
-            :key="agent.id"
-            type="button"
-            class="agent-item"
-            :class="{ 'is-active': agent.id === selectedId }"
-            @click="selectedId = agent.id"
-          >
-            <span class="agent-item__avatar" :class="`is-${agent.color}`">
-              {{ initial(agent.name) }}
-            </span>
-            <span class="agent-item__text">
-              <span class="agent-item__name">{{ agent.name }}</span>
-              <span class="agent-item__role">{{ agent.role || '未填写职责' }}</span>
-            </span>
-          </button>
+        <div class="agents__list-scroll">
+          <div class="agents__group">
+            <span class="agents__group-title">内置</span>
+            <button
+              v-for="agent in builtinAgents"
+              :key="agent.id"
+              type="button"
+              class="agent-item"
+              :class="{ 'is-active': agent.id === selectedId }"
+              @click="selectedId = agent.id"
+            >
+              <span class="agent-item__avatar" :class="`is-${agent.color}`">
+                {{ initial(agent.name) }}
+              </span>
+              <span class="agent-item__text">
+                <span class="agent-item__name">{{ agent.name }}</span>
+                <span class="agent-item__role">{{ agent.role || '未填写职责' }}</span>
+              </span>
+            </button>
+          </div>
+
+          <div class="agents__group">
+            <span class="agents__group-title">自定义</span>
+            <button
+              v-for="agent in customAgents"
+              :key="agent.id"
+              type="button"
+              class="agent-item"
+              :class="{ 'is-active': agent.id === selectedId }"
+              @click="selectedId = agent.id"
+            >
+              <span class="agent-item__avatar" :class="`is-${agent.color}`">
+                {{ initial(agent.name) }}
+              </span>
+              <span class="agent-item__text">
+                <span class="agent-item__name">{{ agent.name }}</span>
+                <span class="agent-item__role">{{ agent.role || '未填写职责' }}</span>
+              </span>
+            </button>
+            <p v-if="customAgents.length === 0" class="agents__empty">还没有自定义 Agent</p>
+            <button type="button" class="agent-add" @click="createAgent">
+              <span class="agent-add__icon">
+                <Plus :size="13" />
+              </span>
+              <span class="agent-add__text">新建 Agent</span>
+            </button>
+          </div>
         </div>
 
-        <div class="agents__group">
-          <span class="agents__group-title">自定义</span>
-          <button
-            v-for="agent in customAgents"
-            :key="agent.id"
-            type="button"
-            class="agent-item"
-            :class="{ 'is-active': agent.id === selectedId }"
-            @click="selectedId = agent.id"
-          >
-            <span class="agent-item__avatar" :class="`is-${agent.color}`">
-              {{ initial(agent.name) }}
-            </span>
-            <span class="agent-item__text">
-              <span class="agent-item__name">{{ agent.name }}</span>
-              <span class="agent-item__role">{{ agent.role || '未填写职责' }}</span>
-            </span>
-          </button>
-          <p v-if="customAgents.length === 0" class="agents__empty">还没有自定义 Agent</p>
+        <div class="agents__list-foot">
+          <UiButton variant="secondary" size="sm" :loading="store.saving" @click="resetDefaults">
+            <RotateCcw :size="13" />
+            恢复默认
+          </UiButton>
         </div>
       </aside>
 
@@ -241,45 +244,36 @@ onMounted(async () => {
 .agents {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   height: 100%;
   min-height: 0;
+  box-sizing: border-box;
+  /* fullBleed 路由：自带内边距，顶部压到 12px，避免上方留白 */
+  padding: 12px 16px 16px;
   color: var(--text);
 }
 
 .agents__head {
   display: flex;
   flex-shrink: 0;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.agents__intro {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: baseline;
+  gap: 10px;
   min-width: 0;
 }
 
 .agents__title {
+  flex-shrink: 0;
   margin: 0;
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
 }
 
 .agents__desc {
+  min-width: 0;
   margin: 0;
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.6;
-}
-
-.agents__actions {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 8px;
 }
 
 .agents__error {
@@ -296,7 +290,7 @@ onMounted(async () => {
 .agents__body {
   display: grid;
   flex: 1;
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: 232px minmax(0, 1fr);
   gap: 16px;
   min-height: 0;
 }
@@ -304,22 +298,94 @@ onMounted(async () => {
 .agents__list {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
   min-height: 0;
-  padding-right: 4px;
+  overflow: hidden;
+}
+
+.agents__list-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding-right: 2px;
   overflow-y: auto;
+}
+
+/* 列表底的恢复默认：始终贴在底部，不随列表滚动 */
+.agents__list-foot {
+  display: flex;
+  flex-shrink: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.agents__list-foot :deep(.ui-button) {
+  width: 100%;
+}
+
+/* 「新建」做成与列表项同节奏的一行，视觉上接在自定义分组后面 */
+.agent-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 2px;
+  padding: 5px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.agent-add:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.agent-add__icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--surface-muted);
+  color: inherit;
+}
+
+.agent-add:hover .agent-add__icon {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.agent-add__text {
+  min-width: 0;
 }
 
 .agents__group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .agents__group-title {
-  padding: 0 8px 2px;
+  padding: 0 8px 4px;
   color: var(--text-subtle);
   font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
 }
 
 .agent-item {
@@ -327,9 +393,9 @@ onMounted(async () => {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
   color: var(--text);
   font-family: inherit;
@@ -354,8 +420,8 @@ onMounted(async () => {
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: color-mix(in srgb, var(--agent-color) 16%, transparent);
   color: var(--agent-color);
@@ -390,7 +456,7 @@ onMounted(async () => {
 .agent-item__text {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 0;
   min-width: 0;
 }
 
@@ -398,6 +464,7 @@ onMounted(async () => {
   overflow: hidden;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -406,13 +473,14 @@ onMounted(async () => {
   overflow: hidden;
   color: var(--text-subtle);
   font-size: 11px;
+  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .agents__empty {
   margin: 0;
-  padding: 4px 8px;
+  padding: 2px 8px 4px;
   color: var(--text-subtle);
   font-size: 11px;
 }
@@ -420,9 +488,9 @@ onMounted(async () => {
 .agents__main {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   min-height: 0;
-  padding-right: 4px;
+  padding-right: 2px;
   overflow-y: auto;
 }
 
