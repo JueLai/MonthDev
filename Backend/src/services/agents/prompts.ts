@@ -10,6 +10,20 @@ export interface PromptAgent {
   tools?: string[]
 }
 
+/** 提示词模板里的 {{变量}} 占位符（与 settings/prompts.ts 的 renderPrompt 同一套写法）。 */
+const TEMPLATE_VAR_TEST = /\{\{\s*[a-zA-Z0-9_]+\s*\}\}/
+
+/**
+ * 把模板里的 {{变量}} 换成运行时取值；没有取值的变量直接去掉，
+ * 避免原始占位符原样进入提示词（白占 token，模型也会当成正文读）。
+ */
+function renderPersona(text: string, vars: Record<string, string>): string {
+  return text.replace(
+    /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g,
+    (_match, name: string) => vars[name] ?? ''
+  )
+}
+
 /** 自举开发模式提示词：当前项目就是正在运行的 MonthDev 自身仓库。 */
 export function buildSelfDevPromptSection(kind: 'chat' | 'task'): string {
   const common = [
@@ -87,20 +101,41 @@ export function buildAgentSystemPrompt(
 
   const ruleText = rules.map((rule, index) => `${index + 1}. ${rule}`).join('\n')
 
-  const sections = [`你是 ${name}（${role}），在项目工作区中执行任务。`]
-  if (persona) sections.push(`职责说明：\n${persona}`)
+  const os = environment.os ?? 'windows'
+  const shell = environment.shell ?? 'powershell'
+  const environmentText = [
+    '运行环境：',
+    `- 操作系统：${os}`,
+    `- 默认 Shell：${shell}`,
+    `- 工作区根目录：${workspace || '未指定'}`,
+    `- Git 状态：${gitSummary || '未检测到 Git 仓库'}`,
+  ].join('\n')
 
-  const parts = [
-    `运行环境：
-- 操作系统：${environment.os ?? 'windows'}
-- 默认 Shell：${environment.shell ?? 'powershell'}
-- 工作区根目录：${workspace || '未指定'}
-- Git 状态：${gitSummary || '未检测到 Git 仓库'}`,
-    `任务卡：
-${taskJson}`,
-    `工作规则：
-${ruleText}`,
-  ]
+  // 内置主 Agent 的 system_prompt 就是对话页那份带 {{变量}} 的提示词模板（同一份配置两处复用）：
+  // 任务流水线里必须按本节取值渲染，否则原始占位符、运行环境与工作规则会重复进入提示词。
+  const templated = TEMPLATE_VAR_TEST.test(persona)
+  const personaText = templated
+    ? renderPersona(persona, {
+        modeAbility:
+          '当前是任务模式：你在项目工作区的独立 worktree 里推进任务卡，可以读取代码、修改文件、执行命令。',
+        modeRules: ruleText,
+        os,
+        shell,
+        workspace: workspace || '',
+        gitSummary: gitSummary || '未检测到 Git 仓库',
+      })
+    : persona
+
+  // 模板形态的职责说明自带运行环境与工作规则段落，这里不再重复拼一遍
+  const sections = templated
+    ? [personaText]
+    : [`你是 ${name}（${role}），在项目工作区中执行任务。`]
+  if (!templated && personaText) sections.push(`职责说明：\n${personaText}`)
+
+  const parts: string[] = []
+  if (!templated) parts.push(environmentText)
+  parts.push(`任务卡：\n${taskJson}`)
+  if (!templated) parts.push(`工作规则：\n${ruleText}`)
   if (selfDev) parts.push(buildSelfDevPromptSection('task'))
   parts.push('请开始执行任务。')
   sections.push(parts.join('\n\n'))
