@@ -13,6 +13,7 @@ import * as chatService from '../services/agents/chat.js'
 import * as chatSessions from '../services/agents/chatSessions.js'
 import * as chatDrafts from '../services/agents/chatDrafts.js'
 import { removeTurnCheckpoints } from '../services/agents/checkpoints.js'
+import { normalizeChatScope } from '../services/agents/scopes.js'
 import { previewRewind, rewindSession } from '../services/agents/rewind.js'
 import type { Dict } from '../services/agents/types.js'
 import { projectPath } from '../services/projects.js'
@@ -71,7 +72,7 @@ const ReferenceSchema = z.object({
   content: z.string().max(20_000).optional(),
 })
 
-const ScopeSchema = z.enum(['code', 'docs'])
+const ScopeSchema = z.enum(['code', 'docs', 'apitest'])
 
 const ChatSchema = z.object({
   message: z.string(),
@@ -79,7 +80,7 @@ const ChatSchema = z.object({
   references: z.array(ReferenceSchema).max(20).default([]),
   mode: z.enum(['agent', 'chat']).default('agent'),
   approval_mode: z.enum(['auto', 'ask']).default('ask'),
-  /** 发起页：code = 代码页（July），docs = 文档页（四月） */
+  /** 发起页：code = 代码页（July），docs = 文档页（四月），apitest = 接口测试页（八月） */
   scope: ScopeSchema.default('code'),
   model_id: z.string().default(''),
   session_id: z.string().max(64).default(''),
@@ -226,7 +227,7 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
   app.get('/projects/:projectId/chat/sessions', async (request) => {
     const { projectId } = request.params as { projectId: string }
     const query = request.query as { scope?: string }
-    return chatSessions.listSessions(projectId, query?.scope === 'docs' ? 'docs' : 'code')
+    return chatSessions.listSessions(projectId, normalizeChatScope(query?.scope))
   })
 
   app.post('/projects/:projectId/chat/sessions', async (request, reply) => {
@@ -242,7 +243,7 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     return chatDrafts.getDraft(
       projectId,
       String(query?.session_id ?? ''),
-      query?.scope === 'docs' ? 'docs' : 'code'
+      normalizeChatScope(query?.scope)
     )
   })
 
@@ -258,7 +259,7 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     chatDrafts.clearDraft(
       projectId,
       String(query?.session_id ?? ''),
-      query?.scope === 'docs' ? 'docs' : 'code'
+      normalizeChatScope(query?.scope)
     )
     return reply.code(204).send()
   })

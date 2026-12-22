@@ -28,7 +28,7 @@ function timeText(value: string) {
     :width="620"
     @update:visible="emit('update:visible', $event)"
   >
-    <div class="history">
+    <div class="apitest-dialog history">
       <button
         v-for="record in runs"
         :key="record.id"
@@ -61,7 +61,7 @@ function timeText(value: string) {
   height: 360px;
   overflow-y: auto;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 0;
 }
 
 .history__item {
@@ -81,7 +81,7 @@ function timeText(value: string) {
 }
 
 .history__item:hover {
-  background: var(--surface-muted);
+  background: var(--bg);
 }
 
 .history__time {

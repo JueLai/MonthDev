@@ -108,7 +108,7 @@ function submit() {
 
 <template>
   <UiDialog :visible="visible" title="变量" :width="600" @update:visible="emit('update:visible', $event)">
-    <div class="vars">
+    <div class="apitest-dialog vars">
       <div class="vars__head">
         <span class="vars__col-name">变量名</span>
         <span class="vars__col-value">值</span>
@@ -155,6 +155,12 @@ function submit() {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.vars :deep(input[type='checkbox']) {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
 }
 
 .vars__head,
@@ -226,15 +232,15 @@ function submit() {
 .vars__add {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 6px;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-subtle);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
 }
 

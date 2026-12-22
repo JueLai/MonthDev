@@ -123,18 +123,19 @@ function draftPrefix(): string {
 const sharedModels = ref<AiModelConfig[]>([])
 const sharedSelectedModelId = ref(readModel())
 
-/** 生成一份按归属（代码页 / 文档页）隔离的 AI 对话 store。 */
+/** 生成一份按归属（代码页 / 文档页 / 接口测试页）隔离的 AI 对话 store。 */
 function createAiChatStore(storeId: string, scope: AiChatScope) {
   return defineStore(storeId, () => {
-    /** 状态键：文档页与代码页各自一套会话、草稿与运行状态 */
-    const slot = (projectId: string): string =>
-      scope === 'docs' ? `${projectId}::docs` : projectId
+    /** 归属后缀：代码页不加后缀，其他页按 page 隔离各自的会话、草稿与运行状态 */
+    const suffix = scope === 'code' ? '' : `::${scope}`
+    const slot = (projectId: string): string => `${projectId}${suffix}`
     const unslot = (key: string): string =>
-      scope === 'docs' && key.endsWith('::docs') ? key.slice(0, -'::docs'.length) : key
+      suffix && key.endsWith(suffix) ? key.slice(0, -suffix.length) : key
     /** 草稿会话键：未落库的新对话按归属分开存 */
     const draftKey = (projectId: string): string => `${draftPrefix()}${slot(projectId)}`
-    /** 热更新时挂在 hot.data 上的键名：两个 store 不能互相覆盖 */
-    const hotKey = (name: string): string => (scope === 'docs' ? `${name}Docs` : name)
+    /** 热更新时挂在 hot.data 上的键名：多个 store 不能互相覆盖 */
+    const hotKey = (name: string): string =>
+      scope === 'code' ? name : `${name}${scope.charAt(0).toUpperCase()}${scope.slice(1)}`
 
     const models = sharedModels
     const selectedModelId = sharedSelectedModelId
@@ -1384,6 +1385,8 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
 export const useAiChatStore = createAiChatStore('aiChat', 'code')
 /** 文档页 AI 助手 store（四月）：与代码页的会话、草稿、运行状态完全隔离 */
 export const useDocsAiChatStore = createAiChatStore('aiChatDocs', 'docs')
+/** 接口测试页 AI 助手 store（八月）：同样与另外两页完全隔离 */
+export const useApiTestAiChatStore = createAiChatStore('aiChatApiTest', 'apitest')
 
 if (import.meta.hot) {
   import.meta.hot.accept(acceptHMRUpdate(useAiChatStore, import.meta.hot))

@@ -79,7 +79,7 @@ function remove(index: number) {
         </label>
         <label class="steps__field">
           <span>比较</span>
-          <UiSelect
+          <UiSelect menu-class="apitest-menu"
             :model-value="step.op ?? 'eq'"
             :options="ops"
             @update:model-value="step.op = ($event || 'eq') as CompareOp"
@@ -125,10 +125,10 @@ function remove(index: number) {
 }
 
 .steps__item {
-  padding: 8px;
+  padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface-muted);
+  border-radius: 0;
+  background: var(--bg);
 }
 
 .steps__head {

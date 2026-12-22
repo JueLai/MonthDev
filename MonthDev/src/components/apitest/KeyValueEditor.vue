@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { Plus, Trash2 } from 'lucide-vue-next'
+import { Trash2 } from 'lucide-vue-next'
 import UiInput from '../ui/UiInput.vue'
 
 const props = withDefaults(
@@ -26,8 +26,11 @@ interface Row {
 
 const rows = ref<Row[]>([])
 
+/** 末尾总留一行空行：没有内容时默认也显示一行，方便直接开填 */
 function build(value: Record<string, string>): Row[] {
-  return Object.entries(value ?? {}).map(([key, item]) => ({ key, value: item }))
+  const list = Object.entries(value ?? {}).map(([key, item]) => ({ key, value: item }))
+  list.push({ key: '', value: '' })
+  return list
 }
 
 watch(
@@ -47,12 +50,9 @@ function sync() {
   emit('update:modelValue', next)
 }
 
-function add() {
-  rows.value = [...rows.value, { key: '', value: '' }]
-}
-
 function remove(index: number) {
-  rows.value = rows.value.filter((_, position) => position !== index)
+  const next = rows.value.filter((_, position) => position !== index)
+  rows.value = next.length ? next : [{ key: '', value: '' }]
   sync()
 }
 </script>
@@ -62,14 +62,16 @@ function remove(index: number) {
     <div v-for="(row, index) in rows" :key="index" class="kv__row">
       <UiInput v-model="row.key" :placeholder="keyPlaceholder" @update:model-value="sync" />
       <UiInput v-model="row.value" :placeholder="valuePlaceholder" @update:model-value="sync" />
-      <button type="button" class="kv__remove" title="删除" @click="remove(index)">
+      <button
+        v-if="index < rows.length - 1"
+        type="button"
+        class="kv__remove"
+        title="删除"
+        @click="remove(index)"
+      >
         <Trash2 :size="13" />
       </button>
     </div>
-    <button type="button" class="kv__add" @click="add">
-      <Plus :size="12" />
-      添加一行
-    </button>
   </div>
 </template>
 
@@ -81,45 +83,42 @@ function remove(index: number) {
 }
 
 .kv__row {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(160px, 2fr) 26px;
+  /* 两列铺满整行：删除按钮悬停叠在值输入框右端，不再为它预留列宽 */
+  grid-template-columns: minmax(120px, 1fr) minmax(160px, 2fr);
   gap: 6px;
   align-items: center;
 }
 
-.kv__remove,
-.kv__add {
+.kv__remove {
+  position: absolute;
+  top: 50%;
+  right: 3px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  width: 24px;
+  height: 24px;
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 12px;
+  color: var(--text-subtle);
+  opacity: 0;
+  pointer-events: none;
   cursor: pointer;
+  transform: translateY(-50%);
+  transition: opacity 120ms ease, background-color 120ms ease;
 }
 
-.kv__remove {
-  width: 26px;
-  height: 30px;
+.kv__row:hover .kv__remove,
+.kv__row:focus-within .kv__remove {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .kv__remove:hover {
   background: var(--danger-soft);
   color: var(--danger);
-}
-
-.kv__add {
-  align-self: flex-start;
-  height: 24px;
-  padding: 0 6px;
-}
-
-.kv__add:hover {
-  background: var(--surface-hover);
-  color: var(--text);
 }
 </style>

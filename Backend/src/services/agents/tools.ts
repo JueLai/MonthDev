@@ -29,6 +29,7 @@ import {
 import * as terminalService from '../terminal/index.js'
 import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
 import { webFetch, webSearch } from './web.js'
+import { runApiTestTool } from './toolsApiTest.js'
 import { checkCommandPolicy } from './commandPolicy.js'
 import { checkFileWrite } from './fileGuard.js'
 import { toolOutcome, type Dict, type ToolOutcome } from './types.js'
@@ -475,6 +476,10 @@ export async function executeTool(
   try {
     const denied = permissionDenied(name, ctx)
     if (denied) throw new ToolError(denied)
+
+    // 接口测试工具（八月 Agent）：读写 .monthdev/api-tests 集合与运行测试
+    const apiTestOutcome = await runApiTestTool(name, args, ctx)
+    if (apiTestOutcome) return apiTestOutcome
 
     if (name === 'list_files') {
       const target = resolvePath(ctx.root, String(args.path ?? '.') || '.')

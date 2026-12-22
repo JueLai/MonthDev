@@ -161,6 +161,24 @@ function defaultCollection(name: string): Dict {
   }
 }
 
+/** 测试样例（保存的请求体）：只留名称、类型与内容，便于反复套用 */
+function normalizeExamples(raw: unknown): Dict[] {
+  const list = Array.isArray(raw) ? raw : []
+  const result: Dict[] = []
+  for (const entry of list) {
+    if (!isPlainObject(entry)) continue
+    const name = text(entry.name).trim() || `样例 ${result.length + 1}`
+    result.push({
+      id: text(entry.id) || randomUUID().replace(/-/g, ''),
+      name: name.slice(0, 80),
+      type: entry.type === 'raw' ? 'raw' : 'json',
+      content: text(entry.content),
+    })
+    if (result.length >= 20) break
+  }
+  return result
+}
+
 function normalizeRequest(raw: Dict): Dict {
   const protocolRaw = raw.protocol
   const protocol =
@@ -187,6 +205,7 @@ function normalizeRequest(raw: Dict): Dict {
     request.assertions = (Array.isArray(request.assertions) ? request.assertions : []).filter(
       (entry) => isPlainObject(entry)
     )
+    request.examples = normalizeExamples(request.examples)
     delete request.steps
     delete request.max_duration
     request.timeout = toInt(request.timeout, 30)
@@ -200,6 +219,7 @@ function normalizeRequest(raw: Dict): Dict {
     delete request.method
     delete request.body
     delete request.assertions
+    delete request.examples
     delete request.timeout
   }
 

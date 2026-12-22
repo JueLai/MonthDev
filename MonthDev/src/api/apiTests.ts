@@ -18,6 +18,14 @@ export interface BodyConfig {
   content: string
 }
 
+/** 测试样例：保存一份常用请求体，避免每次重新写 */
+export interface ApiExample {
+  id: string
+  name: string
+  type: 'json' | 'raw'
+  content: string
+}
+
 export type CompareOp = 'eq' | 'ne' | 'exists' | 'contains' | 'gt' | 'lt'
 
 export interface Assertion {
@@ -51,6 +59,8 @@ export interface ApiRequest {
   auth?: AuthConfig | null
   assertions?: Assertion[]
   steps?: Step[]
+  /** 请求体的测试样例（仅 HTTP 请求） */
+  examples?: ApiExample[]
   subprotocol?: string
   max_duration?: number
   timeout?: number
@@ -258,6 +268,12 @@ export function newRequest(protocol: Protocol): ApiRequest {
     query: {},
     body: { type: 'none', content: '' },
     assertions: [{ type: 'status', op: 'eq', value: 200 }],
+    examples: [],
     timeout: 30,
   }
+}
+
+/** 新建一个测试样例（请求体样例） */
+export function newExample(name: string, type: 'json' | 'raw', content: string): ApiExample {
+  return { id: crypto.randomUUID(), name, type, content }
 }

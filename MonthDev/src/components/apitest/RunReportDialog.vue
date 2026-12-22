@@ -66,9 +66,9 @@ function assertionText(item: HttpResponse) {
     :width="780"
     @update:visible="emit('update:visible', $event)"
   >
-    <div v-if="!record" class="report__empty">暂无运行记录</div>
+    <div v-if="!record" class="apitest-dialog report__empty">暂无运行记录</div>
 
-    <template v-else>
+    <div v-else class="apitest-dialog report">
       <div class="report__summary">
         <div class="report__metric">
           <span class="report__metric-value">{{ summary?.total ?? 0 }}</span>
@@ -157,7 +157,7 @@ function assertionText(item: HttpResponse) {
           </Transition>
         </div>
       </div>
-    </template>
+    </div>
 
     <template #actions>
       <UiButton @click="emit('update:visible', false)">关闭</UiButton>
@@ -180,8 +180,8 @@ function assertionText(item: HttpResponse) {
   gap: 24px;
   padding: 12px 14px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface-muted);
+  border-radius: 0;
+  background: var(--bg);
 }
 
 .report__metric {
@@ -219,7 +219,7 @@ function assertionText(item: HttpResponse) {
   margin-top: 10px;
   overflow-y: auto;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 0;
 }
 
 .report__item + .report__item {

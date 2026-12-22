@@ -30,7 +30,12 @@ import {
   type HistoryCompactionResult,
 } from './contextCompress.js'
 import { removeTurnCheckpoints } from './checkpoints.js'
-import { buildChatPrompt, buildDocsChatPrompt, buildSkillPromptSection } from './prompts.js'
+import {
+  buildApiTestChatPrompt,
+  buildChatPrompt,
+  buildDocsChatPrompt,
+  buildSkillPromptSection,
+} from './prompts.js'
 import { checkCommandPolicy } from './commandPolicy.js'
 import { buildRulesPromptSection } from '../rules/loader.js'
 import { OpenAICompatibleProvider } from './providers.js'
@@ -58,6 +63,7 @@ import { buildSkillContext } from '../skills/context.js'
 import { getSkill } from '../skills/loader.js'
 import { writeRoots as docsWriteRoots } from '../docs.js'
 import { getAgentBySlug, defaultPermissions, maxStepsOf, type AgentConfig, type AgentPermissions } from './registry.js'
+import { normalizeChatScope } from './scopes.js'
 
 export {
   liveTurn,
@@ -97,6 +103,15 @@ const TERMINAL_TOOLS = [
   'list_terminals',
   'close_terminal',
 ]
+/** 接口测试里会改集合、发请求的工具：Chat（只读问答）模式下不开放 */
+const API_TEST_WRITE_TOOLS = new Set([
+  'apitest_create_collection',
+  'apitest_save_collection',
+  'apitest_save_request',
+  'apitest_delete_request',
+  'apitest_send_request',
+  'apitest_run_collection',
+])
 const AGENT_TOOLS = new Set([
   ...CHAT_TOOLS,
   'write_file',
@@ -117,7 +132,9 @@ const APPROVAL_TOOLS = new Set([
   'git_push',
   'run_command',
   'run_in_terminal',
+  ...API_TEST_WRITE_TOOLS,
 ])
+
 /** 只读且无副作用的工具：模型同一轮返回多个时可并行执行 */
 const PARALLEL_READ_TOOLS = new Set([
   'list_files',
@@ -153,16 +170,19 @@ function toolDefsFor(
   skill: SkillDef | null = null,
   selfProject = false
 ): Dict[] {
-  if (scope !== 'docs') return toolDefs(mode, skill, selfProject)
-  // 文档页：在代码页工具集的基础上再按「四月（文档）」Agent 配置的工具列表收敛
-  // 创建控制面板脚本属于代码页的事，文档页不提供
+  if (scope === 'code') return toolDefs(mode, skill, selfProject)
+  // 文档页 / 接口测试页：在代码页工具集的基础上再按对应 Agent 配置的工具列表收敛；
+  // 创建控制面板脚本属于代码页的事，其他页不提供
   const base = [...(mode === 'agent' ? AGENT_TOOLS : CHAT_TOOLS)].filter(
     (name) => name !== 'create_project_script'
   )
   const agentTools = new Set(agent?.tools ?? [])
+  // Chat 模式只读：接口测试里会改集合、发请求的工具不开放
+  const chatBlocked = mode === 'chat' ? API_TEST_WRITE_TOOLS : new Set<string>()
   const allowed = new Set(
-    [...base].filter(
+    [...base, ...(agent?.tools ?? [])].filter(
       (name) =>
+        !chatBlocked.has(name) &&
         (agentTools.size === 0 || agentTools.has(name)) &&
         (!skill || skill.tools.length === 0 || skill.tools.includes(name))
     )
@@ -170,7 +190,7 @@ function toolDefsFor(
   return TOOL_DEFS.filter((item) => allowed.has(String((item.function as Dict).name)))
 }
 
-/** 文档页 Agent 的权限：可写路径取实际的文档目录（docs 根目录 + 文档库），并禁用命令执行。 */
+/** 文档页 / 接口测试页 Agent 的权限：可写路径取实际的文档目录（docs 根目录 + 文档库），并禁用命令执行。 */
 function docsPermissions(agent: AgentConfig | null, writeRoots: string[]): AgentPermissions {
   const base = agent?.permissions ?? defaultPermissions()
   return {
@@ -373,6 +393,12 @@ function toolSummary(call: ToolCall): string {
     const keys = (args.keys as unknown[]).map((item) => String(item)).join(' ').trim()
     if (keys) return keys.slice(0, 120)
   }
+  if (call.name.startsWith('apitest_')) {
+    const collection = String(args.collection ?? args.name ?? '').trim()
+    const request = String(args.request_id ?? '').trim()
+    const parts = [collection, request ? `请求 ${request.slice(0, 8)}` : ''].filter(Boolean)
+    if (parts.length) return parts.join(' · ').slice(0, 120)
+  }
   if (call.name === 'ask_user' && Array.isArray(args.questions)) {
     const first = args.questions[0] as Dict | undefined
     const question = String(first?.question ?? '').trim()
@@ -391,6 +417,14 @@ function toolSummary(call: ToolCall): string {
 }
 
 function approvalDetail(name: string, args: Dict): Dict {
+  if (name.startsWith('apitest_')) {
+    const method = String(args.method ?? '').trim().toUpperCase()
+    const target = [method, String(args.path ?? '').trim()].filter(Boolean).join(' ')
+    return {
+      path: String(args.collection ?? args.name ?? ''),
+      ...(target ? { command: target } : {}),
+    }
+  }
   if (name === 'run_command') {
     return { command: String(args.command ?? ''), cwd: String(args.cwd ?? '.') }
   }
@@ -706,12 +740,16 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   getProject(projectId)
   const selfProject = isSelfProject(projectId)
 
-  // 文档页（scope=docs）绑定「四月（文档）」Agent，其余用代码页的 July
-  const scope = String(payload.scope ?? 'code') === 'docs' ? 'docs' : 'code'
+  // 对话面板归属：code = 代码页（July），docs = 文档页（四月），apitest = 接口测试页（八月）
+  const scope = normalizeChatScope(payload.scope)
   const docsScope = scope === 'docs'
-  const agent = getAgentBySlug(docsScope ? 'april' : 'july')
-  const permissionScopes = docsScope ? await docsWriteRoots(projectId) : []
-  const permissions = docsScope ? docsPermissions(agent, permissionScopes) : null
+  const apiTestScope = scope === 'apitest'
+  const agent = getAgentBySlug(
+    docsScope ? 'april' : apiTestScope ? 'august' : 'july'
+  )
+  // 文档页与接口测试页的写入都只限文档目录（接口测试 Agent 的接口文档也写在 docs/ 下）
+  const permissionScopes = scope === 'code' ? [] : await docsWriteRoots(projectId)
+  const permissions = scope === 'code' ? null : docsPermissions(agent, permissionScopes)
 
   const requestedMode = String(payload.mode ?? 'agent')
   const approvalMode = String(payload.approval_mode ?? 'ask')
@@ -740,9 +778,11 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   const git = await gitPromptInfo(root)
   // 系统提示词只放跨轮稳定的内容：Git 改动、当前打开文件这类每轮都会变的信息移到本轮用户消息，
   // 否则前缀每轮都变，整段历史上下文的多轮前缀缓存会全部失效。
-  const basePrompt = docsScope
-    ? buildDocsChatPrompt(agent ?? {}, mode, environment, root, git.stable, permissionScopes, selfProject)
-    : buildChatPrompt(mode, environment, root, git.stable, selfProject, projectId)
+  const basePrompt = apiTestScope
+    ? buildApiTestChatPrompt(agent ?? {}, mode, environment, root, git.stable, permissionScopes, selfProject)
+    : docsScope
+      ? buildDocsChatPrompt(agent ?? {}, mode, environment, root, git.stable, permissionScopes, selfProject)
+      : buildChatPrompt(mode, environment, root, git.stable, selfProject, projectId)
   const rulesSection = buildRulesPromptSection(root)
   const promptWithRules = rulesSection ? `${basePrompt}\n\n${rulesSection}` : basePrompt
   const systemText = skill ? `${promptWithRules}\n\n${buildSkillPromptSection(skill)}` : promptWithRules
@@ -1345,7 +1385,7 @@ export function startTurn(
 
   const requested = String(payload.session_id ?? '').trim()
   // 归属：新会话取请求里的 scope，已有会话一律沿用库里的值，避免两页混用同一会话
-  let scope = String(payload.scope ?? 'code') === 'docs' ? 'docs' : 'code'
+  let scope = normalizeChatScope(payload.scope)
   if (requested) {
     chatSessions.assertSessionProject(requested, projectId)
     scope = chatSessions.getSessionScope(requested)

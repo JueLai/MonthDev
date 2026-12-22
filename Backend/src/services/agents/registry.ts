@@ -116,6 +116,17 @@ const TERMINAL_TOOLS = [
   'close_terminal',
 ]
 const WEB_TOOLS = ['web_search', 'web_fetch']
+/** 接口测试工具（八月 Agent）：读写集合、发送请求、运行集合 */
+const APITEST_TOOLS = [
+  'apitest_list_collections',
+  'apitest_get_collection',
+  'apitest_create_collection',
+  'apitest_save_collection',
+  'apitest_save_request',
+  'apitest_delete_request',
+  'apitest_send_request',
+  'apitest_run_collection',
+]
 
 /** 内置主 Agent（代码页 AI 助手）默认系统提示词。 */
 export const CHAT_PROMPT_DEFAULT = `你是 July（七月），嵌入在 MonthDev 代码编辑器里的 AI 助手（对话面板就以你的名字命名）。{{modeAbility}}
@@ -125,6 +136,20 @@ export const CHAT_PROMPT_DEFAULT = `你是 July（七月），嵌入在 MonthDev
 - 默认 Shell：{{shell}}
 - 项目根目录：{{workspace}}
 - Git 状态：{{gitSummary}}
+
+工作方式：
+{{modeRules}}
+
+请遵循用户的指令，必要时先追问不清楚的需求。`
+
+/** 内置主 Agent（接口测试页 AI 助手）默认系统提示词。 */
+export const APITEST_PROMPT_DEFAULT = `你是「八月」（接口测试），MonthDev 接口测试页的 AI 助手。{{modeAbility}}
+
+运行环境：
+- 操作系统：{{os}}
+- 默认 Shell：{{shell}}
+- 项目根目录：{{workspace}}
+- 可写文档路径：{{docsRoots}}
 
 工作方式：
 {{modeRules}}
@@ -257,6 +282,21 @@ const MAIN_AGENT_DEFS: Record<
       ...WEB_TOOLS,
     ],
     permissions: { readonly: false, write_paths: [], commands: 'inherit', network: true },
+  },
+  august: {
+    role: '测试',
+    color: 'teal',
+    description: '接口测试主 Agent：建集合与接口、自动测试、写接口文档。',
+    system_prompt: APITEST_PROMPT_DEFAULT,
+    tools: [
+      ...READ_TOOLS,
+      ...WRITE_TOOLS,
+      ...APITEST_TOOLS,
+      'ask_user',
+      'todo_write',
+      ...WEB_TOOLS,
+    ],
+    permissions: { readonly: false, write_paths: ['docs/', 'README.md'], commands: 'deny', network: true },
   },
 }
 
@@ -552,18 +592,42 @@ function sortAgents(list: AgentConfig[]): AgentConfig[] {
   })
 }
 
-/** 启动时补齐内置 Agent；已存在的按 ID 跳过，不覆盖用户修改。 */
+/** 启动时补齐内置 Agent；已存在的按 ID 跳过，不覆盖用户修改。
+ *
+ * 例外：从未配置过的占位槽（提示词与工具都为空、且处于停用状态）在定义好职责后
+ * 直接按内置默认升级，否则老库里新增的主 Agent 永远不会生效。
+ */
 export function ensureSeeded(): void {
-  const existing = new Set(
+  const existing = new Map(
     db
-      .select({ id: agents.id })
+      .select()
       .from(agents)
       .all()
-      .map((item) => item.id)
+      .map((item) => [item.id, item])
   )
   for (const seed of SEEDS) {
-    if (existing.has(seed.id)) continue
-    db.insert(agents).values(seedValues(seed)).run()
+    const row = existing.get(seed.id)
+    if (!row) {
+      db.insert(agents).values(seedValues(seed)).run()
+      continue
+    }
+    if (seed.kind !== 'main' || !seed.enabled) continue
+    const untouched =
+      !row.systemPrompt.trim() && (row.tools ?? []).length === 0 && row.enabled === false
+    if (!untouched) continue
+    db.update(agents)
+      .set({
+        role: seed.role,
+        color: seed.color,
+        description: seed.description,
+        systemPrompt: seed.system_prompt,
+        tools: seed.tools,
+        enabled: true,
+        permissions: seed.permissions as unknown as Record<string, unknown>,
+        updatedAt: nowIso(),
+      })
+      .where(eq(agents.id, seed.id))
+      .run()
   }
 }
 

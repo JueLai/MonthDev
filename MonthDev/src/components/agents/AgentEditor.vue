@@ -29,6 +29,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   command: '命令',
   test: '验收',
   plan: '计划',
+  apitest: '接口测试',
 }
 
 const COLOR_LABELS: Record<string, string> = {
@@ -380,6 +381,11 @@ watch(
 .tool-toggle__cat.is-plan {
   background: var(--accent-soft);
   color: var(--accent-text);
+}
+
+.tool-toggle__cat.is-apitest {
+  background: var(--info-soft);
+  color: var(--info);
 }
 
 .tool-toggle__name {

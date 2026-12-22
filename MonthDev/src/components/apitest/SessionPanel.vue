@@ -248,9 +248,8 @@ defineExpose({ connect, disconnect })
   flex-shrink: 0;
   align-items: center;
   gap: 10px;
-  height: 34px;
-  padding: 0 10px;
-  background: var(--bg);
+  height: 36px;
+  padding: 0 14px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -302,7 +301,9 @@ defineExpose({ connect, disconnect })
 
 .session__error {
   flex-shrink: 0;
+  margin: 10px 14px 0;
   padding: 8px 10px;
+  border-radius: 4px;
   background: var(--danger-soft);
   color: var(--danger);
   font-size: 12.5px;
@@ -312,7 +313,7 @@ defineExpose({ connect, disconnect })
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px 0;
+  padding: 8px 0;
 }
 
 .session__empty {
@@ -329,7 +330,7 @@ defineExpose({ connect, disconnect })
   display: flex;
   align-items: baseline;
   gap: 7px;
-  padding: 3px 12px;
+  padding: 4px 14px;
   font-size: 12px;
 }
 

@@ -21,6 +21,7 @@ import {
   type ChatImageRef,
 } from './chatAttachments.js'
 import type { Dict } from './types.js'
+import { normalizeChatScope, type ChatScope } from './scopes.js'
 export { attachmentMime, attachmentPath, type ChatImageRef } from './chatAttachments.js'
 
 
@@ -31,7 +32,7 @@ type MessageRow = typeof aiChatMessages.$inferSelect
 export interface ChatSessionDto {
   id: string
   project_id: string
-  /** 会话归属：code = 代码页，docs = 文档页 */
+  /** 会话归属：code = 代码页，docs = 文档页，apitest = 接口测试页 */
   scope: string
   title: string
   model_id: string
@@ -263,7 +264,7 @@ export function createSession(
   const row: SessionRow = {
     id: newSessionId(),
     projectId,
-    scope: input.scope === 'docs' ? 'docs' : 'code',
+    scope: normalizeChatScope(input.scope),
     title: String(input.title ?? '').trim().slice(0, 120),
     modelId: String(input.model_id ?? ''),
     mode: input.mode === 'chat' ? 'chat' : 'agent',
@@ -284,7 +285,7 @@ export function createSession(
 
 export function listSessions(projectId: string, scope = 'code'): ChatSessionDto[] {
   ensureProject(projectId)
-  const target = scope === 'docs' ? 'docs' : 'code'
+  const target = normalizeChatScope(scope)
   return db
     .select()
     .from(aiChatSessions)
@@ -295,9 +296,9 @@ export function listSessions(projectId: string, scope = 'code'): ChatSessionDto[
 }
 
 /** 会话归属：历史数据默认归到代码页。 */
-export function getSessionScope(sessionId: string): 'code' | 'docs' {
+export function getSessionScope(sessionId: string): ChatScope {
   const row = findSessionRow(sessionId)
-  return row?.scope === 'docs' ? 'docs' : 'code'
+  return normalizeChatScope(row?.scope)
 }
 
 export function getSessionDetail(sessionId: string): ChatSessionDetail {
@@ -357,7 +358,7 @@ export async function deleteSession(sessionId: string): Promise<void> {
 export interface PrepareTurnInput {
   sessionId: string
   projectId: string
-  /** 新会话的归属：code = 代码页，docs = 文档页（已有会话以库里的值为准） */
+  /** 新会话的归属：code = 代码页，docs = 文档页，apitest = 接口测试页（已有会话以库里的值为准） */
   scope?: string
   message: string
   /** 本轮用户消息实际发送给模型的文本，落库后供后续轮次原样重建前缀 */
@@ -427,7 +428,7 @@ export async function prepareTurn(input: PrepareTurnInput): Promise<TurnHandle> 
         .values({
           id: input.sessionId,
           projectId: input.projectId,
-          scope: input.scope === 'docs' ? 'docs' : 'code',
+          scope: normalizeChatScope(input.scope),
           title: autoTitle(titleHint, refs.length > 0),
           modelId: input.modelId,
           mode: input.mode,

@@ -155,7 +155,7 @@ function submit() {
     :width="680"
     @update:visible="emit('update:visible', $event)"
   >
-    <nav class="settings__tabs">
+    <nav class="apitest-dialog settings__tabs">
       <button
         type="button"
         class="settings__tab"
@@ -174,11 +174,11 @@ function submit() {
       </button>
     </nav>
 
-    <div class="settings__body">
+    <div class="apitest-dialog settings__body">
       <template v-if="tab === 'auth'">
         <div class="settings__row">
           <span class="settings__label">类型</span>
-          <UiSelect :model-value="authType" :options="authOptions" @update:model-value="setAuthType" />
+          <UiSelect menu-class="apitest-menu" :model-value="authType" :options="authOptions" @update:model-value="setAuthType" />
         </div>
 
         <template v-if="authType === 'basic'">
@@ -230,7 +230,7 @@ function submit() {
           </div>
           <div class="settings__row">
             <span class="settings__label">位置</span>
-            <UiSelect
+            <UiSelect menu-class="apitest-menu"
               :model-value="auth.in ?? 'header'"
               :options="[
                 { value: 'header', label: '请求头' },
@@ -250,7 +250,7 @@ function submit() {
 
         <template v-if="setupEnabled">
           <div class="settings__inline">
-            <UiSelect
+            <UiSelect menu-class="apitest-menu"
               :model-value="method"
               :options="methodOptions"
               @update:model-value="method = $event ?? 'POST'"
@@ -266,7 +266,7 @@ function submit() {
           <div class="settings__block">
             <div class="settings__head">
               <span class="settings__title">请求体</span>
-              <UiSelect
+              <UiSelect menu-class="apitest-menu"
                 :model-value="bodyType"
                 :options="bodyOptions"
                 @update:model-value="bodyType = ($event as 'none' | 'json' | 'raw') ?? 'none'"
@@ -296,7 +296,7 @@ function submit() {
                 placeholder="变量名"
                 @update:model-value="row.name = $event"
               />
-              <UiSelect
+              <UiSelect menu-class="apitest-menu"
                 :model-value="row.source"
                 :options="sourceOptions"
                 @update:model-value="row.source = ($event || 'json') as ExtractRow['source']"
@@ -324,31 +324,43 @@ function submit() {
 </template>
 
 <style scoped>
+/* 标签页：下划线指示，不用胶囊底色 */
 .settings__tabs {
   display: flex;
-  gap: 2px;
-  margin-bottom: 12px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  gap: 4px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
 }
 
 .settings__tab {
-  flex: 1;
-  height: 28px;
+  position: relative;
+  height: 36px;
+  padding: 0 8px;
   border: none;
-  border-radius: 3px;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-subtle);
   font-family: inherit;
   font-size: 13px;
   cursor: pointer;
 }
 
+.settings__tab:hover {
+  color: var(--text);
+}
+
 .settings__tab.is-active {
-  background: var(--surface-hover);
   color: var(--text);
   font-weight: 500;
+}
+
+.settings__tab.is-active::after {
+  content: '';
+  position: absolute;
+  right: 6px;
+  bottom: -1px;
+  left: 6px;
+  height: 2px;
+  background: var(--text);
 }
 
 .settings__body {
@@ -379,6 +391,12 @@ function submit() {
   gap: 6px;
   color: var(--text);
   font-size: 13px;
+}
+
+.settings__check :deep(input[type='checkbox']) {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
 }
 
 .settings__inline {

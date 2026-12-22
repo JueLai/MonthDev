@@ -58,7 +58,7 @@ import type {
   AiModelConfig,
 } from '../../api/aiChat'
 import type { AiChatBlock, AiChatContextTotals, AiChatMessage } from '../../stores/aiChat'
-import { useAiChatStore, useDocsAiChatStore } from '../../stores/aiChat'
+import { useAiChatStore, useApiTestAiChatStore, useDocsAiChatStore } from '../../stores/aiChat'
 import { useEditorStore } from '../../stores/editor'
 import { useToastStore } from '../../stores/toast'
 import { CONTROL_PANEL_PATH, type FileNode } from '../../types/editor'
@@ -80,7 +80,7 @@ const props = withDefaults(
     projectId: string
     expanded?: boolean
     scratchOpen?: boolean
-    /** 归属：文档页传 docs，使用文档专属 store 与文档引用来源 */
+    /** 归属：文档页传 docs（四月）、接口测试页传 apitest（八月），各自用专属 store */
     scope?: AiChatScope
   }>(),
   {
@@ -97,13 +97,20 @@ const emit = defineEmits<{
   (e: 'open-file', path: string): void
   (e: 'open-diff', payload: { path: string; original: string; modified: string }): void
   (e: 'open-terminal', sessionId: string): void
+  /** 接口测试页：一轮回答结束后通知页面重新读集合（Agent 可能改了集合或请求） */
+  (e: 'apitest-sync'): void
 }>()
 
-const store = props.scope === 'docs' ? useDocsAiChatStore() : useAiChatStore()
+const store =
+  props.scope === 'docs'
+    ? useDocsAiChatStore()
+    : props.scope === 'apitest'
+      ? useApiTestAiChatStore()
+      : useAiChatStore()
 const editorStore = useEditorStore()
 const toast = useToastStore()
-/** 面板标题：文档页绑定「四月（文档）」Agent */
-const agentName = props.scope === 'docs' ? '四月' : 'July'
+/** 面板标题：文档页绑定「四月（文档）」，接口测试页绑定「八月（测试）」 */
+const agentName = props.scope === 'docs' ? '四月' : props.scope === 'apitest' ? '八月' : 'July'
 
 const draft = ref('')
 const scroller = ref<HTMLElement | null>(null)
@@ -126,10 +133,15 @@ function openImagePreview(src: string) {
   if (src) previewSrc.value = src
 }
 
+/** 面板 UI 偏好键：按归属区分，代码页用原键，文档页 / 接口测试页各自一套 */
+function prefKey(name: string): string {
+  return props.scope === 'code' ? name : `${name}.${props.scope}`
+}
+
 /** 输入框默认高度，拖拽调高时作为最小高度 */
 const MIN_INPUT_HEIGHT = 40
-const INPUT_HEIGHT_KEY = 'monthdev.ai.inputHeight'
-const INPUT_MAXED_KEY = 'monthdev.ai.inputHeightMaxed'
+const INPUT_HEIGHT_KEY = prefKey('monthdev.ai.inputHeight')
+const INPUT_MAXED_KEY = prefKey('monthdev.ai.inputHeightMaxed')
 
 /** 读取上次拖拽保存的输入框高度，非法值回退默认高度 */
 function readInputHeight() {
@@ -184,7 +196,7 @@ function syncInputHeight() {
     : Math.min(maxInputHeight(), Math.max(MIN_INPUT_HEIGHT, inputHeight.value))
 }
 
-const CONTENT_WIDE_KEY = 'monthdev.ai.contentWide'
+const CONTENT_WIDE_KEY = prefKey('monthdev.ai.contentWide')
 
 function readContentWide() {
   try {
@@ -246,7 +258,7 @@ function startInputResize(event: PointerEvent) {
 const MIN_WIDTH = 300
 /** 分栏模式下左侧保留的最小宽度，继续拖宽则切换为仅显示对话面板 */
 const MIN_LEFT_WIDTH = 420
-const WIDTH_KEY = 'monthdev.ai.width'
+const WIDTH_KEY = prefKey('monthdev.ai.width')
 
 function readWidth() {
   try {
@@ -354,8 +366,8 @@ function handleResizeKey(event: KeyboardEvent) {
   persistWidth()
 }
 
-const SESSIONS_WIDTH_KEY = 'monthdev.ai.sessionsWidth'
-const SESSIONS_OPEN_KEY = 'monthdev.ai.sessionsOpen'
+const SESSIONS_WIDTH_KEY = prefKey('monthdev.ai.sessionsWidth')
+const SESSIONS_OPEN_KEY = prefKey('monthdev.ai.sessionsOpen')
 const MIN_SESSIONS_WIDTH = 150
 const MAX_SESSIONS_WIDTH = 420
 const DEFAULT_SESSIONS_WIDTH = 240
@@ -1060,7 +1072,9 @@ function submit() {
     }
   }
   const activePath =
-    (props.scope === 'docs' ? editorStore.docsActivePath : editorStore.activePath) || ''
+    props.scope === 'apitest'
+      ? ''
+      : (props.scope === 'docs' ? editorStore.docsActivePath : editorStore.activePath) || ''
   const activeFile =
     activePath && activePath !== CONTROL_PANEL_PATH ? activePath : ''
   const edit = editingMessage.value
@@ -1585,8 +1599,9 @@ function scheduleDocsResync() {
 watch(docWriteSignature, () => scheduleDocsResync())
 // 一轮回答结束时再对齐一次：兜住文档目录轮询的延迟与遗漏
 watch(busy, (running, wasRunning) => {
-  if (props.scope !== 'docs' || running || !wasRunning) return
-  scheduleDocsResync()
+  if (props.scope === 'docs' && !running && wasRunning) scheduleDocsResync()
+  // 接口测试页：八月可能改了集合与请求，回答结束后让页面重新读盘
+  if (props.scope === 'apitest' && !running && wasRunning) emit('apitest-sync')
 })
 
 watch(
@@ -1654,7 +1669,7 @@ onBeforeUnmount(() => {
           </span>
           <span class="ai-chat__name">{{ agentName }}</span>
           <button
-            v-if="scope !== 'docs'"
+            v-if="scope === 'code'"
             type="button"
             class="ai-chat__icon"
             :class="{ 'is-active': scratchOpen }"

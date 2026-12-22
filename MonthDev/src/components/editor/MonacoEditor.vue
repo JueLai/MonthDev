@@ -32,6 +32,10 @@ const props = defineProps<{
   quotable?: boolean
   /** 是否在右键菜单中提供“添加到引用” */
   referenceable?: boolean
+  /** 是否显示右侧缩略图，默认显示；只读阅读场景可以关掉 */
+  minimap?: boolean
+  /** 折叠箭头常驻显示，默认悬停时才显示 */
+  foldingAlways?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -192,10 +196,11 @@ onMounted(() => {
       bracketPairs: true,
     },
     minimap: {
-      enabled: true,
+      enabled: props.minimap ?? true,
       size: 'proportional',
       showSlider: 'mouseover',
     },
+    showFoldingControls: props.foldingAlways ? 'always' : 'mouseover',
     scrollBeyondLastLine: false,
     padding: { top: 12 },
   })
@@ -305,7 +310,15 @@ function insertSnippet(text: string) {
   editor.focus()
 }
 
-defineExpose({ insertSnippet })
+function foldAll() {
+  editor?.trigger('monthdev', 'editor.foldAll', null)
+}
+
+function unfoldAll() {
+  editor?.trigger('monthdev', 'editor.unfoldAll', null)
+}
+
+defineExpose({ insertSnippet, foldAll, unfoldAll })
 
 onBeforeUnmount(() => {
   hideQuoteButton()

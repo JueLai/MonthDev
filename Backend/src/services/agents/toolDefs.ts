@@ -542,6 +542,187 @@ export const TOOL_DEFS: Dict[] = [
   {
     type: 'function',
     function: {
+      name: 'apitest_list_collections',
+      description:
+        'List the interface-test collections of the current project (stored in .monthdev/api-tests). Returns name, request_count and updated_at for each collection.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'apitest_get_collection',
+      description:
+        'Read one interface-test collection: variables, auth, verify_tls, setup and the full request list (with each request id, protocol, method, path, headers, body and assertions).',
+      parameters: {
+        type: 'object',
+        properties: { collection: { type: 'string', description: 'Collection name' } },
+        required: ['collection'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'apitest_create_collection',
+      description:
+        'Create a new interface-test collection with one starter HTTP request. Returns the created collection (name may get a numeric suffix when a collection with the same name already exists).',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Collection name, e.g. 用户中心接口' },
+        },
+        required: ['name'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'apitest_save_collection',
+      description:
+        'Update collection-level settings of an interface-test collection: variables, auth, verify_tls, setup (login pre-request) or name (rename). Only the fields passed are changed.',
+      parameters: {
+        type: 'object',
+        properties: {
+          collection: { type: 'string', description: 'Collection name' },
+          name: { type: 'string', description: 'New collection name (rename)' },
+          variables: {
+            type: 'object',
+            description: 'Variable map, e.g. {"baseUrl":"http://127.0.0.1:8000"}',
+            additionalProperties: { type: 'string' },
+          },
+          auth: {
+            type: 'object',
+            description:
+              'Auth config: {type: none|basic|bearer|apiKey, username?, password?, token?, name?, value?, in?, }',
+          },
+          verify_tls: { type: 'boolean', description: 'Verify TLS certificates, default true' },
+          setup: {
+            type: 'object',
+            description:
+              'Login pre-request: {request: {method, path, headers, body}, extract: {变量名: "$.data.token"}}. Pass null to remove it.',
+          },
+        },
+        required: ['collection'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'apitest_save_request',
+      description:
+        'Create or update a request inside a collection. Omit request_id to append a new request (returns its new id). Pass request_id to patch an existing request: only the fields you send are changed. Supports http (method/path/headers/query/body/assertions/timeout) and ws/sse (steps/max_duration/subprotocol).',
+      parameters: {
+        type: 'object',
+        properties: {
+          collection: { type: 'string', description: 'Collection name' },
+          request_id: {
+            type: 'string',
+            description: 'Existing request id to update; omit to create a new request',
+          },
+          name: { type: 'string', description: 'Request name' },
+          protocol: { type: 'string', enum: ['http', 'ws', 'sse'] },
+          method: { type: 'string', description: 'HTTP method, e.g. GET / POST' },
+          path: {
+            type: 'string',
+            description: 'URL or path, may use variables like {{baseUrl}}/users',
+          },
+          headers: { type: 'object', additionalProperties: { type: 'string' } },
+          query: { type: 'object', additionalProperties: { type: 'string' } },
+          body: {
+            type: 'object',
+            description: 'Request body: {type: none|json|raw, content: "..."}',
+          },
+          examples: {
+            type: 'array',
+            description:
+              'Saved request-body examples (测试样例) of this request: [{id?, name, type: json|raw, content}]. Pass the full list to replace it; same name overwrites that example, so read the current list with apitest_get_collection first and keep the entries you want to retain.',
+            items: { type: 'object' },
+          },
+          auth: {
+            type: 'object',
+            description: 'Per-request auth config, or null to inherit the collection auth',
+          },
+          assertions: {
+            type: 'array',
+            description:
+              'Assertions: [{type: status|json|body|header|time, op: eq|ne|exists|contains|gt|lt, path?, name?, value?}]',
+            items: { type: 'object' },
+          },
+          steps: {
+            type: 'array',
+            description: 'ws/sse steps: [{type: send|expect, text?, timeout?, event?, json?, op?, value?}]',
+            items: { type: 'object' },
+          },
+          subprotocol: { type: 'string', description: 'WebSocket subprotocol' },
+          max_duration: { type: 'integer', description: 'ws/sse session max duration in ms' },
+          timeout: { type: 'integer', description: 'HTTP timeout in seconds' },
+        },
+        required: ['collection'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'apitest_delete_request',
+      description: 'Delete one request from a collection by its request id.',
+      parameters: {
+        type: 'object',
+        properties: {
+          collection: { type: 'string' },
+          request_id: { type: 'string' },
+        },
+        required: ['collection', 'request_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'apitest_send_request',
+      description:
+        'Send one stored HTTP request of a collection and return status, elapsed_ms, size, response headers, response body (truncated) and assertion results. Use it to verify a single endpoint.',
+      parameters: {
+        type: 'object',
+        properties: {
+          collection: { type: 'string', description: 'Collection name' },
+          request_id: { type: 'string', description: 'Request id inside the collection' },
+          example: {
+            type: 'string',
+            description:
+              'Name (or id) of a saved request-body example of this request: send with that example body instead of the stored one, without modifying the saved request.',
+          },
+          variables: {
+            type: 'object',
+            description: 'Extra variables overriding collection variables for this call',
+            additionalProperties: { type: 'string' },
+          },
+        },
+        required: ['collection', 'request_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'apitest_run_collection',
+      description:
+        'Run every HTTP request of a collection (including the login pre-request) and return the run summary (total/passed/failed/skipped/duration_ms) with per-request results. The run is also stored in the run history.',
+      parameters: {
+        type: 'object',
+        properties: {
+          collection: { type: 'string', description: 'Collection name' },
+        },
+        required: ['collection'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'todo_write',
       description:
         'Maintain a concise task checklist for multi-step work (3+ steps). Pass todos to replace the whole list, or update/append/remove to edit the existing list incrementally (no need to resend the full list every time; indexes are 1-based). Keep at most one item in_progress. Mark items completed immediately as you finish them. Use for planning and progress, not for trivial single-step tasks.',
@@ -642,6 +823,14 @@ export const TOOL_META: Record<string, [string, string]> = {
   record_decision: ['read', '记录决策'],
   self_check: ['test', '自举校验'],
   restart_backend: ['command', '重启后端'],
+  apitest_list_collections: ['apitest', '列出测试集合'],
+  apitest_get_collection: ['apitest', '读取测试集合'],
+  apitest_create_collection: ['apitest', '新建测试集合'],
+  apitest_save_collection: ['apitest', '修改测试集合'],
+  apitest_save_request: ['apitest', '保存接口请求'],
+  apitest_delete_request: ['apitest', '删除接口请求'],
+  apitest_send_request: ['apitest', '发送接口请求'],
+  apitest_run_collection: ['apitest', '运行测试集合'],
   web_search: ['search', '联网搜索'],
   web_fetch: ['read', '抓取网页'],
   todo_write: ['plan', '更新任务清单'],

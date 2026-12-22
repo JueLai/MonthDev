@@ -62,8 +62,8 @@ export type UpdateAiModelInput = Partial<AiModelOptions> & {
 
 export type AiChatMode = 'agent' | 'chat'
 export type AiApprovalMode = 'auto' | 'ask'
-/** 对话归属：code = 代码页（July），docs = 文档页（四月） */
-export type AiChatScope = 'code' | 'docs'
+/** 对话归属：code = 代码页（July），docs = 文档页（四月），apitest = 接口测试页（八月） */
+export type AiChatScope = 'code' | 'docs' | 'apitest'
 export type AiChatMessageStatus = 'streaming' | 'done' | 'error' | 'stopped'
 
 export interface AiChatAttachment {
@@ -285,7 +285,7 @@ export interface AiChatRequest {
   approval_mode: AiApprovalMode
   model_id: string
   session_id: string
-  /** 对话归属：文档页传 docs，新建会话时生效 */
+  /** 对话归属：文档页传 docs、接口测试页传 apitest，新建会话时生效 */
   scope?: AiChatScope
   skill_id?: string
   active_file?: string
@@ -344,7 +344,7 @@ export function listAiChatSessions(
   projectId: string,
   scope: AiChatScope = 'code',
 ): Promise<AiChatSession[]> {
-  const query = scope === 'docs' ? '?scope=docs' : ''
+  const query = scope === 'code' ? '' : `?scope=${scope}`
   return api.get<AiChatSession[]>(
     `/projects/${encodeURIComponent(projectId)}/chat/sessions${query}`,
   )
@@ -400,7 +400,7 @@ export interface AiChatDraft {
 export interface SaveAiChatDraftInput {
   /** 空串表示未落库的新对话 */
   session_id: string
-  /** 草稿归属：文档页传 docs，未落库新对话的草稿与代码页分开存 */
+  /** 草稿归属：文档页传 docs、接口测试页传 apitest，未落库新对话的草稿分开存 */
   scope?: AiChatScope
   content: string
   references: AiChatReference[]
@@ -417,7 +417,7 @@ export function getAiChatDraft(
 ): Promise<AiChatDraft> {
   const params = new URLSearchParams()
   if (sessionId) params.set('session_id', sessionId)
-  if (scope === 'docs') params.set('scope', 'docs')
+  if (scope !== 'code') params.set('scope', scope)
   const query = params.toString()
   return api.get<AiChatDraft>(
     `/projects/${encodeURIComponent(projectId)}/chat/draft${query ? `?${query}` : ''}`,
@@ -440,7 +440,7 @@ export function clearAiChatDraft(
 ): Promise<void> {
   const params = new URLSearchParams()
   if (sessionId) params.set('session_id', sessionId)
-  if (scope === 'docs') params.set('scope', 'docs')
+  if (scope !== 'code') params.set('scope', scope)
   const query = params.toString()
   return api.delete<void>(
     `/projects/${encodeURIComponent(projectId)}/chat/draft${query ? `?${query}` : ''}`,

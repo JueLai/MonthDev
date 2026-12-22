@@ -62,12 +62,12 @@ function updateOp(item: Assertion, value?: string) {
     </div>
 
     <div v-for="(item, index) in model" :key="index" class="assert__row">
-      <UiSelect
+      <UiSelect menu-class="apitest-menu"
         :model-value="item.type"
         :options="types"
         @update:model-value="changeType(item, $event)"
       />
-      <UiSelect
+      <UiSelect menu-class="apitest-menu"
         :model-value="item.op ?? 'eq'"
         :options="ops"
         @update:model-value="updateOp(item, $event)"
