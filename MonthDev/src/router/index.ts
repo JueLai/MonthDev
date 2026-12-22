@@ -13,6 +13,12 @@ const router = createRouter({
           component: () => import('../views/WorkspaceView.vue'),
         },
         {
+          path: 'nav',
+          name: 'nav',
+          component: () => import('../views/NavView.vue'),
+          meta: { fullBleed: true },
+        },
+        {
           path: 'agents',
           name: 'agents',
           component: () => import('../views/AgentsView.vue'),

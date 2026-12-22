@@ -79,10 +79,21 @@
   --banner-logo-shadow: 0 1px 2px rgba(15, 17, 21, 0.08);
   --banner-focus: #2563eb;
 
+  /* 导航页用：导航条从左侧不透明向右渐隐（让壁纸从右侧透上来） */
+  --banner-bg-fade: rgba(255, 255, 255, 1);
+  --banner-border-fade: rgba(15, 17, 21, 0.08);
+
   /* 底部状态栏（参考 VS Code 蓝底白字） */
   --statusbar-bg: #007acc;
   --statusbar-text: #ffffff;
   --statusbar-hover: rgba(255, 255, 255, 0.16);
+
+  /* 毛玻璃卡片（导航页） */
+  --glass-bg: rgba(255, 255, 255, 0.66);
+  --glass-bg-hover: rgba(255, 255, 255, 0.88);
+  --glass-border: rgba(255, 255, 255, 0.7);
+  --glass-line: rgba(15, 17, 21, 0.08);
+  --glass-shadow: 0 10px 28px -18px rgba(15, 17, 21, 0.45);
 
   /* 阴影与遮罩 */
   --shadow-1: 0 1px 2px rgba(15, 15, 15, 0.06);
@@ -170,9 +181,20 @@
   --banner-logo-shadow: none;
   --banner-focus: #7cb2ff;
 
+  /* 导航页用：导航条从左侧不透明向右渐隐（让壁纸从右侧透上来） */
+  --banner-bg-fade: rgba(14, 16, 20, 1);
+  --banner-border-fade: rgba(232, 234, 238, 0.1);
+
   --statusbar-bg: #007acc;
   --statusbar-text: #f2f6fb;
   --statusbar-hover: rgba(255, 255, 255, 0.14);
+
+  /* 毛玻璃卡片（导航页） */
+  --glass-bg: rgba(27, 30, 36, 0.66);
+  --glass-bg-hover: rgba(38, 43, 51, 0.86);
+  --glass-border: rgba(232, 234, 238, 0.14);
+  --glass-line: rgba(232, 234, 238, 0.08);
+  --glass-shadow: 0 12px 32px -18px rgba(0, 0, 0, 0.85);
 
   --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.4);
   --shadow-2: 0 8px 28px rgba(0, 0, 0, 0.55);
