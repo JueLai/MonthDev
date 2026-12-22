@@ -164,6 +164,8 @@ export const agents = sqliteTable('agents', {
   /** 思考模式（''=继承, enabled, disabled）与思考强度（''=继承, low/medium/high/max） */
   thinking: text('thinking').notNull().default(''),
   reasoningEffort: text('reasoning_effort').notNull().default(''),
+  /** 单轮最大执行步数，0 表示继承全局默认（.env 的 AGENT_MAX_STEPS / CHAT_MAX_STEPS） */
+  maxSteps: integer('max_steps').notNull().default(0),
   /** 权限：只读、可写路径前缀、命令策略、联网 */
   permissions: text('permissions', { mode: 'json' })
     .$type<Record<string, unknown>>()

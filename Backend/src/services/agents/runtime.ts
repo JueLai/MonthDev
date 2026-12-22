@@ -15,6 +15,7 @@ import * as store from './store.js'
 import { buildAgentSystemPrompt, initialUserMessage } from './prompts.js'
 import { OpenAICompatibleProvider } from './providers.js'
 import * as registry from './registry.js'
+import { maxStepsOf } from './registry.js'
 import {
   ALL_TOOL_NAMES,
   TOOL_META,
@@ -100,6 +101,8 @@ interface LiveRun {
   openQuestions: string[]
   tokensIn: number
   tokensOut: number
+  /** 本次运行的最大步数：Agent 配置优先，0 时用全局默认 */
+  maxSteps: number
   startedAt: number
 }
 
@@ -149,6 +152,7 @@ export class AgentRuntime {
     if (!model.model || !model.api_key) {
       throw new HttpError(400, '未配置 Agent 模型，请先在模型菜单中接入模型')
     }
+    const maxSteps = maxStepsOf(stored, settings.agentMaxSteps)
     const selfProject = isSelfProject(projectId)
     const availableTools = selfProject
       ? ALL_TOOL_NAMES
@@ -201,6 +205,7 @@ export class AgentRuntime {
       openQuestions: [],
       tokensIn: 0,
       tokensOut: 0,
+      maxSteps,
       startedAt: Date.now(),
     }
 
@@ -332,7 +337,7 @@ export class AgentRuntime {
     const started = Date.now()
     let steps = 0
 
-    while (steps < settings.agentMaxSteps) {
+    while (steps < live.maxSteps) {
       if (live.cancel.signal.aborted) {
         this.finish(live, 'stopped', '运行已停止')
         return
@@ -495,7 +500,7 @@ export class AgentRuntime {
       }
     }
 
-    this.finish(live, 'error', `达到最大步数（${settings.agentMaxSteps}），任务未完成`)
+    this.finish(live, 'error', `达到最大步数（${live.maxSteps}），任务未完成`)
   }
 
   // ------------------------------------------------------------ 内部工具

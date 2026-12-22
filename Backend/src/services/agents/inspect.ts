@@ -7,6 +7,7 @@ import { getProject, projectPath } from '../projects.js'
 import { buildRulesPromptSection } from '../rules/loader.js'
 import { buildAgentSystemPrompt, initialUserMessage } from './prompts.js'
 import type { AgentConfig } from './registry.js'
+import { maxStepsOf } from './registry.js'
 import { toolCatalog } from './tools.js'
 import type { Dict } from './types.js'
 
@@ -67,7 +68,7 @@ export async function buildAgentDebug(agent: AgentConfig, input: DebugInput): Pr
     tools: toolCatalog(agent.tools),
     catalog: toolCatalog(),
     limits: {
-      max_steps: settings.agentMaxSteps,
+      max_steps: maxStepsOf(agent, settings.agentMaxSteps),
       timeout: settings.agentTimeout,
       command_timeout: settings.agentCommandTimeout,
       max_file_bytes: settings.agentMaxFileBytes,

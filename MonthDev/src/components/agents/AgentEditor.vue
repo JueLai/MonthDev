@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import UiButton from '../ui/UiButton.vue'
 import UiInput from '../ui/UiInput.vue'
 import UiSelect from '../ui/UiSelect.vue'
@@ -48,7 +48,17 @@ const draft = reactive<AgentDraft>({
   system_prompt: '',
   tools: [],
   model_id: '',
+  max_steps: 0,
 })
+
+/** 最大步数输入框：空串表示继承全局默认（落盘为 0） */
+const maxStepsText = ref('')
+
+function parsedMaxSteps(): number {
+  const value = Number(maxStepsText.value)
+  if (!Number.isFinite(value) || value <= 0) return 0
+  return Math.min(500, Math.round(value))
+}
 
 const colorOptions = AGENT_COLORS.map((color) => ({
   label: COLOR_LABELS[color] ?? color,
@@ -68,6 +78,7 @@ const dirty = computed(
     draft.description !== props.agent.description ||
     draft.system_prompt !== props.agent.system_prompt ||
     draft.model_id !== props.agent.model_id ||
+    parsedMaxSteps() !== props.agent.max_steps ||
     draft.tools.length !== props.agent.tools.length ||
     draft.tools.some((name) => !props.agent.tools.includes(name)),
 )
@@ -80,6 +91,8 @@ function reset() {
   draft.system_prompt = props.agent.system_prompt
   draft.tools = [...props.agent.tools]
   draft.model_id = props.agent.model_id
+  draft.max_steps = props.agent.max_steps
+  maxStepsText.value = props.agent.max_steps > 0 ? String(props.agent.max_steps) : ''
 }
 
 function categoryLabel(category: string) {
@@ -96,6 +109,7 @@ function save() {
     system_prompt: draft.system_prompt,
     tools: [...draft.tools],
     model_id: draft.model_id,
+    max_steps: parsedMaxSteps(),
   })
 }
 
@@ -152,6 +166,14 @@ watch(
       <label class="field">
         <span class="field__label">模型</span>
         <UiSelect v-model="draft.model_id" :options="modelOptions" />
+      </label>
+      <label class="field">
+        <span class="field__label">最大步数</span>
+        <UiInput
+          v-model="maxStepsText"
+          type="number"
+          placeholder="0 = 继承全局默认"
+        />
       </label>
     </div>
 

@@ -17,7 +17,11 @@ const emit = defineEmits<{ (e: 'update:visible', value: boolean): void }>()
     @update:visible="emit('update:visible', $event)"
   >
     <div class="ai-settings">
-      <SettingsPanels scope="project" :project-id="props.projectId" />
+      <!-- 没有 projectId（独立终端）时退回全局作用域，避免去请求不存在的项目 -->
+      <SettingsPanels
+        :scope="props.projectId ? 'project' : 'global'"
+        :project-id="props.projectId"
+      />
       <button
         type="button"
         class="ai-settings__close"

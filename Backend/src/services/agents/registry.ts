@@ -52,6 +52,8 @@ export interface AgentConfig {
   enabled: boolean
   /** 上下文长度上限，0 表示继承连接配置 */
   context_window: number
+  /** 单轮最大执行步数，0 表示继承全局默认 */
+  max_steps: number
   thinking: string
   reasoning_effort: string
   permissions: AgentPermissions
@@ -71,6 +73,7 @@ export interface AgentInput {
   model_id: string
   enabled: boolean
   context_window: number
+  max_steps: number
   thinking: string
   reasoning_effort: string
   permissions: AgentPermissions
@@ -253,7 +256,7 @@ const MAIN_AGENT_DEFS: Record<
 }
 
 /** 子代理默认值：由主 Agent 调用来完成某类子任务。 */
-const SUB_AGENT_SEEDS: Array<{ slug: string; def: Omit<AgentInput, 'model_id' | 'enabled' | 'context_window' | 'thinking' | 'reasoning_effort' | 'permissions'> & { permissions?: Partial<AgentPermissions> } }> = [
+const SUB_AGENT_SEEDS: Array<{ slug: string; def: Omit<AgentInput, 'model_id' | 'enabled' | 'context_window' | 'max_steps' | 'thinking' | 'reasoning_effort' | 'permissions'> & { permissions?: Partial<AgentPermissions> } }> = [
   {
     slug: 'chat-agent',
     def: {
@@ -396,6 +399,13 @@ export function normalizeContextWindow(raw: unknown): number {
   return Math.min(Math.round(value), 2_000_000)
 }
 
+/** 最大执行步数：0 = 继承全局默认，上限 500 步。 */
+export function normalizeMaxSteps(raw: unknown): number {
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value <= 0) return 0
+  return Math.min(Math.round(value), 500)
+}
+
 interface AgentSeed extends AgentInput {
   id: string
   slug: string
@@ -423,6 +433,7 @@ function buildSeeds(): AgentSeed[] {
       model_id: '',
       enabled: Boolean(def),
       context_window: 0,
+      max_steps: 0,
       thinking: '',
       reasoning_effort: '',
       permissions: def?.permissions ?? defaultPermissions(),
@@ -444,6 +455,7 @@ function buildSeeds(): AgentSeed[] {
       model_id: '',
       enabled: true,
       context_window: 0,
+      max_steps: 0,
       thinking: '',
       reasoning_effort: '',
       permissions: normalizePermissions(seed.def.permissions),
@@ -475,6 +487,7 @@ function seedValues(seed: AgentSeed): AgentRow {
     month: seed.month,
     enabled: seed.enabled,
     contextWindow: seed.context_window,
+    maxSteps: seed.max_steps,
     thinking: seed.thinking,
     reasoningEffort: seed.reasoning_effort,
     permissions: seed.permissions as unknown as Record<string, unknown>,
@@ -501,6 +514,7 @@ function toDict(row: AgentRow): AgentConfig {
     model_id: row.modelId,
     enabled: Boolean(row.enabled),
     context_window: row.contextWindow,
+    max_steps: row.maxSteps,
     thinking: row.thinking,
     reasoning_effort: row.reasoningEffort,
     permissions: normalizePermissions(row.permissions),
@@ -569,6 +583,12 @@ export function getAgentBySlug(slug: string): AgentConfig | null {
   return row ? toDict(row) : null
 }
 
+/** 取 Agent 配置的最大执行步数：0 表示继承全局默认，传 fallback 兜底。 */
+export function maxStepsOf(agent: AgentConfig | null | undefined, fallback: number): number {
+  const value = Number(agent?.max_steps ?? 0)
+  return Number.isFinite(value) && value > 0 ? value : fallback
+}
+
 export interface CreateAgentInput extends Partial<AgentInput> {
   name: string
   /** 新建子代理传 subagent，用户自建传 custom（默认） */
@@ -596,6 +616,7 @@ export function createAgent(input: CreateAgentInput): AgentConfig {
     month: 0,
     enabled: input.enabled !== false,
     contextWindow: normalizeContextWindow(input.context_window),
+    maxSteps: normalizeMaxSteps(input.max_steps),
     thinking: normalizeThinking(input.thinking),
     reasoningEffort: normalizeReasoningEffort(input.reasoning_effort),
     permissions: normalizePermissions(input.permissions) as unknown as Record<string, unknown>,
@@ -628,6 +649,7 @@ export function updateAgent(agentId: string, patch: Partial<AgentInput>): AgentC
   if (patch.context_window !== undefined) {
     values.contextWindow = normalizeContextWindow(patch.context_window)
   }
+  if (patch.max_steps !== undefined) values.maxSteps = normalizeMaxSteps(patch.max_steps)
   if (patch.thinking !== undefined) values.thinking = normalizeThinking(patch.thinking)
   if (patch.reasoning_effort !== undefined) {
     values.reasoningEffort = normalizeReasoningEffort(patch.reasoning_effort)
@@ -664,6 +686,7 @@ export function resetAgent(agentId: string): AgentConfig {
     modelId: seed.model_id,
     enabled: seed.enabled,
     contextWindow: seed.context_window,
+    maxSteps: seed.max_steps,
     thinking: seed.thinking,
     reasoningEffort: seed.reasoning_effort,
     permissions: seed.permissions as unknown as Record<string, unknown>,
@@ -698,6 +721,7 @@ export function resetBuiltins(): AgentConfig[] {
         month: seed.month,
         enabled: seed.enabled,
         contextWindow: seed.context_window,
+        maxSteps: seed.max_steps,
         thinking: seed.thinking,
         reasoningEffort: seed.reasoning_effort,
         permissions: seed.permissions as unknown as Record<string, unknown>,

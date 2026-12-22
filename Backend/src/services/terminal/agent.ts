@@ -2,22 +2,24 @@
 
 import { AsyncQueue } from '../../lib/asyncQueue.js'
 import { HttpError } from '../../lib/errors.js'
+import { settings } from '../../config.js'
 import { resolveAgentConfig } from '../agentConfig.js'
+import { getAgentBySlug, maxStepsOf } from '../agents/registry.js'
 import * as aiModels from '../aiModels.js'
 import * as sshFiles from '../sshFiles.js'
 import { projectPath } from '../projects.js'
 import { buildRulesPromptSection } from '../rules/loader.js'
 import { renderPrompt } from '../settings/prompts.js'
 import { checkCommandPolicy } from '../agents/commandPolicy.js'
+import { createUserContent } from '../agents/contextCompress.js'
 import { OpenAICompatibleProvider } from '../agents/providers.js'
 import { AgentConfigError, type Dict, type ToolCall } from '../agents/types.js'
 import { runSessionCommand, type TerminalSession } from './session.js'
 
-const MAX_STEPS = 6
-const MAX_SECONDS = 180
 const MAX_OUTPUT = 12_000
 const MAX_TAIL_LINES = 100
 const HISTORY_MESSAGES = 20
+const MAX_IMAGES = 6
 
 const RUN_COMMAND_TOOL: Dict = {
   type: 'function',
@@ -261,17 +263,20 @@ async function runChat(
   session: TerminalSession,
   message: string,
   mode: string,
+  images: string[],
+  modelId: string,
   emit: (event: Dict) => void,
   signal: AbortSignal
 ): Promise<Dict> {
   const recent = (session.recentText(MAX_TAIL_LINES).lines as string[]).join('\n').slice(-6000)
+  const userContent = createUserContent(message, images)
   const messages: Dict[] = [
     { role: 'system', content: systemPrompt(session, recent, mode) },
     ...(historyBySession.get(session.id) ?? []),
-    { role: 'user', content: message },
+    { role: 'user', content: userContent },
   ]
 
-  const model = resolveModelFor(session.projectId)
+  const model = resolveModelFor(session.projectId, modelId)
   const provider = new OpenAICompatibleProvider(
     mode === 'manual' ? MANUAL_TOOL_DEFS : AUTO_TOOL_DEFS,
     model
@@ -285,7 +290,9 @@ async function runChat(
   let error = ''
   let tokensIn = 0
   let tokensOut = 0
-  const deadline = Date.now() + MAX_SECONDS * 1000
+  /** 步数与超时：终端 Agent（march）的 max_steps 优先，0 时用全局默认 */
+  const maxSteps = maxStepsOf(getAgentBySlug('march'), settings.agentMaxSteps)
+  const deadline = Date.now() + settings.agentTimeout * 1000
 
   const pushDelta = (text: string): void => {
     if (signal.aborted) throw new Error('流式响应已关闭')
@@ -295,7 +302,7 @@ async function runChat(
 
   try {
     let finished = false
-    for (let step = 0; step < MAX_STEPS; step += 1) {
+    for (let step = 0; step < maxSteps; step += 1) {
       if (Date.now() > deadline) {
         status = 'max_steps'
         error = '处理超时，请缩小指令范围'
@@ -352,7 +359,7 @@ async function runChat(
 
     if (!finished) {
       status = 'max_steps'
-      if (!reply) error = `达到最大执行步数（${MAX_STEPS}）`
+      if (!reply) error = `达到最大执行步数（${maxSteps}）`
     }
   } catch (caught) {
     if (caught instanceof AgentConfigError) throw caught
@@ -367,7 +374,7 @@ async function runChat(
 
   const nextHistory = [
     ...(historyBySession.get(session.id) ?? []),
-    { role: 'user', content: message },
+    { role: 'user', content: userContent },
     { role: 'assistant', content: reply || error },
   ]
   historyBySession.set(session.id, nextHistory.slice(-HISTORY_MESSAGES))
@@ -380,6 +387,8 @@ async function runChat(
     mode,
     status,
     error,
+    /** 本次请求允许的最大步数，界面上在达到上限时提示用 */
+    max_steps: maxSteps,
     tokens_in: tokensIn,
     tokens_out: tokensOut,
   }
@@ -408,15 +417,32 @@ export async function runOnce(
 }
 
 /** 终端 AI 的模型：有项目时走项目治理配置的解析链（项目覆盖 → 全局 → .env），否则只走全局层。 */
-function resolveModelFor(projectId: string): Dict {
-  return projectId ? resolveAgentConfig(projectId, {}).model : aiModels.effectiveModel('')
+function resolveModelFor(projectId: string, modelId: string): Dict {
+  return projectId
+    ? resolveAgentConfig(projectId, { modelId }).model
+    : aiModels.effectiveModel(modelId)
 }
 
-function validateChat(message: string, mode: string, projectId: string): string {
+/** 过滤出合法的图片 data URL。 */
+function imageList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((item) => (typeof item === 'string' ? item.trim() : ''))
+    .filter((item) => /^data:image\/[a-z0-9.+-]+;base64,/i.test(item))
+    .slice(0, MAX_IMAGES)
+}
+
+function validateChat(
+  message: string,
+  mode: string,
+  projectId: string,
+  images: string[],
+  modelId: string
+): string {
   const text = (message ?? '').trim()
-  if (!text) throw new HttpError(400, '请输入内容')
+  if (!text && images.length === 0) throw new HttpError(400, '请输入内容或上传图片')
   if (mode !== 'auto' && mode !== 'manual') throw new HttpError(400, '不支持的运行模式')
-  if (Object.keys(resolveModelFor(projectId)).length === 0) {
+  if (Object.keys(resolveModelFor(projectId, modelId)).length === 0) {
     throw new HttpError(400, '还没有接入模型，请在模型菜单中选择“接入模型”')
   }
   return text
@@ -427,22 +453,27 @@ export function startStream(
   session: TerminalSession,
   message: string,
   mode = 'auto',
+  images: unknown = [],
+  modelId = '',
   signal?: AbortSignal
 ): AsyncGenerator<string> {
-  const text = validateChat(message, mode, session.projectId)
+  const urls = imageList(images)
+  const text = validateChat(message, mode, session.projectId, urls, modelId)
 
   if (busySessions.has(session.id)) {
     throw new HttpError(409, 'AI 正在处理上一条指令，请稍候')
   }
   busySessions.add(session.id)
 
-  return stream(session, text, mode, signal)
+  return stream(session, text, mode, urls, modelId, signal)
 }
 
 async function* stream(
   session: TerminalSession,
   message: string,
   mode: string,
+  images: string[],
+  modelId: string,
   external?: AbortSignal
 ): AsyncGenerator<string> {
   const controller = new AbortController()
@@ -456,7 +487,15 @@ async function* stream(
 
   void (async () => {
     try {
-      const result = await runChat(session, message, mode, emit, controller.signal)
+      const result = await runChat(
+        session,
+        message,
+        mode,
+        images,
+        modelId,
+        emit,
+        controller.signal
+      )
       emit({ type: 'done', result })
     } catch (error) {
       const text =

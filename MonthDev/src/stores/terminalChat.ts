@@ -19,9 +19,20 @@ export interface TerminalChatMessage {
   role: 'user' | 'assistant'
   /** 仅用户消息使用 */
   text: string
+  /** 仅用户消息使用：随消息发送的图片 data URL */
+  images?: string[]
   blocks: TerminalChatBlock[]
   error: string
   streaming: boolean
+  /** 仅助手消息使用：本轮结束时的状态，max_steps 时界面给“继续”按钮 */
+  status?: 'done' | 'error' | 'max_steps'
+  /** 仅助手消息使用：本次请求允许的最大步数 */
+  maxSteps?: number
+}
+
+export interface TerminalChatSendOptions {
+  images?: string[]
+  modelId?: string
 }
 
 let seq = 0
@@ -68,7 +79,13 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
     if (target) updater(target)
   }
 
-  async function requestReply(projectId: string, sessionId: string, content: string) {
+  async function requestReply(
+    projectId: string,
+    sessionId: string,
+    content: string,
+    images: string[] = [],
+    modelId = '',
+  ) {
     const id = uid()
     push(sessionId, {
       id,
@@ -80,49 +97,59 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
     })
 
     try {
-      await streamTerminalChat(projectId, sessionId, content, mode(sessionId), (event) => {
-        if (event.type === 'delta') {
-          const chunk = event.text
-          patchMessage(sessionId, id, (message) => {
-            const last = message.blocks[message.blocks.length - 1]
-            if (last && last.type === 'text') {
-              last.text += chunk
-            } else if (chunk) {
-              message.blocks.push({ type: 'text', text: chunk })
-            }
-          })
-        } else if (event.type === 'step') {
-          const step = event.step
-          patchMessage(sessionId, id, (message) => {
-            message.blocks.push({ type: 'step', step })
-          })
-        } else if (event.type === 'command') {
-          const command = event.command
-          patchMessage(sessionId, id, (message) => {
-            if (!command) return
-            const exists = message.blocks.some(
-              (block) => block.type === 'command' && block.command === command,
-            )
-            if (!exists) message.blocks.push({ type: 'command', command })
-          })
-        } else if (event.type === 'done') {
-          const result = event.result
-          patchMessage(sessionId, id, (message) => {
-            if (!message.blocks.length) {
-              const fallback = result.text || result.reply
-              if (fallback) message.blocks.push({ type: 'text', text: fallback })
-            }
-            message.error = result.error || ''
-            message.streaming = false
-          })
-        } else if (event.type === 'error') {
-          const message = event.message
-          patchMessage(sessionId, id, (item) => {
-            item.error = message
-            item.streaming = false
-          })
-        }
-      })
+      await streamTerminalChat(
+        projectId,
+        sessionId,
+        content,
+        mode(sessionId),
+        (event) => {
+          if (event.type === 'delta') {
+            const chunk = event.text
+            patchMessage(sessionId, id, (message) => {
+              const last = message.blocks[message.blocks.length - 1]
+              if (last && last.type === 'text') {
+                last.text += chunk
+              } else if (chunk) {
+                message.blocks.push({ type: 'text', text: chunk })
+              }
+            })
+          } else if (event.type === 'step') {
+            const step = event.step
+            patchMessage(sessionId, id, (message) => {
+              message.blocks.push({ type: 'step', step })
+            })
+          } else if (event.type === 'command') {
+            const command = event.command
+            patchMessage(sessionId, id, (message) => {
+              if (!command) return
+              const exists = message.blocks.some(
+                (block) => block.type === 'command' && block.command === command,
+              )
+              if (!exists) message.blocks.push({ type: 'command', command })
+            })
+          } else if (event.type === 'done') {
+            const result = event.result
+            patchMessage(sessionId, id, (message) => {
+              if (!message.blocks.length) {
+                const fallback = result.text || result.reply
+                if (fallback) message.blocks.push({ type: 'text', text: fallback })
+              }
+              message.error = result.error || ''
+              message.status = result.status
+              message.maxSteps = result.max_steps
+              message.streaming = false
+            })
+          } else if (event.type === 'error') {
+            const message = event.message
+            patchMessage(sessionId, id, (item) => {
+              item.error = message
+              item.streaming = false
+            })
+          }
+        },
+        undefined,
+        { images, modelId },
+      )
     } catch (error) {
       patchMessage(sessionId, id, (message) => {
         message.error = getErrorMessage(error)
@@ -135,28 +162,40 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
     }
   }
 
-  async function send(projectId: string, sessionId: string, text: string) {
+  async function send(
+    projectId: string,
+    sessionId: string,
+    text: string,
+    options: TerminalChatSendOptions = {},
+  ) {
     const content = text.trim()
-    if (!content || busy.value[sessionId]) return
+    const images = (options.images ?? []).filter(Boolean)
+    if ((!content && images.length === 0) || busy.value[sessionId]) return
 
     push(sessionId, {
       id: uid(),
       role: 'user',
       text: content,
+      ...(images.length ? { images } : {}),
       blocks: [],
       error: '',
       streaming: false,
     })
     busy.value = { ...busy.value, [sessionId]: true }
     try {
-      await requestReply(projectId, sessionId, content)
+      await requestReply(projectId, sessionId, content, images, options.modelId ?? '')
     } finally {
       busy.value = { ...busy.value, [sessionId]: false }
     }
   }
 
   /** 手动模式下运行命令，并把输出交给 AI 继续处理。 */
-  async function runCommand(projectId: string, sessionId: string, command: string) {
+  async function runCommand(
+    projectId: string,
+    sessionId: string,
+    command: string,
+    modelId = '',
+  ) {
     if (busy.value[sessionId]) return ''
     busy.value = { ...busy.value, [sessionId]: true }
     try {
@@ -166,6 +205,8 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
         projectId,
         sessionId,
         `我手动运行了命令：\n${command}\n\n终端输出：\n${output || '（无输出）'}\n\n请根据输出判断结果并继续；如果需要更多操作，请给出下一步命令。`,
+        [],
+        modelId,
       )
       return result.output || ''
     } finally {

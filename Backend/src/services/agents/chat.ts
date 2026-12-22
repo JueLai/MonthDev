@@ -56,6 +56,7 @@ import {
 } from './types.js'
 import { buildSkillContext } from '../skills/context.js'
 import { getSkill } from '../skills/loader.js'
+import { getAgentBySlug, maxStepsOf } from './registry.js'
 
 export {
   liveTurn,
@@ -839,7 +840,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
 
   try {
     let finished = false
-    const maxSteps = settings.chatMaxSteps
+    const maxSteps = maxStepsOf(getAgentBySlug('july'), settings.chatMaxSteps)
     // 用上一次请求的真实输入 token 作为锚点，叠加之后新增消息的估算增量
     let anchorTokens = 0
     let anchorIndex = messages.length

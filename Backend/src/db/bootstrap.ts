@@ -95,6 +95,7 @@ const STATEMENTS = [
     context_window integer not null default 0,
     thinking text not null default '',
     reasoning_effort text not null default '',
+    max_steps integer not null default 0,
     permissions text not null default '{}',
     sort_order integer not null default 0,
     builtin integer not null default 0,
@@ -382,6 +383,9 @@ function ensureAgentColumns(): void {
   if (!has('thinking')) sqlite.exec("alter table agents add column thinking text not null default ''")
   if (!has('reasoning_effort')) {
     sqlite.exec("alter table agents add column reasoning_effort text not null default ''")
+  }
+  if (!has('max_steps')) {
+    sqlite.exec('alter table agents add column max_steps integer not null default 0')
   }
   if (!has('permissions')) {
     sqlite.exec("alter table agents add column permissions text not null default '{}'")

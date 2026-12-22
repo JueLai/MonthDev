@@ -64,6 +64,7 @@ async function createAgent() {
       system_prompt: '',
       tools: ['list_files', 'read_file', 'search_code', 'finish'],
       model_id: '',
+      max_steps: 0,
     })
     selectedId.value = agent.id
     toast.success('已创建 Agent')

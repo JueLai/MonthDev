@@ -34,8 +34,11 @@ const CreateSessionSchema = z.object({
 })
 
 const ChatSchema = z.object({
-  message: z.string().min(1).max(20_000),
+  message: z.string().max(20_000).default(''),
   mode: z.enum(['auto', 'manual']).default('auto'),
+  /** 图片 data URL 列表，与代码页对话保持一致 */
+  images: z.array(z.string()).max(6).default([]),
+  model_id: z.string().default(''),
 })
 
 const RunCommandSchema = z.object({
@@ -118,7 +121,14 @@ export async function terminalRoutes(app: FastifyInstance): Promise<void> {
 
       // 校验在写出 SSE 头之前完成，失败时仍返回普通 JSON 错误
       const controller = new AbortController()
-      const frames = agent.startStream(session, body.message, body.mode, controller.signal)
+      const frames = agent.startStream(
+        session,
+        body.message,
+        body.mode,
+        body.images,
+        body.model_id,
+        controller.signal
+      )
 
       beginSse(reply, controller)
       const raw = reply.raw

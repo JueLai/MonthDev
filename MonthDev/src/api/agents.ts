@@ -27,6 +27,8 @@ export interface AgentConfig {
   enabled: boolean
   /** 上下文长度上限，0 表示继承连接配置 */
   context_window: number
+  /** 单轮最大执行步数，0 表示继承全局默认 */
+  max_steps: number
   thinking: string
   reasoning_effort: string
   permissions: AgentPermissions
@@ -46,6 +48,7 @@ export interface AgentInput {
   model_id: string
   enabled: boolean
   context_window: number
+  max_steps: number
   thinking: string
   reasoning_effort: string
   permissions: AgentPermissions
@@ -54,7 +57,14 @@ export interface AgentInput {
 /** 任务 Agent 编辑表单能改的字段（提示词、工具、模型与基本信息） */
 export type AgentDraft = Pick<
   AgentInput,
-  'name' | 'role' | 'color' | 'description' | 'system_prompt' | 'tools' | 'model_id'
+  | 'name'
+  | 'role'
+  | 'color'
+  | 'description'
+  | 'system_prompt'
+  | 'tools'
+  | 'model_id'
+  | 'max_steps'
 >
 
 /** 项目层字段覆盖（缺键 = 继承全局） */

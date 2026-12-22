@@ -85,6 +85,8 @@ export interface TerminalChatResult {
   mode: TerminalChatMode
   status: 'done' | 'error' | 'max_steps'
   error: string
+  /** 本次请求允许的最大步数 */
+  max_steps?: number
   tokens_in: number
   tokens_out: number
 }
@@ -152,10 +154,16 @@ export function streamTerminalChat(
   mode: TerminalChatMode,
   onEvent: (event: TerminalChatEvent) => void,
   signal?: AbortSignal,
+  options: { images?: string[]; modelId?: string } = {},
 ): Promise<void> {
   return postStream(
     `${terminalBase(projectId)}/sessions/${sessionId}/chat`,
-    { message, mode },
+    {
+      message,
+      mode,
+      images: options.images ?? [],
+      model_id: options.modelId ?? '',
+    },
     (data) => onEvent(data as TerminalChatEvent),
     signal,
   )

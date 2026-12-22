@@ -24,6 +24,8 @@ const SharedFields = {
   model_id: z.string().max(120),
   enabled: z.boolean(),
   context_window: z.number().int().min(0).max(2_000_000),
+  /** 单轮最大执行步数，0 = 继承全局默认 */
+  max_steps: z.number().int().min(0).max(500),
   thinking: z.enum(['', 'enabled', 'disabled']),
   reasoning_effort: z.enum(['', 'low', 'medium', 'high', 'max']),
   permissions: PermissionsSchema,
@@ -40,6 +42,7 @@ const AgentCreateSchema = z.object({
   model_id: SharedFields.model_id.default(''),
   enabled: SharedFields.enabled.default(true),
   context_window: SharedFields.context_window.default(0),
+  max_steps: SharedFields.max_steps.default(0),
   thinking: SharedFields.thinking.default(''),
   reasoning_effort: SharedFields.reasoning_effort.default(''),
   permissions: PermissionsSchema.default({
@@ -60,6 +63,7 @@ const AgentPatchSchema = z.object({
   model_id: SharedFields.model_id.optional(),
   enabled: SharedFields.enabled.optional(),
   context_window: SharedFields.context_window.optional(),
+  max_steps: SharedFields.max_steps.optional(),
   thinking: SharedFields.thinking.optional(),
   reasoning_effort: SharedFields.reasoning_effort.optional(),
   permissions: PermissionsSchema.optional(),
