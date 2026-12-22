@@ -18,6 +18,7 @@ import AiModelDialog from '../aichat/AiModelDialog.vue'
 import AiChatSettingsDialog from '../aichat/AiChatSettingsDialog.vue'
 import { getErrorMessage } from '../../api/client'
 import { collapseHeight } from '../../utils/collapse'
+import { useChatDraft } from '../../utils/chatDraft'
 import { useImageAttachments } from '../../utils/imageAttachments'
 import type { TerminalChatMode } from '../../api/terminal'
 import type { AiChatBlock } from '../../utils/aiChatMessage'
@@ -67,6 +68,24 @@ const previewVisible = computed({
   get: () => Boolean(previewSrc.value),
   set: (value: boolean) => {
     if (!value) previewSrc.value = ''
+  },
+})
+
+/** 输入框草稿按 项目 + 终端会话存本地，切换页面或刷新后恢复文本与图片附件 */
+const chatDraft = useChatDraft({
+  projectId: () => props.projectId,
+  scope: () => 'terminal',
+  sessionKey: () => props.sessionId,
+  watchSource: () => [draft.value, attachments.value],
+  read: () => ({
+    content: draft.value,
+    references: [],
+    skill: null,
+    images: [...attachments.value],
+  }),
+  write: (snapshot) => {
+    draft.value = snapshot.content
+    attachments.value = [...snapshot.images]
   },
 })
 
@@ -164,8 +183,8 @@ function submit() {
   if (!canSend.value) return
   const text = draft.value
   const images = [...attachments.value]
-  draft.value = ''
-  attachments.value = []
+  // 发送后清空输入框与草稿
+  chatDraft.clear()
   void store.send(props.projectId, props.sessionId, text, {
     images,
     modelId: aiStore.selectedModelId,
@@ -238,6 +257,7 @@ watch(
 )
 
 onMounted(async () => {
+  chatDraft.load()
   try {
     await aiStore.loadModels()
   } catch (error) {

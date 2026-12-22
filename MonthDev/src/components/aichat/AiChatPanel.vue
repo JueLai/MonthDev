@@ -1222,7 +1222,7 @@ async function selectSession(sessionId: string) {
   if (sessionId === activeSessionId.value) return
   try {
     // 先把当前输入框内容落回当前会话，再清空回填目标会话的草稿
-    await chatDraft.flush()
+    chatDraft.flush()
     chatDraft.clearLocal()
     await store.openSession(props.projectId, sessionId)
     editingId.value = ''
@@ -1321,7 +1321,7 @@ async function confirmDelete() {
   deleting.value = true
   try {
     // 先把待保存的草稿落盘，避免删除会话后又把它的草稿存回去
-    await chatDraft.flush()
+    chatDraft.flush()
     await store.deleteSession(props.projectId, target.id)
     deleteTarget.value = null
     if (editingId.value === target.id) editingId.value = ''
@@ -1343,7 +1343,7 @@ async function loadProjectChats(projectId: string) {
   } catch (error) {
     toast.error(getErrorMessage(error))
   }
-  await chatDraft.load()
+  chatDraft.load()
   void scrollToBottom()
 }
 
