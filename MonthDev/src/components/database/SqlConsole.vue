@@ -2,13 +2,14 @@
 import { computed, ref } from 'vue'
 import { Play } from 'lucide-vue-next'
 import MonacoEditor from '../editor/MonacoEditor.vue'
-import { runQuery, type CellValue, type QueryResult } from '../../api/workbench'
+import { runQuery, type CellValue, type QueryResult } from '../../api/database'
 import { getErrorMessage } from '../../api/client'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
+  projectId?: string
   connectionId: string
   readOnly: boolean
-}>()
+}>(), { projectId: '' })
 
 const sql = ref('select 1')
 const result = ref<QueryResult | null>(null)
@@ -27,7 +28,7 @@ async function run() {
   running.value = true
   error.value = ''
   try {
-    result.value = await runQuery(props.connectionId, sql.value, 200)
+    result.value = await runQuery(props.projectId, props.connectionId, sql.value, 200)
   } catch (err) {
     error.value = getErrorMessage(err)
     result.value = null

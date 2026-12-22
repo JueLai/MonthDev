@@ -10,7 +10,7 @@ import {
 } from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
-import type { GraphData, GraphNode } from '../../api/workbench'
+import type { GraphData, GraphNode } from '../../api/database'
 import { readToken, themeMode } from '../../utils/theme'
 
 const props = defineProps<{

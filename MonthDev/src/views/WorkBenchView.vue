@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   ChevronRight,
   Code2,
-  Database,
   FileText,
   FlaskConical,
   GitBranch,
@@ -31,7 +30,6 @@ import DocPreview from '../components/docs/DocPreview.vue'
 import GitWorkspace from '../components/versions/GitWorkspace.vue'
 import TerminalWorkspace from '../components/terminal/TerminalWorkspace.vue'
 import TerminalPanel from '../components/terminal/TerminalPanel.vue'
-import DatabaseWorkspace from '../components/database/DatabaseWorkspace.vue'
 import ApiTestWorkspace from '../components/apitest/ApiTestWorkspace.vue'
 import AiChatPanel from '../components/aichat/AiChatPanel.vue'
 import ScratchPad from '../components/workspace/ScratchPad.vue'
@@ -218,7 +216,6 @@ const sections = [
   { key: 'code', label: '代码', icon: Code2 },
   { key: 'docs', label: '文档', icon: FileText },
   { key: 'tests', label: '测试', icon: FlaskConical },
-  { key: 'database', label: '数据库', icon: Database },
   { key: 'versions', label: '版本管理', icon: GitBranch },
   { key: 'terminal', label: '终端', icon: Terminal },
 ] as const
@@ -236,16 +233,11 @@ const activeSectionTitle = computed(
 )
 const gitMounted = ref(activeSection.value === 'versions')
 const docsMounted = ref(activeSection.value === 'docs')
-const databaseMounted = ref(activeSection.value === 'database')
 const apiTestMounted = ref(activeSection.value === 'tests')
 
 watch(activeSection, (value) => {
   if (value === 'docs') {
     docsMounted.value = true
-    return
-  }
-  if (value === 'database') {
-    databaseMounted.value = true
     return
   }
   if (value === 'tests') {
@@ -797,10 +789,6 @@ onBeforeUnmount(() => {
           v-if="activeSection === 'terminal'"
           :project-id="projectId"
         />
-        <DatabaseWorkspace
-          v-if="databaseMounted"
-          v-show="activeSection === 'database'"
-        />
         <ApiTestWorkspace
           v-if="apiTestMounted"
           v-show="activeSection === 'tests'"
@@ -812,7 +800,6 @@ onBeforeUnmount(() => {
             activeSection !== 'versions' &&
             activeSection !== 'docs' &&
             activeSection !== 'terminal' &&
-            activeSection !== 'database' &&
             activeSection !== 'tests'
           "
           class="editor-section"

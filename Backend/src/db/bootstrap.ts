@@ -28,7 +28,8 @@ const STATEMENTS = [
   )`,
   `create table if not exists db_connections (
     id text primary key,
-    name text not null unique,
+    project_id text not null default '',
+    name text not null,
     driver text not null,
     host text not null,
     port integer not null,
@@ -38,7 +39,8 @@ const STATEMENTS = [
     password text not null,
     read_only integer not null,
     created_at text not null,
-    updated_at text not null
+    updated_at text not null,
+    unique (project_id, name)
   )`,
   `create table if not exists api_test_secrets (
     project_id text not null references projects(id) on delete cascade,
@@ -402,6 +404,51 @@ function ensureAgentColumns(): void {
   sqlite.exec("update agents set slug = id where slug = ''")
 }
 
+/**
+ * db_connections 从“全局连接”改为“按项目隔离的连接”：
+ * 补齐 project_id 列，并把 name 上的全局唯一约束换成 (project_id, name)。
+ * 历史表上的全局唯一约束 SQLite 无法直接删除，只能整表重建；旧记录 project_id 置空（视为未归属项目的连接）。
+ */
+function ensureDbConnectionProject(): void {
+  const table = sqlite
+    .prepare("select name from sqlite_master where type = 'table' and name = 'db_connections'")
+    .get()
+  if (!table) return
+
+  const columns = sqlite.prepare('pragma table_info(db_connections)').all() as Array<{ name: string }>
+  if (columns.some((column) => column.name === 'project_id')) return
+
+  sqlite.exec('begin')
+  try {
+    sqlite.exec(`create table db_connections_migrating (
+      id text primary key,
+      project_id text not null default '',
+      name text not null,
+      driver text not null,
+      host text not null,
+      port integer not null,
+      database text not null,
+      file_path text not null,
+      username text not null,
+      password text not null,
+      read_only integer not null,
+      created_at text not null,
+      updated_at text not null,
+      unique (project_id, name)
+    )`)
+    sqlite.exec(`insert into db_connections_migrating
+      (id, project_id, name, driver, host, port, database, file_path, username, password, read_only, created_at, updated_at)
+      select id, '', name, driver, host, port, database, file_path, username, password, read_only, created_at, updated_at
+      from db_connections`)
+    sqlite.exec('drop table db_connections')
+    sqlite.exec('alter table db_connections_migrating rename to db_connections')
+    sqlite.exec('commit')
+  } catch (error) {
+    sqlite.exec('rollback')
+    throw error
+  }
+}
+
 export function ensureSchema(): void {
   for (const statement of STATEMENTS) sqlite.exec(statement)
   ensureProjectColumns()
@@ -410,4 +457,5 @@ export function ensureSchema(): void {
   ensureAiChatMessageColumns()
   ensureAiChatSessionColumns()
   ensureAgentColumns()
+  ensureDbConnectionProject()
 }

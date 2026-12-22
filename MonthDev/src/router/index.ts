@@ -13,20 +13,15 @@ const router = createRouter({
           component: () => import('../views/WorkspaceView.vue'),
         },
         {
-          path: 'board',
-          name: 'board',
-          component: () => import('../views/WorkBoardView.vue'),
-          meta: { fullBleed: true },
-        },
-        {
-          path: 'components',
-          name: 'components',
-          component: () => import('../views/ComponentsView.vue'),
-        },
-        {
           path: 'agents',
           name: 'agents',
           component: () => import('../views/AgentsView.vue'),
+        },
+        {
+          path: 'database',
+          name: 'database',
+          component: () => import('../views/DatabaseView.vue'),
+          meta: { fullBleed: true },
         },
         {
           path: 'docs',

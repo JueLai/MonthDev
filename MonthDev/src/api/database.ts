@@ -4,6 +4,7 @@ export type DbDriver = 'postgres' | 'mysql' | 'sqlite'
 
 export interface DbConnection {
   id: string
+  project_id: string
   name: string
   driver: DbDriver
   host: string
@@ -132,50 +133,75 @@ function query(params: Record<string, string | number | undefined | null>): stri
   return text ? `?${text}` : ''
 }
 
-const BASE = '/workbench/connections'
+/** projectId 为空串时走工作区的独立连接池（/db-connections），不归属任何项目 */
+const base = (projectId: string) =>
+  projectId ? `/projects/${encodeURIComponent(projectId)}/db-connections` : '/db-connections'
 
-export const fetchConnections = () => api.get<DbConnection[]>(BASE)
+export const fetchConnections = (projectId: string) => api.get<DbConnection[]>(base(projectId))
 
-export const createConnection = (payload: ConnectionInput) =>
-  api.post<DbConnection>(BASE, payload)
+export const createConnection = (projectId: string, payload: ConnectionInput) =>
+  api.post<DbConnection>(base(projectId), payload)
 
-export const updateConnection = (id: string, payload: Partial<ConnectionInput>) =>
-  api.put<DbConnection>(`${BASE}/${id}`, payload)
+export const updateConnection = (
+  projectId: string,
+  id: string,
+  payload: Partial<ConnectionInput>,
+) => api.put<DbConnection>(`${base(projectId)}/${id}`, payload)
 
-export const deleteConnection = (id: string) => api.delete<void>(`${BASE}/${id}`)
+export const deleteConnection = (projectId: string, id: string) =>
+  api.delete<void>(`${base(projectId)}/${id}`)
 
-export const testConnection = (id: string) =>
-  api.post<ConnectionTest>(`${BASE}/${id}/test`)
+export const testConnection = (projectId: string, id: string) =>
+  api.post<ConnectionTest>(`${base(projectId)}/${id}/test`)
 
-export const fetchTables = (id: string) => api.get<TableInfo[]>(`${BASE}/${id}/tables`)
+export const fetchTables = (projectId: string, id: string) =>
+  api.get<TableInfo[]>(`${base(projectId)}/${id}/tables`)
 
-export const fetchColumns = (id: string, table: string, schema?: string) =>
+export const fetchColumns = (
+  projectId: string,
+  id: string,
+  table: string,
+  schema?: string,
+) =>
   api.get<ColumnInfo[]>(
-    `${BASE}/${id}/tables/${encodeURIComponent(table)}/columns${query({ schema })}`,
+    `${base(projectId)}/${id}/tables/${encodeURIComponent(table)}/columns${query({ schema })}`,
   )
 
-export const fetchIndexes = (id: string, table: string, schema?: string) =>
+export const fetchIndexes = (
+  projectId: string,
+  id: string,
+  table: string,
+  schema?: string,
+) =>
   api.get<IndexInfo[]>(
-    `${BASE}/${id}/tables/${encodeURIComponent(table)}/indexes${query({ schema })}`,
+    `${base(projectId)}/${id}/tables/${encodeURIComponent(table)}/indexes${query({ schema })}`,
   )
 
-export const fetchTableDdl = (id: string, table: string, schema?: string) =>
+export const fetchTableDdl = (
+  projectId: string,
+  id: string,
+  table: string,
+  schema?: string,
+) =>
   api.get<{ ddl: string }>(
-    `${BASE}/${id}/tables/${encodeURIComponent(table)}/ddl${query({ schema })}`,
+    `${base(projectId)}/${id}/tables/${encodeURIComponent(table)}/ddl${query({ schema })}`,
   )
 
 export const fetchRows = (
+  projectId: string,
   id: string,
   table: string,
   options: { schema?: string; limit?: number; offset?: number; order?: string },
 ) =>
   api.get<RowsResult>(
-    `${BASE}/${id}/tables/${encodeURIComponent(table)}/rows${query(options)}`,
+    `${base(projectId)}/${id}/tables/${encodeURIComponent(table)}/rows${query(options)}`,
   )
 
-export const runQuery = (id: string, sql: string, limit?: number) =>
-  api.post<QueryResult>(`${BASE}/${id}/query`, { sql, limit })
+export const runQuery = (projectId: string, id: string, sql: string, limit?: number) =>
+  api.post<QueryResult>(`${base(projectId)}/${id}/query`, { sql, limit })
 
-export const fetchSchemaGraph = (id: string) => api.get<GraphData>(`${BASE}/${id}/graph`)
+export const fetchSchemaGraph = (projectId: string, id: string) =>
+  api.get<GraphData>(`${base(projectId)}/${id}/graph`)
 
-export const fetchDatabaseInfo = (id: string) => api.get<DatabaseInfo>(`${BASE}/${id}/info`)
+export const fetchDatabaseInfo = (projectId: string, id: string) =>
+  api.get<DatabaseInfo>(`${base(projectId)}/${id}/info`)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
 import { Database, Plus, Trash2, X, Zap } from 'lucide-vue-next'
-import type { ConnectionInput, DbConnection, DbDriver } from '../../api/workbench'
+import type { ConnectionInput, DbConnection, DbDriver } from '../../api/database'
 
 const props = defineProps<{
   connections: DbConnection[]

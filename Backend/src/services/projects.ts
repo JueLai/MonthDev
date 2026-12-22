@@ -7,7 +7,7 @@ import { desc, eq } from 'drizzle-orm'
 
 import { settings } from '../config.js'
 import { db } from '../db/client.js'
-import { aiChatSessions, projects } from '../db/schema.js'
+import { aiChatSessions, dbConnections, projects } from '../db/schema.js'
 import { HttpError } from '../lib/errors.js'
 import { git } from '../lib/git.js'
 import { guessMimeType } from '../lib/mime.js'
@@ -461,6 +461,8 @@ export async function deleteProject(projectId: string, deleteFiles = true): Prom
     .where(eq(aiChatSessions.projectId, projectId))
     .all()
   db.delete(projects).where(eq(projects.id, projectId)).run()
+  // 项目的数据库连接存在建表里，不随项目目录删除，这里手动清掉
+  db.delete(dbConnections).where(eq(dbConnections.projectId, projectId)).run()
   await rm(logoDir(projectId), { recursive: true, force: true })
   for (const session of chatSessionIds) {
     await rm(path.join(settings.chatAttachmentDir, session.id), { recursive: true, force: true })

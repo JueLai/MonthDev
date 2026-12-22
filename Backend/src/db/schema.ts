@@ -46,7 +46,9 @@ export const gitCredentials = sqliteTable(
 
 export const dbConnections = sqliteTable('db_connections', {
   id: text('id').primaryKey(),
-  name: text('name').notNull().unique(),
+  /** 连接归属的项目；项目之间互不可见，空串表示历史遗留的未归属连接 */
+  projectId: text('project_id').notNull().default(''),
+  name: text('name').notNull(),
   driver: text('driver').notNull(),
   host: text('host').notNull(),
   port: integer('port').notNull(),

@@ -10,6 +10,7 @@ import { agentRoutes } from './routes/agents.js'
 import { agentRunRoutes } from './routes/agentRuns.js'
 import { aiChatRoutes } from './routes/aiChat.js'
 import { apiTestRoutes } from './routes/apiTests.js'
+import { databaseRoutes } from './routes/database.js'
 import { docRoutes } from './routes/docs.js'
 import { fileRoutes } from './routes/files.js'
 import { giteaRoutes } from './routes/gitea.js'
@@ -22,7 +23,6 @@ import { selfRoutes } from './routes/self.js'
 import { settingsRoutes } from './routes/settings.js'
 import { sshHostRoutes } from './routes/sshHosts.js'
 import { terminalRoutes } from './routes/terminal.js'
-import { workbenchRoutes } from './routes/workbench.js'
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -83,7 +83,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(giteaRoutes, { prefix: '/api' })
   await app.register(sshHostRoutes, { prefix: '/api' })
   await app.register(terminalRoutes, { prefix: '/api' })
-  await app.register(workbenchRoutes, { prefix: '/api' })
+  await app.register(databaseRoutes, { prefix: '/api' })
   await app.register(apiTestRoutes, { prefix: '/api' })
   await app.register(aiChatRoutes, { prefix: '/api' })
   await app.register(agentRoutes, { prefix: '/api' })

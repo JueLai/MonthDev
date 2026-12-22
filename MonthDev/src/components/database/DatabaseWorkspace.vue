@@ -32,7 +32,7 @@ import {
   type DbConnection,
   type GraphData,
   type TableInfo,
-} from '../../api/workbench'
+} from '../../api/database'
 import { getErrorMessage } from '../../api/client'
 import { useToastStore } from '../../stores/toast'
 import UiConfirmDialog from '../ui/UiConfirmDialog.vue'
@@ -42,6 +42,9 @@ type Tab = 'info' | 'structure' | 'data' | 'sql' | 'graph'
 const toast = useToastStore()
 const route = useRoute()
 const router = useRouter()
+
+/** 连接作用域：不传 projectId 时操作工作区的独立连接池，传了则只看该项目的连接 */
+const props = withDefaults(defineProps<{ projectId?: string }>(), { projectId: '' })
 
 const connections = ref<DbConnection[]>([])
 const activeId = ref('')
@@ -85,7 +88,7 @@ const driverLabel: Record<string, string> = {
 
 async function loadConnections() {
   try {
-    connections.value = await fetchConnections()
+    connections.value = await fetchConnections(props.projectId)
     if (!connections.value.some((item) => item.id === activeId.value)) {
       activeId.value = connections.value[0]?.id ?? ''
     }
@@ -101,7 +104,7 @@ async function loadTables() {
   }
   loadingTables.value = true
   try {
-    tables.value = await fetchTables(activeId.value)
+    tables.value = await fetchTables(props.projectId, activeId.value)
   } catch (err) {
     tables.value = []
     toast.error(getErrorMessage(err))
@@ -137,7 +140,7 @@ async function loadGraph() {
   if (!activeId.value) return
   graphLoading.value = true
   try {
-    graph.value = await fetchSchemaGraph(activeId.value)
+    graph.value = await fetchSchemaGraph(props.projectId, activeId.value)
   } catch (err) {
     graph.value = null
     toast.error(getErrorMessage(err))
@@ -166,12 +169,12 @@ async function handleSave(payload: ConnectionInput & { id?: string }) {
     if (payload.id) {
       const { id, password, ...rest } = payload
       const body = password ? { ...rest, password } : rest
-      const saved = await updateConnection(id, body)
+      const saved = await updateConnection(props.projectId, id, body)
       connections.value = connections.value.map((item) => (item.id === saved.id ? saved : item))
       toast.success('连接已更新')
       await loadTables()
     } else {
-      const created = await createConnection(payload)
+      const created = await createConnection(props.projectId, payload)
       connections.value = [created, ...connections.value]
       activeId.value = created.id
       toast.success('连接已创建')
@@ -207,7 +210,7 @@ async function runDelete() {
   pendingDelete.value = null
   if (!current) return
   try {
-    await deleteConnection(current.id)
+    await deleteConnection(props.projectId, current.id)
     connections.value = connections.value.filter((item) => item.id !== current.id)
     activeId.value = connections.value[0]?.id ?? ''
     toast.success('连接已删除')
@@ -220,7 +223,7 @@ async function handleTest(id?: string) {
   const targetId = id || activeId.value
   if (!targetId) return
   try {
-    const result = await testConnection(targetId)
+    const result = await testConnection(props.projectId, targetId)
     toast.success(`连接成功 · ${result.version} · ${result.elapsed_ms} ms`)
     await loadTables()
   } catch (err) {
@@ -267,10 +270,17 @@ function resetToOverview() {
   }
 }
 
+// 切作用域（比如从独立连接池切到某个项目）：清掉旧连接与选中状态重新拉
 watch(
-  () => route.query.section,
-  (value) => {
-    if (value === 'database') resetToOverview()
+  () => props.projectId,
+  () => {
+    connections.value = []
+    activeId.value = ''
+    tables.value = []
+    selected.value = null
+    graph.value = null
+    resetToOverview()
+    void loadConnections()
   },
 )
 
@@ -360,7 +370,7 @@ onMounted(() => {
 
       <template v-else>
         <template v-if="tab === 'info'">
-          <DatabaseOverview :connection-id="active.id" />
+          <DatabaseOverview :project-id="projectId" :connection-id="active.id" />
         </template>
 
         <template v-else-if="tab === 'graph'">
@@ -375,17 +385,23 @@ onMounted(() => {
         </template>
 
         <template v-else-if="tab === 'sql'">
-          <SqlConsole :connection-id="active.id" :read-only="active.read_only" />
+          <SqlConsole
+            :project-id="projectId"
+            :connection-id="active.id"
+            :read-only="active.read_only"
+          />
         </template>
 
         <template v-else>
           <TableStructure
             v-if="selected && tab === 'structure'"
+            :project-id="projectId"
             :connection-id="active.id"
             :table="selected"
           />
           <TableDataGrid
             v-else-if="selected && tab === 'data'"
+            :project-id="projectId"
             :connection-id="active.id"
             :table="selected"
           />

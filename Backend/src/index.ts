@@ -14,6 +14,7 @@ import { cleanupWorktree } from './services/agents/worktree.js'
 import { registerShutdownHandler } from './lib/lifecycle.js'
 import { ensureSelfProject, ensureStorage, projectPath } from './services/projects.js'
 import { shutdownAll, startReaper } from './services/terminal/index.js'
+import { ensureDefaultConnection } from './services/workbench/index.js'
 
 // Windows 传统控制台默认 GBK 代码页，切到 UTF-8 避免中文日志乱码
 if (process.platform === 'win32') {
@@ -27,6 +28,8 @@ if (process.platform === 'win32') {
 ensureStorage()
 ensureSchema()
 ensureSeeded()
+// 工作区数据库默认连接：指向 MonthDev 自己的 SQLite 数据文件（只播种一次）
+ensureDefaultConnection()
 // 内置自身项目：克隆仓库后开箱即可在 MonthDev 里开发 MonthDev
 ensureSelfProject()
 
