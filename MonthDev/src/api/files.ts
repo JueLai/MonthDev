@@ -1,11 +1,20 @@
 import type { FileNode } from '../types/editor'
-import { api, getStream } from './client'
+import { api } from './client'
 
-export type TreeWatchEvent =
-  | { type: 'connected' }
-  | { type: 'tree-changed' }
+export interface TreeChangeBatch {
+  version: number
+  /** 结构变化（新增 / 删除 / 重命名 / 目录变化），需要刷新文件树 */
+  structure: boolean
   /** 磁盘文件内容变化（不影响目录结构），paths 为相对项目根的 POSIX 路径 */
-  | { type: 'files-changed'; paths: string[] }
+  paths: string[]
+}
+
+export interface TreeChanges {
+  version: number
+  /** 增量已失效（后端重启或落后太多），需要整树刷新 */
+  reset: boolean
+  changes: TreeChangeBatch[]
+}
 
 export interface FileContent {
   path: string
@@ -17,29 +26,13 @@ export function fetchTree(projectId: string): Promise<FileNode[]> {
   return api.get<FileNode[]>(`/projects/${projectId}/tree`)
 }
 
-/** 订阅项目目录结构变化（SSE 长连接），流结束时由调用方负责重连。 */
-export function watchTree(
-  projectId: string,
-  onEvent: (event: TreeWatchEvent) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  return getStream(
-    `/projects/${encodeURIComponent(projectId)}/tree/watch`,
-    (data) => {
-      if (!data || typeof data !== 'object') return
-      const type = (data as { type?: unknown }).type
-      if (type === 'connected' || type === 'tree-changed') {
-        onEvent({ type })
-        return
-      }
-      if (type === 'files-changed') {
-        const paths = (data as { paths?: unknown }).paths
-        if (!Array.isArray(paths)) return
-        const list = paths.filter((item): item is string => typeof item === 'string')
-        if (list.length) onEvent({ type, paths: list })
-      }
-    },
-    signal,
+/**
+ * 取项目目录变化增量：since 为上次拿到的版本号（0 表示首次）。
+ * 用短请求轮询而不是 SSE，避免每个页签常驻一条长连接。
+ */
+export function pollTreeChanges(projectId: string, since: number): Promise<TreeChanges> {
+  return api.get<TreeChanges>(
+    `/projects/${encodeURIComponent(projectId)}/tree/changes?since=${since}`,
   )
 }
 

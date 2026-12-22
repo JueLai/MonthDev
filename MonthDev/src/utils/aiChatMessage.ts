@@ -259,8 +259,9 @@ export function messageFromDto(item: AiChatMessageDto): AiChatMessage {
   }
   const started = Date.parse(item.created_at)
   const updated = Date.parse(item.updated_at)
+  // 还在流的消息 updated_at 是中间落库时间，拿它算耗时会把后到的耗时当成最终值，因此不给耗时
   const durationMs =
-    Number.isFinite(started) && Number.isFinite(updated) && updated >= started
+    item.status !== 'streaming' && Number.isFinite(started) && Number.isFinite(updated) && updated >= started
       ? updated - started
       : 0
   const skill = extractSkill(item.blocks)

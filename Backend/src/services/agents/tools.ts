@@ -24,7 +24,6 @@ import {
   listRunningAgents,
   savePendingResume,
   scheduleDeferredRestart,
-  scheduleSelfRestart,
 } from '../selfRestart.js'
 import * as terminalService from '../terminal/index.js'
 import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
@@ -1274,46 +1273,35 @@ export async function executeTool(
         payload: ctx.turn_payload ?? {},
       })
 
-      // 重启会打断所有正在跑的 Agent：还有别的在跑就先排队，等它们全部结束后再重启
+      // 一律先排队：重启会杀掉当前进程，包括发起方自己这一轮回答，
+      // 等所有轮次（含本轮）结束后再真正重启，才不会把刚写到一半的回答截成半截消息。
       const blocking = listRunningAgents({ excludeSessionId: sessionId })
-      if (blocking.length) {
-        scheduleDeferredRestart()
-        return toolOutcome({
-          result: {
-            ok: true,
-            queued: true,
-            waiting_for: blocking.map((item) => item.label),
-            resume_prompt: resumePrompt,
-          },
-          tool,
-          title,
-          summary: `已排队：${blocking.length} 个 Agent 正在运行，等它们结束后自动重启`,
-          detail: {
-            output: [
-              '当前还有其它 Agent 在运行，现在重启会把它们正在干的话打断：',
-              ...blocking.map((item) => `- ${item.label}`),
-              '本次重启请求已排队（续接消息已落库）；它们全部结束后会自动重新 typecheck + build 并拉起后端。',
-              '重启完成后会自动在各自会话发送对应的续接消息（多个会话同时在等时会被逐一续上）。',
-              '本轮不需要再调一次 restart_backend；直接告知用户已在等待即可。',
-              `重启后本会话会收到：${resumePrompt}`,
-            ],
-          },
-          state: 'done',
-        })
-      }
-
-      // 留一点时间让本次工具结果落库与 SSE 收尾，再真正重启
-      scheduleSelfRestart(1200)
+      scheduleDeferredRestart()
       return toolOutcome({
-        result: { ok: true, restarting: true, resume_prompt: resumePrompt },
+        result: {
+          ok: true,
+          queued: true,
+          waiting_for: blocking.map((item) => item.label),
+          resume_prompt: resumePrompt,
+        },
         tool,
         title,
-        summary: '后端即将重启，重启完成后自动续接',
+        summary: blocking.length
+          ? `已排队：${blocking.length} 个 Agent 正在运行，全部结束后自动重启`
+          : '已排队：本轮回答结束后自动重启',
         detail: {
           output: [
-            '监督进程会重新 typecheck + build 并拉起后端（约 20-60 秒）。',
-            '本轮回答会被中断；重启完成后会自动在同一会话发送下面这条消息：',
-            resumePrompt,
+            ...(blocking.length
+              ? [
+                  '当前还有其它 Agent 在运行，现在重启会把它们正在干的话打断：',
+                  ...blocking.map((item) => `- ${item.label}`),
+                ]
+              : []),
+            '本次重启请求已排队（续接消息已落库）：会等所有正在进行的回答（包括本轮）都结束后，',
+            '自动重新 typecheck + build 并拉起后端，之后自动在对应会话发送续接消息。',
+            '本轮不需要再调一次 restart_backend，也不要再发起新的工具调用：',
+            '请立即把结论写清楚并结束本轮，让重启尽快开始。',
+            `重启后本会话会收到：${resumePrompt}`,
           ],
         },
         state: 'done',

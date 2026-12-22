@@ -62,7 +62,6 @@ import { getAgentBySlug, defaultPermissions, maxStepsOf, type AgentConfig, type 
 export {
   liveTurn,
   stopTurn,
-  subscribeSession,
   subscribeTurn,
   turnExists,
   type LiveTurnInfo,
@@ -1216,6 +1215,8 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     context_system_tokens: contextSystemTokens,
     context_tool_tokens: contextToolTokens,
     api_duration_ms: apiDurationMs,
+    /** 本轮从开始到结束的总耗时（毫秒），供前端直接展示而不靠本地时间推算 */
+    duration_ms: Date.now() - started,
     model_id: modelId,
   }
 }

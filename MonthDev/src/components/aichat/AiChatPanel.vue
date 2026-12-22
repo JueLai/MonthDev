@@ -82,14 +82,11 @@ const props = withDefaults(
     scratchOpen?: boolean
     /** 归属：文档页传 docs，使用文档专属 store 与文档引用来源 */
     scope?: AiChatScope
-    /** 嵌入模式：撑满容器，不显示左边界线与宽度拖拽条（文档页同宽铺满） */
-    embedded?: boolean
   }>(),
   {
     expanded: false,
     scratchOpen: false,
     scope: 'code',
-    embedded: false,
   },
 )
 const emit = defineEmits<{
@@ -1435,8 +1432,6 @@ onBeforeUnmount(() => {
   stopInputResize?.()
   stopPanelResize?.()
   stopSessionsResize?.()
-  // 面板关闭后不再需要会话级订阅，重新挂载时由 store 自动恢复
-  store.stopSessionWatch(props.projectId)
 })
 
 /** 本轮执行耗时：结束后取记录值，流式过程中按当前时间实时计算 */
@@ -1595,14 +1590,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="ai-chat-shell" :class="{ 'is-expanded': expanded, 'is-embedded': embedded }">
+  <div class="ai-chat-shell" :class="{ 'is-expanded': expanded }">
     <aside
       class="ai-chat"
       :class="{ 'is-wide-content': contentWide, 'is-composer-centered': composerCentered }"
-      :style="expanded || embedded ? undefined : { width: `${width}px` }"
+      :style="expanded ? undefined : { width: `${width}px` }"
     >
       <div
-        v-if="!expanded && !embedded"
+        v-if="!expanded"
         class="ai-chat__splitter"
         role="separator"
         aria-orientation="vertical"
@@ -2288,20 +2283,6 @@ onBeforeUnmount(() => {
 .ai-chat-shell.is-expanded {
   flex: 1;
   min-width: 0;
-}
-
-/* 嵌入模式（文档页）：直接铺满容器，不参与横向分栏 */
-.ai-chat-shell.is-embedded {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-}
-
-.ai-chat-shell.is-embedded .ai-chat {
-  flex: 1;
-  width: auto;
-  min-width: 0;
-  border-left: none;
 }
 
 .ai-chat-shell.is-expanded .ai-chat {

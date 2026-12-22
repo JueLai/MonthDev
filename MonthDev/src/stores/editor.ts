@@ -299,10 +299,14 @@ export const useEditorStore = defineStore('editor', () => {
 
   let treeWatchToken = 0
   let treeWatchProject = ''
-  let treeWatchAbort: AbortController | null = null
+  /** 目录变化轮询的版本游标：每次取增量后推进，后端重启或落后太多时归零 */
+  let treeWatchVersion = 0
+  let treeWatchTimer: ReturnType<typeof setTimeout> | null = null
   let treeRefreshTimer: ReturnType<typeof setTimeout> | null = null
   let contentReloadTimer: ReturnType<typeof setTimeout> | null = null
   const pendingContentPaths = new Set<string>()
+  /** 轮询间隔：目录变化不需要秒级实时，但要让 AI 写入后的树和内容及时跟上 */
+  const TREE_POLL_INTERVAL = 2000
 
   /** 合并连续变化，避免 AI 批量写入时反复重建文件树。 */
   function scheduleTreeRefresh() {
@@ -366,8 +370,11 @@ export const useEditorStore = defineStore('editor', () => {
   function stopTreeWatch() {
     treeWatchToken += 1
     treeWatchProject = ''
-    treeWatchAbort?.abort()
-    treeWatchAbort = null
+    treeWatchVersion = 0
+    if (treeWatchTimer) {
+      clearTimeout(treeWatchTimer)
+      treeWatchTimer = null
+    }
     if (treeRefreshTimer) {
       clearTimeout(treeRefreshTimer)
       treeRefreshTimer = null
@@ -379,51 +386,59 @@ export const useEditorStore = defineStore('editor', () => {
     pendingContentPaths.clear()
   }
 
-  /** 订阅后端推送的目录变化，AI 或终端等创建文件后自动刷新文件树。 */
+  /** 重新对齐一次本地内容：整树刷新 + 重读已打开的文档与标签 */
+  function resyncTree() {
+    scheduleTreeRefresh()
+    scheduleContentReload([
+      ...Object.keys(docsContents.value),
+      ...tabs.value.map((tab) => tab.path),
+    ])
+  }
+
+  /**
+   * 轮询目录变化，AI 或终端等创建文件后自动刷新文件树。
+   * 用短请求轮询而不是 SSE：每个页签一条永久 SSE 会占满浏览器的 6 条连接额度，
+   * 多开页签时刷新页面就要排队等到超时。页面不可见时暂停，重新可见后整树对齐一次。
+   */
   function startTreeWatch(id: string) {
     if (!id || treeWatchProject === id) return
     stopTreeWatch()
     treeWatchProject = id
+    treeWatchVersion = 0
     const token = treeWatchToken
-    void (async () => {
-      let attempt = 0
-      while (token === treeWatchToken) {
-        const controller = new AbortController()
-        treeWatchAbort = controller
-        const reconnected = attempt > 0
-        attempt += 1
-        try {
-          await filesApi.watchTree(
-            id,
-            (event) => {
-              if (event.type === 'connected') {
-                // 断线重连后补一次刷新，避免漏掉断开期间的变化
-                if (reconnected) {
-                  scheduleTreeRefresh()
-                  scheduleContentReload([
-                    ...Object.keys(docsContents.value),
-                    ...tabs.value.map((tab) => tab.path),
-                  ])
-                }
-                return
-              }
-              if (event.type === 'files-changed') {
-                treeRevision.value += 1
-                scheduleContentReload(event.paths)
-                return
-              }
-              scheduleTreeRefresh()
-            },
-            controller.signal,
-          )
-        } catch {
-          // 连接中断或后端重启，稍后自动重连
-        }
-        if (token !== treeWatchToken) return
-        treeWatchAbort = null
-        await new Promise((resolve) => setTimeout(resolve, 2000))
+
+    const tick = async () => {
+      if (token !== treeWatchToken) return
+      // 后台标签页不轮询，回来时先把游标归零做一次整树刷新
+      if (document.hidden) {
+        treeWatchVersion = 0
+        treeWatchTimer = setTimeout(() => void tick(), TREE_POLL_INTERVAL)
+        return
       }
-    })()
+      try {
+        const result = await filesApi.pollTreeChanges(id, treeWatchVersion)
+        if (token !== treeWatchToken) return
+        treeWatchVersion = result.version
+        if (result.reset) {
+          resyncTree()
+        } else {
+          for (const change of result.changes) {
+            if (change.paths.length) {
+              treeRevision.value += 1
+              scheduleContentReload(change.paths)
+            }
+            if (change.structure) scheduleTreeRefresh()
+          }
+        }
+      } catch {
+        // 请求失败或后端重启：游标归零，下一轮整树对齐
+        if (token === treeWatchToken) treeWatchVersion = 0
+      }
+      if (token !== treeWatchToken) return
+      treeWatchTimer = setTimeout(() => void tick(), TREE_POLL_INTERVAL)
+    }
+
+    void tick()
   }
 
   function resetEditor() {

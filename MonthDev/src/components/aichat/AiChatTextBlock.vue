@@ -22,7 +22,8 @@ const PATH_EXT_RE =
 /** 判断 Markdown 行内代码是否像项目内文件路径（已知扩展名且不含空白） */
 function looksLikePath(text: string): boolean {
   if (!text || /\s/.test(text) || !PATH_EXT_RE.test(text)) return false
-  return /^[\w.@/-][\w.@/-]*$/.test(text)
+  // 路径允许中文等非 ASCII 字符（如 docs/dev/MonthDev自举开发指南.md）
+  return /^[\p{L}\p{N}_.@/-][\p{L}\p{N}_.@/-]*$/u.test(text)
 }
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })

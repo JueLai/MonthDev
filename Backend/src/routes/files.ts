@@ -6,13 +6,10 @@ import { z } from 'zod'
 import { settings } from '../config.js'
 import { HttpError } from '../lib/errors.js'
 import { guessMimeType } from '../lib/mime.js'
-import { beginSse } from '../lib/sse.js'
 import { parseBody } from '../lib/validate.js'
 import { readRaw } from '../services/docs.js'
 import * as service from '../services/files.js'
-import { subscribeTreeChanges } from '../services/treeWatcher.js'
-
-const TREE_WATCH_HEARTBEAT_MS = 25_000
+import { pollTreeChanges } from '../services/treeWatcher.js'
 
 const WriteFileSchema = z.object({ path: z.string(), content: z.string() })
 const CreateEntrySchema = z.object({
@@ -49,37 +46,14 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
     return service.buildTree(projectId)
   })
 
-  /** 目录结构变化推送：AI、终端等任何来源新增/删除/重命名文件后通知前端刷新文件树。 */
-  app.get('/projects/:projectId/tree/watch', async (request, reply) => {
+  /**
+   * 目录变化轮询：AI、终端等任何来源新增/删除/重命名文件后，前端按版本号取增量。
+   * 用普通短请求而不是 SSE：避免每个页签常驻一条长连接把浏览器的 6 条连接额度占满。
+   */
+  app.get('/projects/:projectId/tree/changes', async (request) => {
     const { projectId } = request.params as { projectId: string }
-
-    function writeEvent(payload: unknown): void {
-      if (reply.raw.writableEnded) return
-      reply.raw.write(`data: ${JSON.stringify(payload)}\n\n`)
-    }
-
-    // 先订阅以校验项目目录存在，失败时仍返回普通 JSON 错误
-    const unsubscribe = subscribeTreeChanges(projectId, (change) => {
-      if (change.structure) writeEvent({ type: 'tree-changed' })
-      if (change.paths.length) writeEvent({ type: 'files-changed', paths: change.paths })
-    })
-    const controller = beginSse(reply)
-    const heartbeat = setInterval(() => {
-      if (reply.raw.writableEnded) return
-      reply.raw.write(': ping\n\n')
-    }, TREE_WATCH_HEARTBEAT_MS)
-
-    writeEvent({ type: 'connected' })
-
-    let cleaned = false
-    const cleanup = () => {
-      if (cleaned) return
-      cleaned = true
-      clearInterval(heartbeat)
-      unsubscribe()
-    }
-    controller.signal.addEventListener('abort', cleanup)
-    reply.raw.on('close', cleanup)
+    const { since = '0' } = request.query as { since?: string }
+    return pollTreeChanges(projectId, Number(since) || 0)
   })
 
   app.get('/projects/:projectId/file', async (request) => {

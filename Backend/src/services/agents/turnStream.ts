@@ -1,5 +1,5 @@
 /**
- * 回答轮次的运行实例与会话事件流：
+ * 回答轮次的运行实例：
  * 轮次生命周期与 HTTP 连接解耦，事件全部缓冲在轮次里，SSE 客户端只是旁听者。
  */
 
@@ -31,14 +31,6 @@ const TURN_KEEP_MS = 120_000
 
 const _turns = new Map<string, LiveTurn>()
 const _sessionTurn = new Map<string, string>()
-
-/** 会话级订阅者：后端自己发起新一轮（例如自举重启后续接）时通知已经打开的页面。 */
-type SessionWatcher = (event: Dict) => void
-const _sessionWatchers = new Map<string, Set<SessionWatcher>>()
-
-function notifySession(sessionId: string, event: Dict): void {
-  for (const watcher of _sessionWatchers.get(sessionId) ?? []) watcher(event)
-}
 
 function sseFrame(event: Dict): string {
   return `data: ${JSON.stringify(event)}\n\n`
@@ -96,13 +88,6 @@ export function recordTurnEvent(turn: LiveTurn, event: Dict): void {
   if (event.type === 'turn') {
     turn.userMessageId = String(event.user_message_id ?? '')
     turn.assistantMessageId = String(event.assistant_message_id ?? '')
-    // 让已经打开的页面立刻知道这个会话开始了一轮新回答（前端据此续接事件流）
-    notifySession(turn.sessionId, {
-      type: 'turn_started',
-      turn_id: turn.id,
-      user_message_id: turn.userMessageId,
-      assistant_message_id: turn.assistantMessageId,
-    })
   }
   bufferTurnEvent(turn, event)
   for (const listener of turn.listeners) listener(event)
@@ -127,13 +112,11 @@ export function createTurn(sessionId: string): LiveTurn {
   return turn
 }
 
-/** 轮次收尾：标记结束、唤醒所有订阅者并通知会话级订阅者，延迟清理缓冲。 */
+/** 轮次收尾：标记结束、唤醒所有订阅者，延迟清理缓冲。 */
 export function finishTurn(turn: LiveTurn): void {
   if (_sessionTurn.get(turn.sessionId) === turn.id) _sessionTurn.delete(turn.sessionId)
   turn.finished = true
   wakeTurn(turn)
-  // 收尾后再通知，前端收到时 live 已是 inactive，可直接以数据库内容刷新
-  notifySession(turn.sessionId, { type: 'turn_finished', turn_id: turn.id })
   // 结束后保留一段时间供刷新后的页面回放，避免刚结束就刷新拿不到收尾事件
   const timer = setTimeout(() => _turns.delete(turn.id), TURN_KEEP_MS)
   timer.unref?.()
@@ -210,58 +193,5 @@ export async function* subscribeTurn(turnId: string): AsyncGenerator<string> {
     }
   } finally {
     turn.listeners.delete(listener)
-  }
-}
-
-/** 会话订阅的心跳间隔：定时写注释帧探活，也用于尽早发现客户端断开。 */
-const SESSION_WATCH_HEARTBEAT_MS = 10_000
-
-/**
- * 订阅会话级事件：先给出当前状态，随后推送新一轮的开始与结束。
- * 用于后端自己发起回答（如自举重启后的自动续接）时，让已经打开的页面自动跟上。
- */
-export async function* subscribeSession(
-  sessionId: string,
-  signal?: AbortSignal
-): AsyncGenerator<string> {
-  const queue: Dict[] = []
-  let wake: (() => void) | null = null
-  const watcher: SessionWatcher = (event) => {
-    queue.push(event)
-    wake?.()
-  }
-  const watchers = _sessionWatchers.get(sessionId) ?? new Set<SessionWatcher>()
-  watchers.add(watcher)
-  _sessionWatchers.set(sessionId, watchers)
-  try {
-    // 先发当前状态：订阅与轮次启动的先后顺序不影响前端判断
-    yield sseFrame({
-      type: 'state',
-      ...liveTurn(sessionId),
-      last_message_id: chatSessions.lastMessageId(sessionId),
-    })
-    while (!signal?.aborted) {
-      if (!queue.length) {
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, SESSION_WATCH_HEARTBEAT_MS)
-          timer.unref?.()
-          wake = () => {
-            clearTimeout(timer)
-            resolve()
-          }
-        })
-        wake = null
-      }
-      if (signal?.aborted) break
-      const pending = queue.splice(0, queue.length)
-      if (!pending.length) {
-        yield ': ping\n\n'
-        continue
-      }
-      for (const event of pending) yield sseFrame(event)
-    }
-  } finally {
-    watchers.delete(watcher)
-    if (!watchers.size) _sessionWatchers.delete(sessionId)
   }
 }

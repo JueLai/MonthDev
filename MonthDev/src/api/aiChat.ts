@@ -6,9 +6,6 @@ import { api, getStream, postStream, type SseOptions } from './client'
  */
 const TURN_IDLE_TIMEOUT: SseOptions = { idleTimeoutMs: 12_000 }
 
-/** 会话事件流的心跳间隔是 10 秒，超时放宽到 30 秒 */
-const SESSION_IDLE_TIMEOUT: SseOptions = { idleTimeoutMs: 30_000 }
-
 export type AiThinkingMode = '' | 'enabled' | 'disabled'
 export type AiReasoningEffort = '' | 'low' | 'medium' | 'high' | 'max'
 
@@ -244,6 +241,8 @@ export type AiChatEvent =
       context_tool_tokens?: number
       /** 本轮模型 API 调用累计耗时（毫秒） */
       api_duration_ms?: number
+      /** 本轮从开始到结束的总耗时（毫秒） */
+      duration_ms?: number
       model_id?: string
     }
   | { type: 'error'; message: string }
@@ -546,12 +545,15 @@ export function streamAiChat(
   )
 }
 
-/** 会话当前是否有正在进行的回答，供页面刷新后决定是否续接。 */
+/** 会话当前是否有正在进行的回答，供前端判断是否续接；last_message_id 用于发现本地落后。 */
 export interface AiChatLiveTurn {
   active: boolean
   turn_id: string
   user_message_id: string
   assistant_message_id: string
+  last_message_id?: string
+  /** 数据库最后一条消息的状态：streaming / done / stopped / error */
+  last_message_status?: string
 }
 
 export function getLiveAiChatTurn(sessionId: string): Promise<AiChatLiveTurn> {
@@ -569,33 +571,6 @@ export function streamAiChatTurn(
     (data) => onEvent(data as AiChatEvent),
     signal,
     TURN_IDLE_TIMEOUT,
-  )
-}
-
-/**
- * 会话级事件：后端自己发起新一轮（如自举重启后的自动续接）时，推给已经打开的页面。
- * state 是订阅时的一帧快照，带当前是否有进行中的回答与数据库最后一条消息 ID。
- */
-export interface AiChatSessionEvent {
-  type: 'state' | 'turn_started' | 'turn_finished'
-  active?: boolean
-  turn_id?: string
-  user_message_id?: string
-  assistant_message_id?: string
-  last_message_id?: string
-}
-
-/** 订阅会话级事件流；连接断开即视为后端重启，由调用方负责重连。 */
-export function streamAiChatSessionEvents(
-  sessionId: string,
-  onEvent: (event: AiChatSessionEvent) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  return getStream(
-    `/chat/sessions/${encodeURIComponent(sessionId)}/events`,
-    (data) => onEvent(data as AiChatSessionEvent),
-    signal,
-    SESSION_IDLE_TIMEOUT,
   )
 }
 

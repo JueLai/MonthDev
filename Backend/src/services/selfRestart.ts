@@ -5,8 +5,9 @@
  *
  * 多个会话（多个 July 面板 / 终端）可能先后请求重启：
  * - 续接请求按会话分别落库，互不覆盖；重启完成后逐个续上；
- * - 重启前若还有别的 Agent 在运行（其它会话的回答、终端 AI、任务卡 Agent），
- *   就先排队等待，等它们都结束再真正重启，避免把别人正在干的活打断。
+ * - 重启会打断所有正在跑的 Agent（包括发起方自己那一轮），因此一律先排队，
+ *   等当前所有回答/终端 AI/任务 Agent 都结束后再真正重启，
+ *   否则刚写到一半的回答会被重启杀掉，落库只剩半截消息。
  */
 
 import { requestShutdown } from '../lib/lifecycle.js'
@@ -158,7 +159,8 @@ export function scheduleSelfRestart(delayMs = 150): void {
 
 /**
  * 排队等待重启：轮询到没有任何 Agent 在运行时再真正排定重启。
- * 每个节拍刷新一次续接请求的时间戳；超过等待上限仍不空闲就强制重启并记日志。
+ * 包括发起方自己这一轮回答——必须等它把回答写完（否则落库的就是半截消息），
+ * 再去重建进程。每个节拍刷新一次续接请求的时间戳；超过等待上限仍不空闲就强制重启。
  */
 export function scheduleDeferredRestart(): void {
   if (restartTimer || deferTimer) return

@@ -358,26 +358,14 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     }
   })
 
-  /** 会话当前是否有正在进行的回答，供前端刷新后决定是否续接。 */
+  /** 会话当前是否有正在进行的回答，供前端判断是否续接；last_message_* 用于发现本地落后。 */
   app.get('/chat/sessions/:sessionId/live', async (request) => {
     const { sessionId } = request.params as { sessionId: string }
-    return chatService.liveTurn(sessionId)
-  })
-
-  /**
-   * 会话级事件流：后端自己发起新一轮（如自举重启后的自动续接）时通知已经打开的页面。
-   * 连接建立后先收到一帧 state（当前是否有进行中的回答 + 数据库最后一条消息 ID）。
-   */
-  app.get('/chat/sessions/:sessionId/events', async (request, reply) => {
-    const { sessionId } = request.params as { sessionId: string }
-    if (!chatSessions.sessionExists(sessionId)) throw new HttpError(404, '会话不存在')
-    const controller = new AbortController()
-    const frames = chatService.subscribeSession(sessionId, controller.signal)
-    beginSse(reply, controller)
-    try {
-      await pipeSse(reply, frames)
-    } catch (error) {
-      request.log.error(error)
+    const last = chatSessions.lastMessageState(sessionId)
+    return {
+      ...chatService.liveTurn(sessionId),
+      last_message_id: last.id,
+      last_message_status: last.status,
     }
   })
 

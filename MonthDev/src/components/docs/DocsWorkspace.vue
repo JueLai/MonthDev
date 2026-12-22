@@ -12,6 +12,7 @@ import { useEditorStore } from '../../stores/editor'
 import { useToastStore } from '../../stores/toast'
 import { DOC_EXTENSIONS, categoryLabel, extensionOf } from '../../utils/docs'
 import { detectLanguage, isImageFile } from '../../utils/language'
+import { collapseWidth } from '../../utils/collapse'
 import { basename, dirname, relativePath } from '../../utils/path'
 
 const props = defineProps<{
@@ -22,7 +23,10 @@ const store = useEditorStore()
 const toast = useToastStore()
 
 const mode = ref<'preview' | 'edit'>('preview')
+/** AI 面板：与代码页一致地停靠在右侧，与文档并排显示 */
 const chatOpen = ref(true)
+/** 对话面板全宽模式：隐藏文档区，仅保留目录与对话面板 */
+const chatExpanded = ref(false)
 const fullWidth = ref(false)
 const contextMenu = ref<{ x: number; y: number } | null>(null)
 const activeImage = ref<string | null>(null)
@@ -105,18 +109,19 @@ const language = computed(() =>
   store.docsActivePath ? detectLanguage(store.docsActivePath) : 'plaintext',
 )
 
-function openChat() {
-  chatOpen.value = true
-  activeImage.value = null
+function toggleChat() {
+  chatOpen.value = !chatOpen.value
 }
 
+watch(chatOpen, (open) => {
+  if (!open) chatExpanded.value = false
+})
+
 function openImage(path: string) {
-  chatOpen.value = false
   activeImage.value = path
 }
 
 function openDoc(path: string) {
-  chatOpen.value = false
   activeImage.value = null
   mode.value = 'preview'
   void store.openDocFile(path)
@@ -130,7 +135,6 @@ function openAgentFile(path: string) {
     openImage(value)
     return
   }
-  chatOpen.value = false
   activeImage.value = null
   void store.openDocFile(value)
 }
@@ -139,7 +143,6 @@ function openAgentFile(path: string) {
 async function openAgentDiff(payload: { path: string }) {
   const value = payload.path.trim()
   if (!value) return
-  chatOpen.value = false
   activeImage.value = null
   await store.openDocFile(value)
   // 等 docsActivePath 的 watch 跑完（它会把模式重置为预览），再切到编辑模式
@@ -242,7 +245,6 @@ watch(
     activeImage.value = null
     // 文档看预览；非文档文件（例如 AI 引用的代码）直接进编辑区只读查看
     mode.value = path && !DOC_EXTENSIONS.includes(extensionOf(path)) ? 'edit' : 'preview'
-    chatOpen.value = !path
   },
 )
 
@@ -258,7 +260,7 @@ watch(
 </script>
 
 <template>
-  <div class="docs">
+  <div class="docs" :class="{ 'is-chat-expanded': chatOpen && chatExpanded }">
     <aside
       class="docs__sidebar"
       :class="{ 'is-collapsed': sidebarCollapsed, 'is-resizing': isResizing }"
@@ -309,24 +311,14 @@ watch(
     </Transition>
 
     <section class="docs__main">
-      <AiChatPanel
-        v-if="chatOpen"
-        class="docs__chat"
-        :project-id="projectId"
-        scope="docs"
-        embedded
-        @close="chatOpen = false"
-        @open-file="openAgentFile"
-        @open-diff="openAgentDiff"
-      />
-
-      <template v-else-if="activeImage">
+      <template v-if="activeImage">
         <div class="docs-toolbar">
           <button
             type="button"
             class="docs-toolbar__home"
-            title="返回 AI 助手"
-            @click="openChat"
+            :class="{ 'is-active': chatOpen }"
+            :title="chatOpen ? '隐藏 AI 助手' : '打开 AI 助手'"
+            @click="toggleChat"
           >
             <Bot :size="14" />
             AI 助手
@@ -344,8 +336,9 @@ watch(
           <button
             type="button"
             class="docs-toolbar__home"
-            title="返回 AI 助手"
-            @click="openChat"
+            :class="{ 'is-active': chatOpen }"
+            :title="chatOpen ? '隐藏 AI 助手' : '打开 AI 助手'"
+            @click="toggleChat"
           >
             <Bot :size="14" />
             AI 助手
@@ -416,8 +409,26 @@ watch(
         <button type="button" class="docs__primary" @click="createDoc">
           新建文档
         </button>
+        <button v-if="!chatOpen" type="button" class="docs__secondary" @click="toggleChat">
+          <Bot :size="14" />
+          打开 AI 助手
+        </button>
       </div>
     </section>
+
+    <Transition v-bind="collapseWidth">
+      <AiChatPanel
+        v-if="chatOpen"
+        :project-id="projectId"
+        scope="docs"
+        :expanded="chatExpanded"
+        @expand="chatExpanded = true"
+        @restore="chatExpanded = false"
+        @close="chatOpen = false"
+        @open-file="openAgentFile"
+        @open-diff="openAgentDiff"
+      />
+    </Transition>
 
     <Teleport to="body">
       <div
@@ -842,9 +853,41 @@ watch(
 .docs__empty {
   display: flex;
   flex: 1;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 10px;
   min-height: 0;
+}
+
+/* 对话面板全宽模式：隐藏文档区，仅保留目录与对话面板（与代码页一致） */
+.docs.is-chat-expanded .docs__main {
+  display: none;
+}
+
+.docs__secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.docs__secondary:hover {
+  background: var(--surface-hover);
+}
+
+.docs-toolbar__home.is-active {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .docs__primary {

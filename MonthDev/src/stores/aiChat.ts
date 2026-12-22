@@ -1,5 +1,5 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
-import { ref, shallowRef, watch } from 'vue'
+import { ref, shallowRef } from 'vue'
 import {
   compactAiChatSession,
   createAiModel,
@@ -21,17 +21,16 @@ import {
   retryAiChat,
   stopAiChatTurn,
   streamAiChat,
-  streamAiChatSessionEvents,
   streamAiChatTurn,
   updateAiModel,
   type AiApprovalMode,
   type AiChatCompactResult,
   type AiChatEvent,
+  type AiChatLiveTurn,
   type AiChatMode,
   type AiChatReference,
   type AiChatRewindResult,
   type AiChatSession,
-  type AiChatSessionEvent,
   type AiChatSkill,
   type AiChatSkillRef,
   type AiModelConfig,
@@ -180,14 +179,8 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
     activeRuns.value = next
   }
 
-  // 会话级事件订阅表：热更新后旧连接作废并重新订阅（见下方 syncSessionWatches）
-  const sessionWatches: Record<string, { sessionId: string; controller: AbortController }> =
-    (import.meta.hot?.data[hotKey('aiChatSessionWatches')] as
-      | Record<string, { sessionId: string; controller: AbortController }>
-      | undefined) ?? {}
-  for (const entry of Object.values(sessionWatches)) entry.controller.abort()
-  for (const key of Object.keys(sessionWatches)) delete sessionWatches[key]
-  if (import.meta.hot) import.meta.hot.data[hotKey('aiChatSessionWatches')] = sessionWatches
+  // 会话级 SSE 订阅表已移除（改由 /live 轮询对账），热更新时不再需要处理订阅重建
+
 
   function selectModel(modelId: string) {
     selectedModelId.value = modelId
@@ -691,6 +684,9 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
         )
         if (!hasText && event.text) appendText(message, event.text)
         settleMessage(message)
+        // 耗时以服务端给的本轮总耗时为准，避免沿用之前从数据库快照算出的中间值
+        const elapsed = event.duration_ms ?? 0
+        if (elapsed > 0) message.durationMs = elapsed
         message.error = event.error || (event.status === 'stopped' ? '已停止' : '')
         message.inputTokens = event.tokens_in ?? 0
         message.outputTokens = event.tokens_out ?? 0
@@ -852,6 +848,8 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
     assistant.text = ''
     assistant.error = ''
     assistant.streaming = true
+    // 续接前从数据库拿到的耗时只是中间值，清掉后由最终事件重新给出
+    assistant.durationMs = undefined
     assistant.startedAt = assistant.startedAt ?? Date.now()
 
     const run: ActiveRun = { projectId, sessionId, controller: new AbortController() }
@@ -891,48 +889,6 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
     return true
   }
 
-  /** 会话事件订阅的重连间隔：后端重启重建期间会一直连不上，重试到恢复为止。 */
-  const SESSION_WATCH_RETRY_MS = 3000
-
-  function stopSessionWatch(projectId: string) {
-    const watchKey = slot(projectId)
-    const current = sessionWatches[watchKey]
-    if (!current) return
-    delete sessionWatches[watchKey]
-    current.controller.abort()
-  }
-
-  /**
-   * 订阅会话级事件：后端自己发起新一轮（如自举重启后的自动续接）时，已经打开的页面
-   * 也能立刻跟上。连接断开视为后端重启，稍后自动重连。
-   */
-  function startSessionWatch(projectId: string, sessionId: string) {
-    stopSessionWatch(projectId)
-    if (!sessionId) return
-    const watchKey = slot(projectId)
-    const controller = new AbortController()
-    const entry = { sessionId, controller }
-    sessionWatches[watchKey] = entry
-    const retry = () => {
-      // 已被主动停止或切换了会话就不再重连
-      if (sessionWatches[watchKey] !== entry) return
-      delete sessionWatches[watchKey]
-      window.setTimeout(() => {
-        if (sessionWatches[watchKey]) return
-        if (activeSessionId(projectId) !== sessionId) return
-        startSessionWatch(projectId, sessionId)
-      }, SESSION_WATCH_RETRY_MS)
-    }
-    void streamAiChatSessionEvents(
-      sessionId,
-      (event) => {
-        if (sessionWatches[watchKey] !== entry) return
-        handleSessionEvent(projectId, sessionId, event)
-      },
-      controller.signal,
-    ).then(retry, retry)
-  }
-
   /** 以数据库内容为准刷新会话：用于后端跑完一轮但页面没跟着渲染的情形。 */
   async function reloadSession(projectId: string, sessionId: string) {
     if (activeSessionId(projectId) !== sessionId || isKeyBusy(sessionId)) return
@@ -942,47 +898,14 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
     void refreshSessions(projectId).catch(() => undefined)
   }
 
-  function handleSessionEvent(projectId: string, sessionId: string, event: AiChatSessionEvent) {
-    if (event.type === 'turn_finished') {
-      // 本地正在跟着流式渲染时由流自己收尾，这里只处理漏掉的那一轮
-      void reloadSession(projectId, sessionId)
-      return
-    }
-    if (event.type === 'state') {
-      if (event.active) {
-        void resumeLiveTurn(projectId, sessionId).catch(() => undefined)
-        return
-      }
-      // 断线期间后端已经跑完一轮：本地最后一条消息落后就整段刷新
-      const local = chats.value[sessionId] ?? []
-      const last = [...local].reverse().find((item) => item.serverId)?.serverId ?? ''
-      if (last !== (event.last_message_id ?? '')) void reloadSession(projectId, sessionId)
-      return
-    }
-    void resumeLiveTurn(projectId, sessionId).catch(() => undefined)
-  }
-
-  /** 只给已经打开过会话列表的项目保持订阅，并把订阅跟到当前会话上。 */
-  function syncSessionWatches() {
-    const loaded = new Set(Object.keys(sessions.value).map(unslot))
-    for (const key of Object.keys(sessionWatches)) {
-      if (!loaded.has(unslot(key))) stopSessionWatch(unslot(key))
-    }
-    for (const projectId of loaded) {
-      const sessionId = activeSessionId(projectId)
-      if (sessionWatches[slot(projectId)]?.sessionId === sessionId) continue
-      startSessionWatch(projectId, sessionId)
-    }
-  }
-
-  watch([activeSessionIds, sessions], syncSessionWatches, { immediate: true })
-
   // ------------------------------------------------------------ 会话状态对账
 
   /**
-   * SSE 连接在后端重启时可能既不报错也不结束（被代理挂住），光靠连接自己的状态不可靠。
-   * 因此再加一层定期对账：对话面板打开时用 /live 核对后端真实状态，
-   * 后端在跑而本地没跟上就续接，后端跑完了而本地还停在中间态就按数据库刷新。
+   * 定期对账：对话面板打开时用 /live 核对后端真实状态，后端在跑而本地没跟上就续接，
+   * 后端跑完了而本地还落后（有新消息或停在中间态）就按数据库刷新。
+   *
+   * 不再给每个会话挂 SSE 长连接：浏览器对同一个源只有 6 条 HTTP/1.1 连接，
+   * 多开页签时常驻连接会把额度占满，刷新页面时其他请求只能排队等到超时。
    */
   const RECONCILE_INTERVAL_MS = 5000
 
@@ -1042,14 +965,39 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
           await resumeLiveTurn(projectId, sessionId).catch(() => false)
           continue
         }
-        // 后端已经没有进行中的回答，本地却还停在中间态：以数据库为准刷新一次
-        if (hasPendingLocal(sessionId)) {
+        // 后端已经没有进行中的回答：本地还停在中间态、落后于数据库，或本地存的是数据库半成品快照，就刷新一次
+        if (
+          hasPendingLocal(sessionId) ||
+          isBehindServer(sessionId, live.last_message_id ?? '') ||
+          hasStaleSnapshot(sessionId, live)
+        ) {
           await reloadSession(projectId, sessionId).catch(() => undefined)
         }
       }
     } finally {
       reconciling = false
     }
+  }
+
+  /** 本地最后一条带服务端 ID 的消息是否落后于数据库（例如后台跑完了一轮） */
+  function isBehindServer(sessionId: string, lastMessageId: string): boolean {
+    if (!lastMessageId) return false
+    const local = chats.value[sessionId] ?? []
+    const last = [...local].reverse().find((item) => item.serverId)?.serverId ?? ''
+    return last !== lastMessageId
+  }
+
+  /**
+   * 本地是否是数据库里的半成品快照：页面在回答进行中刷新时，刚拉到的消息还没有耗时（我们不给
+   * streaming 消息算耗时），后端这轮已经收尾了，就该重新拉一次拿到最终的正文、操作数与耗时。
+   * 只凭消息 ID 发现不了（ID 从一开始就没变），所以要靠服务端的消息状态判断。
+   */
+  function hasStaleSnapshot(sessionId: string, live: AiChatLiveTurn): boolean {
+    if (live.last_message_status === 'streaming') return false
+    const local = chats.value[sessionId] ?? []
+    const tail = [...local].reverse().find((item) => item.role === 'assistant' && item.serverId)
+    if (!tail || tail.serverId !== (live.last_message_id ?? '')) return false
+    return tail.durationMs === undefined
   }
 
   reconcileWatch.timer = window.setInterval(() => void reconcileActive(), RECONCILE_INTERVAL_MS)
@@ -1428,7 +1376,6 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
     approve,
     answerQuestion,
       reconnectAfterHmr,
-      stopSessionWatch,
     }
   })
 }
