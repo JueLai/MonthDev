@@ -2,9 +2,11 @@
 
 ![MonthDev 工作台界面](docs/images/readme-hero.png)
 
-> 一站式、本地优先、可自由魔改的开发工作台
+> 开源 · 本地优先的 AI 开发工作台（本地 AI IDE）——把代码、终端、Git、接口测试、数据库和 AI Coding Agent 收进同一个界面
 
-月台（MonthDev）把 Web 服务开发中真正常用的工具收进同一个界面：代码编辑、终端、Git、接口测试、数据库、文档、Gitea 和 AI 助手。所有数据保存在本机 SQLite，不依赖任何云服务，也没有账号和托管。
+月台（MonthDev）是一个**开源、本地优先的 AI 开发工作台**，也可以理解为一个跑在浏览器里的**本地 AI IDE**：它把 Web 服务开发中真正常用的工具收进同一个界面——代码编辑、终端、Git、接口测试、数据库、文档、Gitea，以及贯穿各处的 AI 助手与 AI Coding Agent。所有数据保存在本机 SQLite，不依赖任何云服务，也没有账号和托管。
+
+它的 AI 不是外挂插件：代码页、文档页、终端都内置常驻 AI 助手，并配有可自定义的「月份」Agent 体系与子代理（chat / plan / dev / test / review / ops）——能读写代码、执行命令、维护任务清单、联网查资料，甚至**自举地开发 MonthDev 自己**。模型侧默认适配 DeepSeek，接口走 OpenAI 兼容协议，任何兼容服务都能接。
 
 它不是又一个要和 VS Code 拼编辑器内核的 IDE，而是一个**为个人与小团队打造的本地研发交付台**——减少工具切换、让 AI 贯穿各个环节，同时保持代码简单、协议清晰，方便任何人 fork 后改成自己的样子。
 
@@ -12,15 +14,30 @@
 ![Node](https://img.shields.io/badge/Node.js-20%2B-brightgreen)
 ![Vue](https://img.shields.io/badge/Vue-3-42b883)
 ![Fastify](https://img.shields.io/badge/Fastify-5-000000)
+![AI](https://img.shields.io/badge/AI-OpenAI%20compatible-412991)
+![Local First](https://img.shields.io/badge/local--first-no%20account%2C%20no%20cloud-4caf50)
 
 ## 为什么是 MonthDev
 
 - **一站式**：写完代码要开终端、提 Git、调接口、看数据库、查文档、处理 Gitea Issue——在月台里这些都是同一个项目下的相邻面板，共享同一份项目上下文。
 - **有特色的控制面板**：进入项目先看到全局概览——项目信息、常用脚本、代码规模、终端列表，以及可交给 AI 拆解的「决策」清单，项目当前是什么状态一目了然。
-- **AI 是原生模块，不是外挂插件**：代码页、文档、终端都内置 AI 助手；Agent 支持工具注入、提示词调试、运行记录、步骤与摘要、用量统计、重试与分叉。默认适配 DeepSeek，接口走 OpenAI 兼容格式，方便扩展其他模型。
+- **AI 是原生模块，不是外挂插件**：代码页、文档、终端都内置 AI 助手；内置「月份」Agent 体系与子代理，Agent 支持工具注入、提示词调试、运行记录、步骤与摘要、用量统计、重试与分叉，可联网搜索（`web_search` / `web_fetch`）。默认适配 DeepSeek，接口走 OpenAI 兼容格式，方便扩展其他模型。
+- **有治理，不只是放权**：命令黑白名单（含不可放行的硬黑名单）、文件写入保护、读写与命令权限、审批模式（逐步确认 / 自动审批）与全局 + 项目两级规则，可以按 Agent 或按项目收紧。
 - **本地安全，数据自有**：后端与前端都跑在本机，数据全部落在本地 SQLite；SSH / 数据库密码等凭据加密保存，不上传、不托管、不经过第三方云。
 - **简单可魔改**：MIT 协议，Vue 3 + Fastify + SQLite 的组合没有重型抽象，前后端分离、模块按业务划分，适合直接阅读、修改和二次开发。
 - **可以自举开发**：首次启动自动内置「MonthDev」自身项目，配好模型后就能在月台里开发月台自己；后端改动在隔离的影子实例中完成构建与接口冒烟，不打断当前对话。
+
+## 与其他工具的关系
+
+一句话定位对照，方便判断 MonthDev 是否适合你：
+
+| | VS Code + 插件 | Cursor 等 AI IDE | 命令行 AI Agent | 月台 MonthDev |
+| --- | --- | --- | --- | --- |
+| 形态 | 桌面编辑器 + 扩展市场 | 桌面 AI IDE | 终端里的 Agent | 本地 Web 工作台（浏览器访问） |
+| 编辑器 | VS Code 完整语言服务 | VS Code 内核 | 无编辑器 | Monaco：浏览、查看、轻量修改与 AI 协作 |
+| 工具面 | 靠插件逐个安装配置 | 以编码为中心 | 以编码与命令为中心 | 代码、终端、Git、接口测试、数据库、文档、Gitea 原生集成，共享同一份项目上下文 |
+| 数据与账号 | 视插件而定 | 多数需要账号登录，部分能力在云端 | 本地 | 全部落在本机 SQLite，无账号、无托管 |
+| 二次开发 | 写插件 | 闭源 | 多为开源 CLI | MIT，Vue 3 + Fastify + SQLite，前后端分模块，易读易改 |
 
 ## 当前定位与边界
 
@@ -44,6 +61,10 @@
 - **Gitea 集成**：仓库、Issue、Pull Request、成员与提交
 - **Agent 管理**：自定义 Agent、工具注入、提示词调试、运行记录、步骤与摘要
 - **AI 对话**：默认对接 DeepSeek，支持会话历史、上下文压缩、图片输入、模型高级参数、用量统计与分叉重试；Agent 支持只读工具并行、多步骤任务清单（`todo_write`）、错误优先的命令输出摘要与 `apply_patch` 失败诊断
+- **多 Agent 与技能**：内置「月份」Agent 体系（一月～十二月槽位，已定义：三月终端、四月文档、五月代码管理、六月数据、七月 Coding，其余为占位槽位可在界面配置）与 chat / plan / dev / test / review / ops 子代理；技能放在 `Backend/skills/*.md`（内置）或 `<project>/.monthdev/skills/*.md`（项目），可注入提示词并限制工具集
+- **项目级配置覆盖**：全局默认 + 项目覆盖两层作用域；项目覆盖写在 `.monthdev/agent.json`（可随仓库共享），API Key 单独放在已 gitignore 的 `.monthdev/agent.local.json`，每个字段可继承全局或单独覆盖
+- **治理与安全**：命令黑白名单（内置硬黑名单不可通过配置放行）、文件写入保护（glob deny / allow）、Agent 读写与命令权限、审批模式（逐步确认 / 自动审批）、全局与项目两级规则（rules）
+- **联网搜索**：`web_search` / `web_fetch`（Bing + 360 网页结果融合，无需 API Key），Agent 可查项目外资料
 - **自举开发**：内置自身项目、`self_check` 隔离自检（typecheck / 隔离构建 / 影子实例冒烟 / 前端构建）、自举监督重启（`start-self.bat` + 顶栏「重启后端」）；详见 [自举开发指南](docs/dev/MonthDev自举开发指南.md)
 
 ## 技术栈
@@ -131,7 +152,7 @@ npm run dev
 
 **已知边界**
 
-- 「重启后端」或普通 watch 模式触发的重启会断开进行中的 SSE 流；历史消息已落库不受影响，进行中的回复会被标记为已中断。代码页对话流目前没有跨重启续传。
+- 「重启后端」或普通 watch 模式触发的重启会断开进行中的 SSE 流；历史消息已落库不受影响，进行中的回复会被标记为已中断。自举 `restart_backend` 会把本轮参数与续接消息落库，重启完成后在同一会话自动续接；`start.bat` 的 watch 重启不续接。
 
 ## 目录结构
 
@@ -191,6 +212,19 @@ npm run dev
 4. 发起 Pull Request，描述改动内容与验证方式。
 
 也欢迎直接 fork 后按自己的业务场景魔改——如果改动足够通用，欢迎回馈上游。
+
+## English Summary
+
+**MonthDev** (月台) is an open-source, local-first AI development workbench — a browser-based local AI IDE for Web service development. Code editor (Monaco), terminal (local + SSH), Git, API testing, database workbench, docs, Gitea and an AI coding agent share one UI and the same project context. All data stays in local SQLite: no account, no cloud, no hosting.
+
+Highlights: native AI agents (a month-named built-in agent family plus chat / plan / dev / test / review / ops sub-agents), OpenAI-compatible model API (DeepSeek by default), project-level config overrides in `.monthdev/agent.json`, governance (command allow/deny lists, file write guard, approval modes, rules), web search tools (`web_search` / `web_fetch`), and self-hosted development — MonthDev can develop and validate itself with `self_check` (isolated build + shadow-instance smoke test) and supervised backend restarts via `start-self.bat`.
+
+Stack: Vue 3 + TypeScript + Vite (frontend), Node.js + Fastify + Drizzle ORM + SQLite (backend). MIT licensed.
+
+## 关键词与 GitHub Topics
+
+
+`ai-ide` · `ai-coding-agent` · `local-first` · `developer-tools` · `web-ide` · `vue3` · `fastify` · `sqlite` · `monaco-editor` · `self-hosted` · `llm` · `openai-compatible`
 
 ## 交流群
 
