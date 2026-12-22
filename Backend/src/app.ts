@@ -16,6 +16,7 @@ import { docsWorkspaceRoutes } from './routes/docsWorkspace.js'
 import { fileRoutes } from './routes/files.js'
 import { giteaRoutes } from './routes/gitea.js'
 import { gitRoutes } from './routes/git.js'
+import { navRoutes } from './routes/nav.js'
 import { projectAgentConfigRoutes } from './routes/projectAgentConfig.js'
 import { projectGovernanceRoutes } from './routes/projectGovernance.js'
 import { projectPanelRoutes } from './routes/projectPanel.js'
@@ -91,6 +92,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(agentRoutes, { prefix: '/api' })
   await app.register(agentRunRoutes, { prefix: '/api' })
   await app.register(settingsRoutes, { prefix: '/api' })
+  await app.register(navRoutes, { prefix: '/api' })
   await app.register(projectAgentConfigRoutes, { prefix: '/api' })
   await app.register(projectGovernanceRoutes, { prefix: '/api' })
   await app.register(selfRoutes, { prefix: '/api' })

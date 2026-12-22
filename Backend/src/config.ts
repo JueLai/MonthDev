@@ -128,6 +128,8 @@ export const settings = {
   /** 文档页的本地文档库：独立于项目，随数据目录存放 */
   docsWorkspaceDir: path.join(dataDir, 'docs'),
   logoDir: path.join(dataDir, 'logos'),
+  /** 导航页快捷链接的 favicon 缓存目录 */
+  faviconDir: path.join(dataDir, 'favicons'),
   chatAttachmentDir: path.join(dataDir, 'chat-attachments'),
   /** 全局规则目录：用户级 rule，随数据目录备份 */
   globalRulesDir: path.join(dataDir, 'rules'),
