@@ -1,5 +1,7 @@
 # 月台 MonthDev
 
+**中文** | [English](docs/README.en.md)
+
 ![MonthDev 工作台界面](docs/images/readme-hero.png)
 
 > 开源 · 本地优先的 AI 开发工作台（本地 AI IDE）——把代码、终端、Git、接口测试、数据库和 AI Coding Agent 收进同一个界面
@@ -213,16 +215,13 @@ npm run dev
 
 也欢迎直接 fork 后按自己的业务场景魔改——如果改动足够通用，欢迎回馈上游。
 
-## English Summary
+## English
 
-**MonthDev** (月台) is an open-source, local-first AI development workbench — a browser-based local AI IDE for Web service development. Code editor (Monaco), terminal (local + SSH), Git, API testing, database workbench, docs, Gitea and an AI coding agent share one UI and the same project context. All data stays in local SQLite: no account, no cloud, no hosting.
-
-Highlights: native AI agents (a month-named built-in agent family plus chat / plan / dev / test / review / ops sub-agents), OpenAI-compatible model API (DeepSeek by default), project-level config overrides in `.monthdev/agent.json`, governance (command allow/deny lists, file write guard, approval modes, rules), web search tools (`web_search` / `web_fetch`), and self-hosted development — MonthDev can develop and validate itself with `self_check` (isolated build + shadow-instance smoke test) and supervised backend restarts via `start-self.bat`.
-
-Stack: Vue 3 + TypeScript + Vite (frontend), Node.js + Fastify + Drizzle ORM + SQLite (backend). MIT licensed.
+English README: [docs/README.en.md](docs/README.en.md)
 
 ## 关键词与 GitHub Topics
 
+仓库 Topics 建议：
 
 `ai-ide` · `ai-coding-agent` · `local-first` · `developer-tools` · `web-ide` · `vue3` · `fastify` · `sqlite` · `monaco-editor` · `self-hosted` · `llm` · `openai-compatible`
 
