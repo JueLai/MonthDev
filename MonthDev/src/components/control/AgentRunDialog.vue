@@ -14,6 +14,7 @@ import UiDialog from '../ui/UiDialog.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import { getErrorMessage } from '../../api/client'
 import { collapseHeight } from '../../utils/collapse'
+import { toRunTask } from '../../utils/runTask'
 import {
   discardAgentRun,
   fetchAgentRunDiff,
@@ -267,14 +268,7 @@ async function startRun(): Promise<void> {
     const created = await startAgentRun(props.projectId, {
       task_id: task.id,
       agent_id: selectedAgent.value,
-      task: {
-        id: task.id,
-        title: task.title,
-        description: task.description,
-        priority: task.priority,
-        status: task.status,
-        acceptance: [{ text: `完成：${task.title}`, done: false }],
-      },
+      task: toRunTask(task),
     })
     run.value = created
     events.value = []

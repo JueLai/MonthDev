@@ -3,6 +3,8 @@ import { api } from './client'
 /** main = 内置主 Agent（一月到十二月）；subagent = 子代理；custom = 用户自定义 */
 export type AgentKind = 'main' | 'subagent' | 'custom'
 export type AgentCommandPolicy = 'inherit' | 'allow' | 'deny'
+/** Agent 头像配色 */
+export type AgentColor = 'blue' | 'green' | 'amber' | 'purple' | 'rose' | 'teal'
 
 export interface AgentPermissions {
   readonly: boolean
@@ -133,7 +135,8 @@ export interface AgentDebug {
 
 export interface AgentDebugInput {
   project_id: string
-  task: Record<string, unknown>
+  /** 任务入参；不传时按空任务预览 */
+  task?: Record<string, unknown>
 }
 
 const BASE = '/agents'

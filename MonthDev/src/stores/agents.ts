@@ -8,6 +8,7 @@ import {
   listAgents as listAgentsApi,
   resetAgents as resetAgentsApi,
   updateAgent as updateAgentApi,
+  type AgentColor,
   type AgentConfig,
   type AgentDebug,
   type AgentDebugInput,
@@ -16,7 +17,6 @@ import {
   type ToolDescriptor,
 } from '../api/agents'
 import { getErrorMessage } from '../api/client'
-import type { AgentColor } from '../types/workbench'
 
 export const AGENT_COLORS: AgentColor[] = [
   'blue',

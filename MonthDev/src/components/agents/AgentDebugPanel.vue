@@ -3,12 +3,13 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { Copy, LoaderCircle, RefreshCw } from 'lucide-vue-next'
 import UiButton from '../ui/UiButton.vue'
 import UiSelect from '../ui/UiSelect.vue'
-import UiTextarea from '../ui/UiTextarea.vue'
 import { getErrorMessage } from '../../api/client'
 import type { AgentDebug } from '../../api/agents'
+import { listProjectTasks, type ProjectTask } from '../../api/projectPanel'
 import { useAgentStore } from '../../stores/agents'
 import { useToastStore } from '../../stores/toast'
 import { useWorkspaceStore } from '../../stores/workspace'
+import { toRunTask } from '../../utils/runTask'
 
 const props = defineProps<{
   agentId: string
@@ -21,23 +22,6 @@ const workspace = useWorkspaceStore()
 const toast = useToastStore()
 
 const PROJECT_KEY = 'monthdev.agents.project'
-
-const SAMPLE_TASK = {
-  kind: 'plan',
-  title: '示例任务：展示 Agent 调试信息',
-  goal: '在 Agent 页面看清系统提示词与工具注入',
-  status: 'todo',
-  priority: 'medium',
-  acceptance: [
-    { text: '能看到最终系统提示词', done: false },
-    { text: '能看到注入的工具清单', done: false },
-  ],
-  scope: ['MonthDev/src/views/AgentsView.vue'],
-  outOfScope: '任务范围之外的模块',
-  constraints: '沿用现有 UI 组件与样式变量',
-  verification: 'npm run build',
-  notes: '',
-}
 
 const CATEGORY_LABELS: Record<string, string> = {
   read: '读取',
@@ -58,7 +42,8 @@ function readProject(): string {
 }
 
 const projectId = ref(readProject())
-const taskText = ref(JSON.stringify(SAMPLE_TASK, null, 2))
+/** 预览用的任务：取项目里的第一个任务（与控制面板发起运行时传的是同一种入参） */
+const task = ref<ProjectTask | null>(null)
 const debug = ref<AgentDebug | null>(null)
 const loading = ref(false)
 const error = ref('')
@@ -83,6 +68,34 @@ const limitText = computed(() => {
   return `${limits.max_steps} 步 · ${limits.timeout}s 超时 · 命令 ${limits.command_timeout}s`
 })
 
+/** 工具目录：全部可选工具；已注入的与 debug.tools 对应 */
+const catalog = computed(() => debug.value?.catalog ?? [])
+
+const injectedNames = computed(
+  () => new Set((debug.value?.tools ?? []).map((tool) => tool.name)),
+)
+
+const toolsSaving = ref(false)
+
+/** 勾选/取消某个工具：直接写回 Agent 配置，再取一次调试信息确认生效 */
+async function toggleTool(name: string) {
+  const agent = debug.value?.agent
+  if (!agent || toolsSaving.value) return
+  const current = agent.tools
+  const next = current.includes(name)
+    ? current.filter((item) => item !== name)
+    : [...current, name]
+  toolsSaving.value = true
+  try {
+    await store.update(props.agentId, { tools: next })
+    await refresh()
+  } catch (err) {
+    toast.error(getErrorMessage(err))
+  } finally {
+    toolsSaving.value = false
+  }
+}
+
 function categoryLabel(category: string) {
   return CATEGORY_LABELS[category] ?? category
 }
@@ -91,32 +104,27 @@ function stringify(value: unknown) {
   return JSON.stringify(value ?? {}, null, 2)
 }
 
-function parseTask(): Record<string, unknown> | null {
-  const raw = taskText.value.trim()
-  if (!raw) return {}
+async function loadTask() {
+  if (!projectId.value) {
+    task.value = null
+    return
+  }
   try {
-    const value = JSON.parse(raw) as unknown
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid')
-    return value as Record<string, unknown>
+    const tasks = await listProjectTasks(projectId.value)
+    task.value = tasks[0] ?? null
   } catch {
-    return null
+    task.value = null
   }
 }
 
 async function refresh() {
   if (!props.agentId) return
-  const task = parseTask()
-  if (!task) {
-    error.value = '任务卡 JSON 无效'
-    return
-  }
-
   loading.value = true
   error.value = ''
   try {
     debug.value = await store.fetchDebug(props.agentId, {
       project_id: projectId.value,
-      task,
+      task: task.value ? toRunTask(task.value) : {},
     })
   } catch (err) {
     debug.value = null
@@ -148,7 +156,9 @@ watch(projectId, (value) => {
 
 watch(
   () => [props.agentId, props.version, projectId.value] as const,
-  () => void refresh(),
+  () => {
+    void loadTask().then(() => refresh())
+  },
   { immediate: true },
 )
 
@@ -213,25 +223,42 @@ onMounted(() => {
         <article class="panel">
           <header class="panel__head">
             <span class="panel__title">注入工具</span>
-            <span class="panel__meta">{{ debug?.tools.length ?? 0 }}</span>
+            <span class="panel__meta">{{ injectedNames.size }} / {{ catalog.length }}</span>
           </header>
           <div class="panel__body panel__body--tools">
-            <div v-for="tool in debug?.tools ?? []" :key="tool.name" class="tool">
-              <div class="tool__row">
-                <span class="tool__cat" :class="`is-${tool.category}`">
-                  {{ categoryLabel(tool.category) }}
-                </span>
-                <span class="tool__name">{{ tool.name }}</span>
-                <span class="tool__title">{{ tool.title }}</span>
+            <div v-if="loading && !debug" class="panel__state">
+              <LoaderCircle class="spin" :size="14" />
+              加载中
+            </div>
+            <template v-else-if="debug">
+              <div
+                v-for="tool in catalog"
+                :key="tool.name"
+                class="tool"
+                :class="{ 'is-on': injectedNames.has(tool.name) }"
+              >
+                <label class="tool__row">
+                  <input
+                    class="tool__check"
+                    type="checkbox"
+                    :checked="injectedNames.has(tool.name)"
+                    :disabled="toolsSaving"
+                    @change="toggleTool(tool.name)"
+                  />
+                  <span class="tool__cat" :class="`is-${tool.category}`">
+                    {{ categoryLabel(tool.category) }}
+                  </span>
+                  <span class="tool__name">{{ tool.name }}</span>
+                  <span class="tool__title">{{ tool.title }}</span>
+                </label>
+                <details class="tool__more">
+                  <summary>{{ tool.description }}</summary>
+                  <pre>{{ stringify(tool.parameters) }}</pre>
+                </details>
               </div>
-              <details class="tool__more">
-                <summary>{{ tool.description }}</summary>
-                <pre>{{ stringify(tool.parameters) }}</pre>
-              </details>
-            </div>
-            <div v-if="debug && debug.tools.length === 0" class="panel__state">
-              当前 Agent 未注入工具
-            </div>
+              <div v-if="catalog.length === 0" class="panel__state">暂无可用工具</div>
+            </template>
+            <div v-else class="panel__state">暂无数据</div>
           </div>
         </article>
 
@@ -252,6 +279,10 @@ onMounted(() => {
               <div class="context__row">
                 <dt>项目</dt>
                 <dd>{{ debug.project?.name ?? '—' }}</dd>
+              </div>
+              <div class="context__row">
+                <dt>任务</dt>
+                <dd>{{ task?.title ?? '未指定（项目里还没有任务）' }}</dd>
               </div>
               <div class="context__row">
                 <dt>工作区</dt>
@@ -275,16 +306,6 @@ onMounted(() => {
         </article>
       </div>
     </div>
-
-    <details class="debug__task">
-      <summary>任务卡输入</summary>
-      <div class="debug__task-body">
-        <UiTextarea v-model="taskText" :rows="10" placeholder="任务卡 JSON" />
-        <div class="debug__task-actions">
-          <UiButton size="sm" :loading="loading" @click="refresh">应用到预览</UiButton>
-        </div>
-      </div>
-    </details>
   </section>
 </template>
 
@@ -419,18 +440,20 @@ onMounted(() => {
   padding: 10px;
 }
 
-.panel__body--prompt {
-  height: 420px;
+/* 系统提示词主体 700px，内容超出时内部滚动 */
+.panel--prompt .panel__body {
+  height: 700px;
   overflow: auto;
 }
 
-.panel__body--tools {
-  max-height: 300px;
-  overflow: auto;
+/* 右栏两张卡片各 350px，卡片内主体填满剩余高度并内部滚动 */
+.debug__side .panel {
+  height: 350px;
 }
 
-.panel__body--context {
-  max-height: 304px;
+.debug__side .panel__body {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
 }
 
@@ -461,11 +484,29 @@ onMounted(() => {
   border-bottom: none;
 }
 
+.tool.is-on .tool__name {
+  color: var(--accent-text);
+}
+
 .tool__row {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  cursor: pointer;
+}
+
+.tool__check {
+  flex-shrink: 0;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.tool__check:disabled {
+  cursor: default;
 }
 
 .tool__cat {
@@ -588,31 +629,6 @@ onMounted(() => {
   white-space: pre-wrap;
   font-family: var(--font-mono);
   font-size: 11px;
-}
-
-.debug__task {
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-}
-
-.debug__task > summary {
-  padding: 8px 10px;
-  color: var(--text-muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.debug__task-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 0 10px 10px;
-}
-
-.debug__task-actions {
-  display: flex;
-  justify-content: flex-end;
 }
 
 .spin {
