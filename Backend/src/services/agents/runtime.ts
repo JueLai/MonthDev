@@ -130,7 +130,7 @@ export class AgentRuntime {
 
     const task = payload.task
     if (!task || typeof task !== 'object' || Array.isArray(task) || !String((task as Dict).title ?? '').trim()) {
-      throw new HttpError(400, '任务卡数据无效')
+      throw new HttpError(400, '任务数据无效')
     }
 
     const agentId = String(payload.agent_id ?? '').trim()
@@ -163,7 +163,7 @@ export class AgentRuntime {
     const provider = new OpenAICompatibleProvider(resolveToolDefs(selectedTools), model)
 
     if (store.findActiveRun(projectId, taskId)) {
-      throw new HttpError(409, '该任务卡已有 Agent 在执行')
+      throw new HttpError(409, '该任务已有 Agent 在执行')
     }
 
     const run = store.createRun({
@@ -315,14 +315,15 @@ export class AgentRuntime {
 
   private async loop(live: LiveRun): Promise<void> {
     const environment = this.runner.describe()
-    const gitSummary = await this.gitSummary(live.root)
     const selfDev = isSelfProject(live.projectId)
+    // 系统提示词只放跨轮稳定的内容：Git 工作区状态每轮都会变，放进 system 会让前缀缓存每次未命中；
+    // 需要时由 Agent 自己用 git 命令 / git_status 工具查询。
     const baseSystem = buildAgentSystemPrompt(
       live.agent,
       live.task,
       environment,
       live.root,
-      gitSummary,
+      '',
       selfDev
     )
     const rulesSection = buildRulesPromptSection(live.projectRoot)
@@ -635,20 +636,6 @@ export class AgentRuntime {
 
   private signalDone(live: LiveRun): void {
     for (const queue of [...live.queues]) queue.push(null)
-  }
-
-  private async gitSummary(root: string): Promise<string> {
-    try {
-      const status = await this.runner.run('git status --short', root, 15)
-      const branch = await this.runner.run('git branch --show-current', root, 10)
-      if (status.exit_code !== 0) return '不是 Git 仓库或 git 不可用'
-      const branchName = (branch.stdout || '').trim() || '-'
-      const changes = (status.stdout || '').trim()
-      if (!changes) return `分支 ${branchName}，工作区干净`
-      return `分支 ${branchName}，未提交改动：\n${changes.slice(0, 1200)}`
-    } catch {
-      return 'Git 状态未知'
-    }
   }
 
   private toolSummary(call: ToolCall): string {

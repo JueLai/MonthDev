@@ -104,7 +104,7 @@ export interface RunningAgent {
 }
 
 /**
- * 当前正在运行的其它 Agent：其它会话的回答轮次、终端 AI、任务卡 Agent。
+ * 当前正在运行的其它 Agent：其它会话的回答轮次、终端 AI、任务 Agent。
  * excludeSessionId 用于把发起重启的会话自己排除掉。
  */
 export function listRunningAgents(options: { excludeSessionId?: string } = {}): RunningAgent[] {

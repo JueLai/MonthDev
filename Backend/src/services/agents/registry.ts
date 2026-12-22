@@ -135,12 +135,32 @@ export const CHAT_PROMPT_DEFAULT = `你是 July（七月），嵌入在 MonthDev
 - 操作系统：{{os}}
 - 默认 Shell：{{shell}}
 - 项目根目录：{{workspace}}
-- Git 状态：{{gitSummary}}
 
 工作方式：
 {{modeRules}}
 
 请遵循用户的指令，必要时先追问不清楚的需求。`
+
+/**
+ * 已废弃的内置默认提示词：库里存的还是这些旧文案时，启动后自动换成现行默认（用户改过的值不受影响）。
+ * - july 模板带 `- Git 状态：{{gitSummary}}`：Git 状态每轮都在变，放进系统提示词会让前缀缓存每次未命中。
+ * - dev-agent 提示词里写着「任务卡」：任务卡概念已移除，任务只注入标题 / 描述 / 验收项。
+ */
+const LEGACY_SYSTEM_PROMPTS = [
+  `你是 July（七月），嵌入在 MonthDev 代码编辑器里的 AI 助手（对话面板就以你的名字命名）。{{modeAbility}}
+
+运行环境：
+- 操作系统：{{os}}
+- 默认 Shell：{{shell}}
+- 项目根目录：{{workspace}}
+- Git 状态：{{gitSummary}}
+
+工作方式：
+{{modeRules}}
+
+请遵循用户的指令，必要时先追问不清楚的需求。`,
+  '你负责功能实现与代码修改。先读懂任务卡与现有实现，再做最小改动；每处改动说明原因，完成后运行可行的验证命令。',
+].map((text) => text.trim())
 
 /** 内置主 Agent（接口测试页 AI 助手）默认系统提示词。 */
 export const APITEST_PROMPT_DEFAULT = `你是「八月」（接口测试），MonthDev 接口测试页的 AI 助手。{{modeAbility}}
@@ -334,7 +354,7 @@ const SUB_AGENT_SEEDS: Array<{ slug: string; def: Omit<AgentInput, 'model_id' | 
       color: 'blue',
       description: '读写代码、执行命令，完成功能实现。',
       system_prompt:
-        '你负责功能实现与代码修改。先读懂任务卡与现有实现，再做最小改动；每处改动说明原因，完成后运行可行的验证命令。',
+        '你负责功能实现与代码修改。先读懂任务与现有实现，再做最小改动；每处改动说明原因，完成后运行可行的验证命令。',
       tools: [
         ...READ_TOOLS,
         ...WRITE_TOOLS,
@@ -609,6 +629,14 @@ export function ensureSeeded(): void {
     const row = existing.get(seed.id)
     if (!row) {
       db.insert(agents).values(seedValues(seed)).run()
+      continue
+    }
+    // 内置默认提示词升级：库里仍是已废弃的旧默认时换成现行默认
+    if (LEGACY_SYSTEM_PROMPTS.includes(row.systemPrompt.trim())) {
+      db.update(agents)
+        .set({ systemPrompt: seed.system_prompt, updatedAt: nowIso() })
+        .where(eq(agents.id, seed.id))
+        .run()
       continue
     }
     if (seed.kind !== 'main' || !seed.enabled) continue

@@ -43,7 +43,31 @@ export function buildSelfDevPromptSection(kind: 'chat' | 'task'): string {
   return common.join('\n')
 }
 
-/** 统一 Agent 的系统提示词：个人职责 + 运行环境 + 任务卡 + 与工具集匹配的执行规则。 */
+/**
+ * 任务段：只给标题、描述与验收项。
+ * 任务卡那套结构化字段（scope / outOfScope / constraints / verification）来自已移除的工作台画布，
+ * 真实运行入参里只有标题、描述与验收项，整段 JSON 注入系统提示词只是白占 token。
+ */
+function buildTaskSection(task: Dict): string {
+  const title = String(task.title ?? '').trim() || '未指定'
+  const description = String(task.description ?? '').trim().slice(0, 600)
+  const lines = [`任务：${title}`]
+  if (description) lines.push(description)
+  const items = (Array.isArray(task.acceptance) ? task.acceptance : [])
+    .map((item) =>
+      item && typeof item === 'object'
+        ? String((item as Dict).text ?? '').trim()
+        : String(item ?? '').trim()
+    )
+    .filter(Boolean)
+  if (items.length > 0) {
+    lines.push('验收项：')
+    items.forEach((text, index) => lines.push(`${index + 1}. ${text}`))
+  }
+  return lines.join('\n')
+}
+
+/** 统一 Agent 的系统提示词：个人职责 + 运行环境 + 任务 + 与工具集匹配的执行规则。 */
 export function buildAgentSystemPrompt(
   agent: PromptAgent,
   task: Dict,
@@ -55,7 +79,6 @@ export function buildAgentSystemPrompt(
   const name = String(agent.name ?? '').trim() || 'agent'
   const role = String(agent.role ?? '').trim() || '开发'
   const persona = String(agent.system_prompt ?? '').trim()
-  const taskJson = JSON.stringify(task, null, 2)
   const tools = Array.isArray(agent.tools) ? agent.tools : null
   const can = (tool: string) => !tools || tools.includes(tool)
 
@@ -71,7 +94,7 @@ export function buildAgentSystemPrompt(
     rules.push('任务需要 3 步及以上时用 todo_write 维护简短清单：首次用 todos 给出完整清单，之后用 update/append/remove 局部更新即可，不必每次重发整张清单；开始一项置 in_progress、完成立即置 completed。')
   }
   if (can('write_file') || can('apply_patch') || can('delete_file')) {
-    rules.push('只修改 scope 中列出的模块或文件；outOfScope 明确排除的内容不要碰，改动保持最小。')
+    rules.push('只改任务需要的模块或文件，任务范围之外的内容不要碰，改动保持最小。')
     rules.push('每次写文件后说明原因。')
     rules.push(
       'apply_patch 的 old_text 必须与文件完全一致且唯一；未匹配或不唯一时先 read_file 确认精确内容与行号，再缩小片段重试；同一处连续失败两次就换方案或说明原因，不要重复同样的调用。'
@@ -108,7 +131,6 @@ export function buildAgentSystemPrompt(
     `- 操作系统：${os}`,
     `- 默认 Shell：${shell}`,
     `- 工作区根目录：${workspace || '未指定'}`,
-    `- Git 状态：${gitSummary || '未检测到 Git 仓库'}`,
   ].join('\n')
 
   // 内置主 Agent 的 system_prompt 就是对话页那份带 {{变量}} 的提示词模板（同一份配置两处复用）：
@@ -117,12 +139,13 @@ export function buildAgentSystemPrompt(
   const personaText = templated
     ? renderPersona(persona, {
         modeAbility:
-          '当前是任务模式：你在项目工作区的独立 worktree 里推进任务卡，可以读取代码、修改文件、执行命令。',
+          '当前是任务模式：你在项目工作区的独立 worktree 里推进任务，可以读取代码、修改文件、执行命令。',
         modeRules: ruleText,
         os,
         shell,
         workspace: workspace || '',
-        gitSummary: gitSummary || '未检测到 Git 仓库',
+        // 内置模板已不再引用 gitSummary；留着变量是为了项目层自定义模板仍能取到值
+        gitSummary,
       })
     : persona
 
@@ -134,7 +157,7 @@ export function buildAgentSystemPrompt(
 
   const parts: string[] = []
   if (!templated) parts.push(environmentText)
-  parts.push(`任务卡：\n${taskJson}`)
+  parts.push(buildTaskSection(task))
   if (!templated) parts.push(`工作规则：\n${ruleText}`)
   if (selfDev) parts.push(buildSelfDevPromptSection('task'))
   parts.push('请开始执行任务。')
@@ -144,7 +167,7 @@ export function buildAgentSystemPrompt(
 }
 
 export function initialUserMessage(): string {
-  return '开始执行这张任务卡。先读相关代码，再按验收项推进；完成后调用 finish。'
+  return '开始执行这个任务。先读相关代码，再按验收项推进；完成后调用 finish。'
 }
 
 /** 技能提示词段落：在基础提示词之后追加技能说明与执行方法。 */

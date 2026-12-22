@@ -47,7 +47,8 @@ export async function buildAgentDebug(agent: AgentConfig, input: DebugInput): Pr
   const summary = workspace ? await gitSummary(workspace) : ''
   const task = input.task ?? {}
   const model = aiModels.effectiveModel(agent.model_id)
-  const baseSystemPrompt = buildAgentSystemPrompt(agent, task, environment, workspace, summary)
+  // 系统提示词里不注入 Git 状态（与 runtime.ts 的 loop 保持一致），git_summary 仍单独返回给调试面板
+  const baseSystemPrompt = buildAgentSystemPrompt(agent, task, environment, workspace, '')
   const rulesSection = buildRulesPromptSection(workspace || null)
 
   return {
