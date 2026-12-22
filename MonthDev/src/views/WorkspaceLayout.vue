@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
-import { Bot, Database, FileText, Folder, GitBranch, Settings, Terminal } from 'lucide-vue-next'
+import { Bot, Database, FileText, Folder, GitBranch, Terminal } from 'lucide-vue-next'
 import ThemeToggle from '../components/ui/ThemeToggle.vue'
 
 const route = useRoute()
@@ -16,7 +16,6 @@ const navItems = [
   { label: '数据库', name: 'database', to: '/database', icon: Database },
   { label: '终端', name: 'terminal', to: '/terminal', icon: Terminal },
   { label: 'Gitea', name: 'gitea', to: '/gitea', icon: GitBranch },
-  { label: '设置', name: 'settings', to: '/settings', icon: Settings },
 ]
 
 onMounted(() => {

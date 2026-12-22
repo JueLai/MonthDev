@@ -58,6 +58,11 @@ const PushSchema = z.object({
   set_upstream: z.boolean().default(true),
   force_with_lease: z.boolean().default(false),
 })
+const PullSchema = z.object({
+  repo: z.string().default(''),
+  remote: z.string().default(''),
+  branch: z.string().default(''),
+})
 const AuthTypeSchema = z.enum(['none', 'password', 'token', 'ssh'])
 const RemoteCreateSchema = z.object({
   repo: z.string().default(''),
@@ -258,6 +263,12 @@ export async function gitRoutes(app: FastifyInstance): Promise<void> {
     const { projectId } = request.params as { projectId: string }
     const body = parseBody(PushSchema, request.body)
     return network.push(projectId, body)
+  })
+
+  app.post('/projects/:projectId/git/pull', async (request) => {
+    const { projectId } = request.params as { projectId: string }
+    const body = parseBody(PullSchema, request.body ?? {})
+    return network.pull(projectId, body)
   })
 
   app.post('/projects/:projectId/git/unshallow', async (request) => {

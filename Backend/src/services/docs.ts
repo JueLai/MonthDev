@@ -6,6 +6,7 @@ import path from 'node:path'
 import { settings } from '../config.js'
 import { HttpError } from '../lib/errors.js'
 import { relativeTo, validateName } from '../lib/paths.js'
+import { DOCS_PROJECT_SOURCE } from './docsWorkspace.js'
 import { resolvePath } from './files.js'
 import { getProject, projectPath, refreshProject } from './projects.js'
 import { initRepoAt, repoDir, scanRepos } from './repos.js'
@@ -182,6 +183,8 @@ export async function writeRoots(projectId: string): Promise<string[]> {
 export async function buildDocsTree(projectId: string): Promise<{ repos: unknown[] }> {
   const project = getProject(projectId)
   const root = projectPath(projectId)
+  // 文档页的本地文档库：没有分类目录概念，文件树直接平铺根目录下的内容
+  const flat = project.source.type === DOCS_PROJECT_SOURCE
   const scanned = await scanRepos(projectId)
   const paths = ['', ...scanned.filter(Boolean)]
 
@@ -215,7 +218,8 @@ export async function buildDocsTree(projectId: string): Promise<{ repos: unknown
       kind,
       docs_root: relativeTo(root, target),
       exists: statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false,
-      missing: missingCategories(target),
+      missing: flat ? [] : missingCategories(target),
+      flat,
       nodes,
     })
   }

@@ -12,10 +12,13 @@ const props = withDefaults(
     remote: GitRemote | null
     saving?: boolean
     error?: string
+    /** 新建远程时预填的名称（默认 origin），编辑时不起作用 */
+    defaultName?: string
   }>(),
   {
     saving: false,
     error: '',
+    defaultName: '',
   },
 )
 
@@ -72,7 +75,7 @@ const canSave = computed(() => {
 watch(
   () => props.remote,
   (remote) => {
-    name.value = remote?.name ?? ''
+    name.value = remote?.name ?? props.defaultName
     fetchUrl.value = remote?.fetch_url ?? ''
     pushUrl.value =
       remote && remote.push_url !== remote.fetch_url ? remote.push_url : ''

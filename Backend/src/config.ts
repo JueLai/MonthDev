@@ -125,6 +125,8 @@ export const settings = {
   logDir,
   dbPath: path.join(dataDir, 'monthdev.db'),
   workspaceRoot: path.resolve(parsed.WORKSPACE_ROOT?.trim() || path.join(REPO_ROOT, 'WorkSpace')),
+  /** 文档页的本地文档库：独立于项目，随数据目录存放 */
+  docsWorkspaceDir: path.join(dataDir, 'docs'),
   logoDir: path.join(dataDir, 'logos'),
   chatAttachmentDir: path.join(dataDir, 'chat-attachments'),
   /** 全局规则目录：用户级 rule，随数据目录备份 */

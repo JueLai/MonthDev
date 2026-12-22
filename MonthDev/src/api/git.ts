@@ -445,6 +445,14 @@ export function pushBranch(
   return api.post(`${base(projectId)}/push`, { ...input, repo })
 }
 
+export function pullBranch(
+  projectId: string,
+  input: { remote?: string; branch?: string } = {},
+  repo = '',
+): Promise<{ remote: string; branch: string; output: string }> {
+  return api.post(`${base(projectId)}/pull`, { ...input, repo })
+}
+
 export function unshallowRepo(
   projectId: string,
   repo = '',

@@ -12,6 +12,7 @@ import { aiChatRoutes } from './routes/aiChat.js'
 import { apiTestRoutes } from './routes/apiTests.js'
 import { databaseRoutes } from './routes/database.js'
 import { docRoutes } from './routes/docs.js'
+import { docsWorkspaceRoutes } from './routes/docsWorkspace.js'
 import { fileRoutes } from './routes/files.js'
 import { giteaRoutes } from './routes/gitea.js'
 import { gitRoutes } from './routes/git.js'
@@ -79,6 +80,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(projectPanelRoutes, { prefix: '/api' })
   await app.register(fileRoutes, { prefix: '/api' })
   await app.register(docRoutes, { prefix: '/api' })
+  await app.register(docsWorkspaceRoutes, { prefix: '/api' })
   await app.register(gitRoutes, { prefix: '/api' })
   await app.register(giteaRoutes, { prefix: '/api' })
   await app.register(sshHostRoutes, { prefix: '/api' })

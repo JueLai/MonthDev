@@ -8,6 +8,8 @@ export interface DocRepo {
   docs_root: string
   exists: boolean
   missing: string[]
+  /** 本地文档库：没有项目/仓库层级，节点直接平铺（文档页专用） */
+  flat?: boolean
   nodes: FileNode[]
 }
 

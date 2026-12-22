@@ -27,8 +27,8 @@ const router = createRouter({
         {
           path: 'docs',
           name: 'docs',
-          component: () => import('../views/SectionPlaceholder.vue'),
-          props: { title: '文档' },
+          component: () => import('../views/DocsView.vue'),
+          meta: { fullBleed: true },
         },
         {
           path: 'gitea',
@@ -45,11 +45,6 @@ const router = createRouter({
           name: 'terminal',
           component: () => import('../views/TerminalPageView.vue'),
           meta: { fullBleed: true },
-        },
-        {
-          path: 'settings',
-          name: 'settings',
-          component: () => import('../views/SettingsView.vue'),
         },
       ],
     },

@@ -345,6 +345,7 @@ POST   /projects/:projectId/agent-config/check  在当前项目策略下试一�
 | 阶段 1：共用外壳 + 全局层收口 | 已完成 | `SettingsPanels.vue` 已收敛两个入口；`ai_models` 已补列且现有连接自动成默认；`/settings/file-guard` 已上线 |
 | 阶段 2：项目层落 `.monthdev/` | 已完成 | 见下方实施记录 |
 | 阶段 3：提示词与安全策略项目化 | 已完成 | 见下方实施记录 |
+| 后续调整：移除 `/settings` 页面 | 已完成 | 设置页已删除（导航项 / 路由 / `views/SettingsView.vue`）；治理配置统一从对话面板的 Agent 设置弹窗进入（`AiChatSettingsDialog`，无项目时退回 `scope="global"`），后端 `/settings/*` 接口不变 |
 
 ### 阶段 2 实施记录
 

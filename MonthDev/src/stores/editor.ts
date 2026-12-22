@@ -84,18 +84,27 @@ export const useEditorStore = defineStore('editor', () => {
   /** 还在上传中的文件数：拖入多个文件时逐个串行上传 */
   const uploading = ref(0)
 
+  /** 文档页的本地文档库：没有项目/仓库层级，文件树直接平铺根目录 */
+  const docsFlat = computed(() => docRepos.value.some((repo) => repo.flat === true))
+
   const docsTree = computed<FileNode[]>(() =>
-    docRepos.value.map((repo) => ({
-      name: repo.name,
-      path: repo.docs_root,
-      type: 'directory' as const,
-      kind: 'repo' as const,
-      repoPath: repo.path,
-      docsRoot: repo.docs_root,
-      library: repo.kind === 'library',
-      missing: repo.missing,
-      children: repo.nodes,
-    })),
+    docRepos.value.flatMap((repo) =>
+      repo.flat
+        ? repo.nodes
+        : [
+            {
+              name: repo.name,
+              path: repo.docs_root,
+              type: 'directory' as const,
+              kind: 'repo' as const,
+              repoPath: repo.path,
+              docsRoot: repo.docs_root,
+              library: repo.kind === 'library',
+              missing: repo.missing,
+              children: repo.nodes,
+            },
+          ],
+    ),
   )
 
   const activeTab = computed(() => tabs.value.find((tab) => tab.path === activePath.value) ?? null)
@@ -519,6 +528,19 @@ export const useEditorStore = defineStore('editor', () => {
       fail(err)
     }
     await refreshDocs()
+  }
+
+  /** 文档页专用：把编辑器 store 切到本地文档库（隐藏项目）并加载文档树 */
+  async function loadDocsWorkspace(id: string) {
+    if (!id) return
+    if (projectId.value === id && docsLoaded.value) {
+      await refreshDocs(true)
+      return
+    }
+
+    projectId.value = id
+    resetEditor()
+    await loadDocs(id)
   }
 
   async function loadDocs(id: string) {
@@ -1342,6 +1364,7 @@ export const useEditorStore = defineStore('editor', () => {
     docsDirty,
     loadingTree,
     docsTree,
+    docsFlat,
     docRepos,
     defaultDocsRoot,
     activeDocRepo,
@@ -1372,6 +1395,7 @@ export const useEditorStore = defineStore('editor', () => {
     refreshTree,
     stopTreeWatch,
     loadDocs,
+    loadDocsWorkspace,
     refreshDocs,
     initDocsStructure,
     createDocLibrary,

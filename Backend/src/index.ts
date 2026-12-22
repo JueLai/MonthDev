@@ -13,6 +13,7 @@ import { failOrphans, listActiveRuns } from './services/agents/store.js'
 import { cleanupWorktree } from './services/agents/worktree.js'
 import { registerShutdownHandler } from './lib/lifecycle.js'
 import { ensureSelfProject, ensureStorage, projectPath } from './services/projects.js'
+import { ensureDocsWorkspace } from './services/docsWorkspace.js'
 import { shutdownAll, startReaper } from './services/terminal/index.js'
 import { ensureDefaultConnection } from './services/workbench/index.js'
 
@@ -32,6 +33,8 @@ ensureSeeded()
 ensureDefaultConnection()
 // 内置自身项目：克隆仓库后开箱即可在 MonthDev 里开发 MonthDev
 ensureSelfProject()
+// 文档页的本地文档库：默认介绍文档 + Git 仓库（用于配置远程仓库）
+await ensureDocsWorkspace()
 
 const app = await buildApp()
 startReaper()

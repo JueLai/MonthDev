@@ -48,6 +48,7 @@ async function refresh() {
         <FolderPlus :size="15" />
       </button>
       <button
+        v-if="!store.docsFlat"
         type="button"
         class="docs-sidebar-header__action"
         title="新建项目文档库"

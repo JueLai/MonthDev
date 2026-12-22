@@ -12,6 +12,7 @@ import { HttpError } from '../lib/errors.js'
 import { git } from '../lib/git.js'
 import { guessMimeType } from '../lib/mime.js'
 import { sanitizeName } from '../lib/paths.js'
+import { DOCS_PROJECT_SOURCE } from './docsWorkspace.js'
 import {
   findInstanceByRemote,
   removeRepoAvatar,
@@ -105,7 +106,14 @@ export function ensureStorage(): void {
 
 export function loadProjects(): ProjectDto[] {
   ensureSelfProject()
-  return db.select().from(projects).orderBy(desc(projects.createdAt)).all().map(toDict)
+  // 文档页的隐藏文档库不出现在项目列表里
+  return db
+    .select()
+    .from(projects)
+    .orderBy(desc(projects.createdAt))
+    .all()
+    .filter((row) => row.sourceType !== DOCS_PROJECT_SOURCE)
+    .map(toDict)
 }
 
 export function getProject(projectId: string): ProjectDto {
@@ -164,7 +172,9 @@ export function projectPath(projectId: string): string {
   const root =
     row.sourceType === SELF_PROJECT_SOURCE
       ? settings.repoRoot
-      : path.resolve(settings.workspaceRoot, row.name)
+      : row.sourceType === DOCS_PROJECT_SOURCE
+        ? settings.docsWorkspaceDir
+        : path.resolve(settings.workspaceRoot, row.name)
   if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
     throw new HttpError(404, '项目目录不存在')
   }
@@ -235,7 +245,11 @@ export async function scanStats(
 export async function refreshProject(projectId: string): Promise<ProjectDto> {
   const row = findRow(projectId)
   const self = row.sourceType === SELF_PROJECT_SOURCE
-  const root = self ? settings.repoRoot : path.join(settings.workspaceRoot, row.name)
+  const root = self
+    ? settings.repoRoot
+    : row.sourceType === DOCS_PROJECT_SOURCE
+      ? settings.docsWorkspaceDir
+      : path.join(settings.workspaceRoot, row.name)
 
   let language = row.language
   let files = row.files
@@ -420,6 +434,9 @@ export async function updateProject(
       if (row.sourceType === SELF_PROJECT_SOURCE) {
         throw new HttpError(400, '内置自身项目不支持重命名')
       }
+      if (row.sourceType === DOCS_PROJECT_SOURCE) {
+        throw new HttpError(400, '文档库不支持重命名')
+      }
       // 只改大小写时目标目录就是当前目录，跳过同名目录判断
       const caseOnly = name.toLowerCase() === row.name.toLowerCase()
       const taken = db
@@ -454,6 +471,9 @@ export async function deleteProject(projectId: string, deleteFiles = true): Prom
   const row = findRow(projectId)
   if (row.sourceType === SELF_PROJECT_SOURCE) {
     throw new HttpError(400, '内置自身项目不能删除')
+  }
+  if (row.sourceType === DOCS_PROJECT_SOURCE) {
+    throw new HttpError(400, '文档库不能删除')
   }
   const chatSessionIds = db
     .select({ id: aiChatSessions.id })

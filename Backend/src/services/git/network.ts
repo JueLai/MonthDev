@@ -254,6 +254,35 @@ export async function push(
   }
 }
 
+export async function pull(
+  projectId: string,
+  input: { remote?: string; branch?: string; repo?: string }
+): Promise<Record<string, unknown>> {
+  const repo = input.repo ?? ''
+  requireRepo(projectId, repo)
+  const targetRemote = await resolveRemote(projectId, repo, input.remote ?? '')
+
+  let branch = (input.branch ?? '').trim()
+  if (!branch) {
+    const head = await repoRun(projectId, repo, ['rev-parse', '--abbrev-ref', 'HEAD'], {
+      timeoutMs: 10_000,
+    })
+    branch = head.stdout.trim()
+    if (head.code !== 0 || !branch || branch === 'HEAD') {
+      throw new HttpError(400, '仓库还没有可拉取的分支')
+    }
+  }
+  const local = await validateBranchName(projectId, repo, branch)
+
+  // 仅允许快进合并：避免在文档库里静默生成合并提交或冲突标记
+  const result = await withLock(lockKey(projectId, repo), () =>
+    networkRun(projectId, repo, targetRemote, ['pull', '--ff-only', targetRemote, local])
+  )
+  if (result.code !== 0) throw new HttpError(400, errorDetail(result))
+
+  return { remote: targetRemote, branch: local, output: tailLines(result) }
+}
+
 export async function unshallow(projectId: string, repo = ''): Promise<Record<string, unknown>> {
   requireRepo(projectId, repo)
 
