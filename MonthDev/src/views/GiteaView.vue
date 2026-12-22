@@ -669,12 +669,8 @@ onMounted(async () => {
               <span class="gitea-card__sub">近一年</span>
             </header>
             <div class="gitea-card__body gitea-card__body--heat">
-              <GiteaHeatmap
-                v-if="heatPending || heatCells.length"
-                :cells="heatCells"
-                :loading="heatPending"
-              />
-              <p v-else class="gitea-card__state">该实例暂无贡献数据</p>
+              <!-- 没有贡献数据时也铺出完整空热力图，保证卡片高度不塌陷 -->
+              <GiteaHeatmap :cells="heatCells" :loading="heatPending" />
             </div>
           </section>
 
