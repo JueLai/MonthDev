@@ -4,9 +4,9 @@
 
 ![MonthDev workbench UI](images/readme-hero.png)
 
-> Open source, local-first AI development workbench — a local AI IDE that puts code, terminal, Git, API testing, database and an AI coding agent in one place
+> Open source, local-first AI development workbench — a local AI IDE that puts code, terminal, Git, API testing and an AI coding agent in one place
 
-MonthDev (月台) is an **open-source, local-first AI development workbench** — you can also think of it as a **local AI IDE that runs in your browser**. It gathers the tools you actually use every day for Web service development into one interface: code editing, terminal, Git, API testing, database, docs, Gitea, plus AI assistants and an AI coding agent woven through all of them. Everything is stored in local SQLite — no cloud service, no account, no hosting.
+MonthDev (月台) is an **open-source, local-first AI development workbench** — you can also think of it as a **local AI IDE that runs in your browser**. It gathers the tools you actually use every day for Web service development into one interface: code editing, terminal, Git, API testing, docs, plus AI assistants and an AI coding agent woven through all of them. Everything is stored in local SQLite — no cloud service, no account, no hosting.
 
 The AI is not a bolted-on plugin: the code page, docs page and terminal all ship a built-in assistant, backed by a customizable "month" agent family and sub-agents (chat / plan / dev / test / review / ops). They can read and write code, run commands, maintain a task list, search the web — and even **develop MonthDev itself (self-hosting)**. Models default to DeepSeek over the OpenAI-compatible protocol, so any compatible provider works.
 
@@ -21,11 +21,11 @@ It is not another IDE trying to out-build VS Code's editor core. It is a **local
 
 ## Why MonthDev
 
-- **One place**: writing code means opening a terminal, committing to Git, calling APIs, inspecting the database, reading docs, handling Gitea issues — here they are all adjacent panels of the same project, sharing one project context.
+- **One place**: writing code means opening a terminal, committing to Git, calling APIs, reading docs — here they are all adjacent panels of the same project, sharing one project context.
 - **A distinctive control panel**: open a project and get the whole picture first — project info, common scripts, code size, terminal list, and a "decisions" list the AI can break down, so the project's state is clear at a glance.
 - **AI is a native module, not a plugin**: the code page, docs and terminal all have a built-in assistant. A "month" agent family and sub-agents come bundled; agents support tool injection, prompt debugging, run history, steps and summaries, usage stats, retry and branching, plus web search (`web_search` / `web_fetch`). Models default to DeepSeek over an OpenAI-compatible API, making other providers easy to add.
 - **Governance, not just permissions handed out**: command allow/deny lists (including a hard blacklist that cannot be overridden), file write guard, read/write and command permissions, approval modes (ask per step / auto approve) and two-level rules (global + project) — tighten per agent or per project.
-- **Local and secure, your data is yours**: backend and frontend both run locally, all data lives in local SQLite; credentials such as SSH and database passwords are stored encrypted — never uploaded, never hosted, never through a third-party cloud.
+- **Local and secure, your data is yours**: backend and frontend both run locally, all data lives in local SQLite; credentials such as SSH are stored encrypted — never uploaded, never hosted, never through a third-party cloud.
 - **Simple and hackable**: MIT licensed; Vue 3 + Fastify + SQLite with no heavy abstraction, separated frontend/backend and modules split by business domain — easy to read, modify and build on.
 - **Self-hosting development**: on first launch a built-in "MonthDev" project is registered, so once you configure a model you can develop MonthDev inside MonthDev. Backend changes are built and smoke-tested in an isolated shadow instance without interrupting the current conversation.
 
@@ -37,7 +37,7 @@ A one-line comparison to help you decide whether MonthDev fits:
 | --- | --- | --- | --- | --- |
 | Form | Desktop editor + marketplace | Desktop AI IDE | Agent in the terminal | Local Web workbench (browser) |
 | Editor | Full VS Code language services | VS Code core | No editor | Monaco: browsing, viewing, light edits and AI collaboration |
-| Tool surface | Install and configure each extension | Coding-focused | Coding- and command-focused | Native code, terminal, Git, API testing, database, docs and Gitea sharing one project context |
+| Tool surface | Install and configure each extension | Coding-focused | Coding- and command-focused | Native code, terminal, Git, API testing and docs sharing one project context |
 | Data and accounts | Depends on extensions | Most require sign-in; some features in the cloud | Local | All in local SQLite, no account, no hosting |
 | Extensibility | Write extensions | Closed source | Mostly open-source CLIs | MIT, Vue 3 + Fastify + SQLite, modules split by domain, easy to read and change |
 
@@ -45,7 +45,7 @@ A one-line comparison to help you decide whether MonthDev fits:
 
 We do one thing well first: **a local, all-in-one workbench for Web service development**.
 
-- The features themselves are generic (files, terminal, Git, database and API testing are not language-bound), but today's experience and defaults favour Web backend / full-stack projects.
+- The features themselves are generic (files, terminal, Git and API testing are not language-bound), but today's experience and defaults favour Web backend / full-stack projects.
 - AI currently defaults to **DeepSeek** (`https://api.deepseek.com/v1`) over the OpenAI-compatible protocol; other models, a desktop shell and a plugin system are left for the community to add as needed.
 - The editor is Monaco: its strength is browsing, viewing, light edits and AI collaboration — it does not aim to replace VS Code's full language services and debugging ecosystem.
 
@@ -55,12 +55,10 @@ If you agree with the direction of "integrated tools + local data sovereignty + 
 
 - **Code workbench**: file tree, Monaco editor, Markdown preview, image preview, multi-tab and diff view
 - **Control panel**: project info, common scripts, project size stats, terminal list, decisions list (AI can break down items and run them directly)
-- **Terminal**: local terminal, SSH remote terminal, file browsing and a terminal AI assistant
+- **Terminal**: local terminal, SSH remote terminal, file browsing and a built-in non-intrusive CLI agent (runs commands in the current terminal and reads their output, switchable to manual confirmation)
 - **Docs library**: categorized docs, Markdown preview and a docs AI assistant
 - **Version control**: Git status, branches, commit, push, history and patch view
 - **API testing**: HTTP requests, variables and secrets, assertions, SSE / WebSocket, run reports and history
-- **Database workbench**: PostgreSQL / MySQL / SQLite connections, schema and data browsing, relation graph, SQL console (with read-only protection)
-- **Gitea integration**: repositories, issues, pull requests, members and commits
 - **Agent management**: custom agents, tool injection, prompt debugging, run history, steps and summaries
 - **AI chat**: DeepSeek by default; session history, context compaction, image input, advanced model parameters, usage stats, retry and branching; agents support parallel read-only tools, multi-step task lists (`todo_write`), error-first command output summaries and `apply_patch` failure diagnostics
 - **Multi-agent and skills**: a built-in "month" agent family (slots for January–December; defined today: March terminal, April docs, May code management, June data, July coding — the rest are placeholder slots configurable in the UI) plus chat / plan / dev / test / review / ops sub-agents; skills live in `Backend/skills/*.md` (built-in) or `<project>/.monthdev/skills/*.md` (project) and can be injected into prompts and restrict the tool set
@@ -79,11 +77,19 @@ A walkthrough of the parts you actually reach for every day.
 
 The first screen is a clean start page: the search box switches between Bing / Baidu / Google, and sites or projects can be pinned as shortcuts, then dragged into order or grouped into folders. The wallpaper accepts remote URLs or local originals (4K is stored uncompressed) with adjustable dim and blur, and a built-in default that can be restored in one click. All of it lives in your browser — nothing goes through the backend.
 
+### Self-hosting development: develop MonthDev inside MonthDev
+
+![Self-hosting development](images/自举开发展示.jpg)
+
+MonthDev registers its own project: open it and let the AI change MonthDev's source. Frontend changes hot-reload through Vite; backend changes go through `self_check` (typecheck / isolated build / shadow-instance smoke test / frontend build) and are applied by a supervised restart that never cuts off the current conversation. See the [self-hosting guide](dev/MonthDev自举开发指南.md) (Chinese).
+
 ### Terminal: local / SSH with an AI assistant
 
 ![Terminal](images/终端页展示.jpg)
 
 Open local shells and SSH remote hosts in the same page; sessions stay in the list and can be taken over at any time. The AI assistant sits next to the terminal and can see its output, so it can explain errors, assemble commands and help debug the environment without copy-paste round trips.
+
+It is a **non-intrusive CLI agent**: nothing to install and no dedicated agent shell — the AI runs commands in the very terminal you are using, reads their output and keeps reasoning, while you can still type into the same session at any time. The default is auto-execute; switch to manual confirmation and the AI only proposes commands, which are written to the terminal when you click run. Every command still goes through the project's command policy (allow/deny lists), and on SSH sessions it can browse remote directories as well.
 
 ### Version control: status, branches, commits and history
 
@@ -102,24 +108,6 @@ HTTP debugging, variables and secrets, assertions, SSE and WebSocket sessions, r
 ![Docs](images/文档功能展示.jpg)
 
 Project docs are organised by category; Markdown supports heading anchors, Mermaid diagrams and relative-path images. File tree, preview and docs AI sit side by side, relative links jump inside the app, and a README renders right where it lives.
-
-### Database workbench: connections, schema and SQL console
-
-![Database workbench](images/数据库展示.jpg)
-
-PostgreSQL / MySQL / SQLite in one place: browse schema and data, inspect the relation graph, and query from a read-only-protected SQL console. Credentials are encrypted locally, and the AI can read the schema to help you write SQL.
-
-### Gitea integration: repositories, issues, PRs and commits
-
-![Gitea integration](images/Gitea展.jpg)
-
-Repositories, issues, pull requests, members and commits from your own Gitea land in the same interface, so you are not hopping between browser tabs — and the AI can pitch in while you triage issues or review PRs.
-
-### Self-hosting development: develop MonthDev inside MonthDev
-
-![Self-hosting development](images/自举开发展示.jpg)
-
-MonthDev registers its own project: open it and let the AI change MonthDev's source. Frontend changes hot-reload through Vite; backend changes go through `self_check` (typecheck / isolated build / shadow-instance smoke test / frontend build) and are applied by a supervised restart that never cuts off the current conversation. See the [self-hosting guide](dev/MonthDev自举开发指南.md) (Chinese).
 
 ## Tech stack
 
@@ -215,7 +203,7 @@ On first launch, a built-in **MonthDev** project appears in the project list (so
 ├── Backend/            # Node.js backend (Fastify + SQLite)
 │   └── src/
 │       ├── routes/     # HTTP routes, split by business module
-│       ├── services/   # business modules (Git, terminal, API testing, database, agents, self-check, ...)
+│       ├── services/   # business modules (Git, terminal, API testing, agents, self-check, ...)
 │       ├── lib/        # shared helpers (lifecycle hooks, output summaries, paths and Git, ...)
 │       └── db/         # SQLite connection, schema and bootstrap
 ├── MonthDev/           # Vue 3 frontend
@@ -237,7 +225,7 @@ See [.env.example](../.env.example) for common environment variables. Main optio
 - `DATA_DIR`: data directory; relative paths resolve against the repository root; leave empty to use the system user data directory
 - `PORT` / `HOST`: backend listen address, default `127.0.0.1:8100`
 - `DATABASE_URL`: the backend only supports local SQLite (the data file is always `DATA_DIR/monthdev.db`); external databases such as PostgreSQL are no longer supported — leave this empty or commented out when migrating from older versions
-- `CREDENTIAL_KEY`: Fernet key used to encrypt stored credentials such as SSH and database passwords; set your own
+- `CREDENTIAL_KEY`: Fernet key used to encrypt stored credentials such as SSH connections; set your own
 - `AGENT_BASE_URL` / `AGENT_API_KEY` / `AGENT_MODEL`: AI API configuration, DeepSeek by default
 - `WORKSPACE_ROOT`: project workspace root, default `WorkSpace/` in the repository
 
