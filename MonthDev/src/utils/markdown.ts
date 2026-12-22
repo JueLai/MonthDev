@@ -52,8 +52,11 @@ function resolveImageSrc(src: string, context: MarkdownContext): string {
   if (value.startsWith('/')) return value
   if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return ''
 
+  // markdown-it 在解析阶段就把路径里的中文等字符做了一次 URL 编码（docs/images/%E5%AF%BC...），
+  // 这里先还原再拼接口地址，否则 rawImageUrl 会二次编码，后端收到字面量 %E5 而 404
+  const target = safeDecode(value)
   const segments = dirname(context.path).split('/').filter(Boolean)
-  for (const part of value.split('/')) {
+  for (const part of target.split('/')) {
     if (!part || part === '.') continue
     if (part === '..') segments.pop()
     else segments.push(part)
@@ -62,10 +65,21 @@ function resolveImageSrc(src: string, context: MarkdownContext): string {
   return rawImageUrl(context.projectId, segments.join('/'))
 }
 
+/** 解码 URL 转义序列；不是合法转义序列时按原样返回（文件名里真的带 % 的情况）。 */
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
 markdown.renderer.rules.image = (tokens, index, options, env, self) => {
   const token = tokens[index]
   const context = env as unknown as MarkdownContext
   token.attrSet('src', resolveImageSrc(String(token.attrGet('src') ?? ''), context))
+  // renderToken 不会渲染子节点，alt 必须自己塞回去，否则图裂时连文字提示都没有
+  token.attrSet('alt', token.content)
   token.attrSet('loading', 'lazy')
   return self.renderToken(tokens, index, options)
 }
