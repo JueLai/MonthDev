@@ -4,12 +4,14 @@ import type { FastifyInstance } from 'fastify'
 
 import { HttpError } from '../lib/errors.js'
 import { selfProjectId } from '../services/projects.js'
-import { isSupervisedSelfDev, scheduleSelfRestart } from '../services/selfRestart.js'
+import { isRestartScheduled, isSupervisedSelfDev, scheduleSelfRestart } from '../services/selfRestart.js'
 
 export async function selfRoutes(app: FastifyInstance): Promise<void> {
   app.get('/self/status', async () => ({
     supervised: isSupervisedSelfDev(),
     project_id: selfProjectId(),
+    // 已排定（含排队中）的重启：前端据此弹出遮罩，等后端重新就绪后再解锁
+    restart_pending: isRestartScheduled(),
   }))
 
   app.post('/self/restart', async (_request, reply) => {

@@ -103,8 +103,9 @@ export const AGENT_OVERRIDE_FIELDS = [
   'enabled',
 ] as const
 
-const READ_TOOLS = ['list_files', 'read_file', 'search_code', 'git_status', 'git_diff']
+const READ_TOOLS = ['list_files', 'read_file', 'search_code', 'git_status', 'git_diff', 'git_log']
 const WRITE_TOOLS = ['write_file', 'apply_patch', 'delete_file']
+const GIT_WRITE_TOOLS = ['git_commit', 'git_push']
 const TERMINAL_TOOLS = [
   'run_command',
   'create_terminal',
@@ -210,6 +211,8 @@ const MAIN_AGENT_DEFS: Record<
     tools: [
       ...READ_TOOLS,
       'run_command',
+      'git_commit',
+      'git_push',
       'ask_user',
       'search_runs',
       'todo_write',
@@ -244,6 +247,7 @@ const MAIN_AGENT_DEFS: Record<
       ...READ_TOOLS,
       ...WRITE_TOOLS,
       'create_project_script',
+      ...GIT_WRITE_TOOLS,
       ...TERMINAL_TOOLS,
       'ask_user',
       'search_runs',

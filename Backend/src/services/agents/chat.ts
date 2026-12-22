@@ -83,6 +83,7 @@ const CHAT_TOOLS = new Set([
   'search_code',
   'git_status',
   'git_diff',
+  'git_log',
   'ask_user',
   'todo_write',
   'web_search',
@@ -102,6 +103,8 @@ const AGENT_TOOLS = new Set([
   'apply_patch',
   'delete_file',
   'create_project_script',
+  'git_commit',
+  'git_push',
   'run_command',
   ...TERMINAL_TOOLS,
 ])
@@ -110,6 +113,8 @@ const APPROVAL_TOOLS = new Set([
   'apply_patch',
   'delete_file',
   'create_project_script',
+  'git_commit',
+  'git_push',
   'run_command',
   'run_in_terminal',
 ])
@@ -120,6 +125,7 @@ const PARALLEL_READ_TOOLS = new Set([
   'search_code',
   'git_status',
   'git_diff',
+  'git_log',
   'web_search',
   'web_fetch',
 ])
@@ -399,6 +405,22 @@ function approvalDetail(name: string, args: Dict): Dict {
       path: String(args.path ?? ''),
       command: String(args.command ?? ''),
       kind: String(args.kind ?? ''),
+    }
+  }
+  if (name === 'git_commit') {
+    // 审批卡片上只显示提交信息首行，避免多行说明撑爆摘要
+    const message = String(args.message ?? '').trim()
+    const paths = Array.isArray(args.paths) ? (args.paths as unknown[]).length : 0
+    return {
+      command: message.split(/\r?\n/)[0]?.slice(0, 120) ?? '',
+      ...(paths ? { path: `${paths} 个路径` } : {}),
+    }
+  }
+  if (name === 'git_push') {
+    const remote = String(args.remote ?? '').trim()
+    const branch = String(args.branch ?? '').trim()
+    return {
+      command: `git push${args.force === true ? ' --force-with-lease' : ''} ${remote} ${branch}`.trim(),
     }
   }
   return {}

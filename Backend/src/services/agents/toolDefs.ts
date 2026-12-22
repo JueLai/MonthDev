@@ -40,7 +40,7 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'search_code',
       description:
-        'Search text files with a regular expression. Returns matches with file path, line number and text, plus total match count and whether the list was truncated. Use context to also get surrounding lines so you can often skip a follow-up read_file.',
+        'Search text files with a regular expression. Returns matches with file path, line number and text, plus total match count. Use context to also get the surrounding lines in reading order (one window per match) so you can often skip a follow-up read_file. When has_more is true, call again with offset=next_offset to read the rest.',
       parameters: {
         type: 'object',
         properties: {
@@ -52,6 +52,11 @@ export const TOOL_DEFS: Dict[] = [
             minimum: 0,
             maximum: 5,
             description: 'Lines of context before and after each match, default 0',
+          },
+          offset: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Match index to start from (default 0); use next_offset to page through truncated results',
           },
         },
         required: ['pattern'],
@@ -347,6 +352,61 @@ export const TOOL_DEFS: Dict[] = [
   {
     type: 'function',
     function: {
+      name: 'git_log',
+      description:
+        'Show the current branch, its upstream, ahead/behind counts and the most recent commits. Use it before deciding whether to commit or push.',
+      parameters: {
+        type: 'object',
+        properties: {
+          limit: { type: 'integer', minimum: 1, maximum: 30, description: 'How many commits to list, default 10' },
+          path: { type: 'string', description: 'Optional path to limit the history to' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_commit',
+      description:
+        'Stage the current changes and commit them. The message is passed to git through a temporary file (git commit -F), so multi-line messages with Chinese text and quotes need no shell escaping. Returns the new commit hash and the staged files.',
+      parameters: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: 'Full commit message; first line is the subject' },
+          paths: {
+            type: 'array',
+            maxItems: 50,
+            description: 'Project-relative paths to stage; omit to stage everything (git add -A)',
+            items: { type: 'string' },
+          },
+        },
+        required: ['message'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_push',
+      description:
+        'Push the current branch to a remote. Defaults to the branch\'s upstream remote/branch; use force only after the user explicitly confirms a history rewrite (it uses --force-with-lease).',
+      parameters: {
+        type: 'object',
+        properties: {
+          remote: { type: 'string', description: 'Remote name, default the branch upstream remote' },
+          branch: { type: 'string', description: 'Branch name, default the current branch' },
+          set_upstream: { type: 'boolean', description: 'Also set the upstream (-u) when pushing, default true when no upstream exists' },
+          force: { type: 'boolean', description: 'Use --force-with-lease, default false' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'search_runs',
       description: 'Search previous agent run summaries in this project.',
       parameters: {
@@ -391,7 +451,7 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'self_check',
       description:
-        'Validate changes to MonthDev itself (the built-in self-hosted project): backend typecheck, isolated build, boot the changed backend as an isolated shadow instance on a temporary port and data dir and smoke-test /api/health, /api/projects and /api/agents, then build the frontend. scope=typecheck runs only the backend and frontend type checks (a fast regression pass), backend/frontend narrow the full pipeline to one side, all is the default. Use after editing this project, especially after Backend changes. It does not restart the running instance and may take 1-3 minutes.',
+        'Validate changes to MonthDev itself (the built-in self-hosted project): backend typecheck, isolated build, boot the changed backend as an isolated shadow instance on a temporary port and data dir and smoke-test /api/health, /api/projects and /api/agents, then build the frontend. scope=typecheck runs only the backend and frontend type checks (a fast regression pass), backend/frontend narrow the full pipeline to one side, all is the default. Optional checks: project-relative probe script paths run with node against the live shadow instance (env MD_BASE_URL, MD_PROJECT_ROOT, MD_BACKEND_DIR, MD_DIST_DIR); a non-zero exit code fails the check — use them to assert the changed logic, not just that the server boots. Use after editing this project, especially after Backend changes. It does not restart the running instance and may take 1-3 minutes.',
       parameters: {
         type: 'object',
         properties: {
@@ -399,7 +459,14 @@ export const TOOL_DEFS: Dict[] = [
             type: 'string',
             enum: ['all', 'backend', 'frontend', 'typecheck'],
             description:
-              'Which checks to run, default all; typecheck only runs backend + frontend type checks',
+              'Which checks to run, default all; typecheck only runs backend + frontend type checks; backend skips the frontend build',
+          },
+          checks: {
+            type: 'array',
+            maxItems: 8,
+            description:
+              'Optional project-relative .mjs/.js probe scripts run with node after the shadow instance is healthy; exit code 0 = pass. Env: MD_BASE_URL (shadow instance), MD_PROJECT_ROOT, MD_BACKEND_DIR, MD_DIST_DIR (isolated build output)',
+            items: { type: 'string' },
           },
         },
         required: [],
@@ -567,6 +634,9 @@ export const TOOL_META: Record<string, [string, string]> = {
   ask_user: ['question', '询问用户'],
   git_status: ['command', 'Git 状态'],
   git_diff: ['command', 'Git 差异'],
+  git_log: ['read', 'Git 历史'],
+  git_commit: ['command', 'Git 提交'],
+  git_push: ['command', 'Git 推送'],
   search_runs: ['search', '搜索历史运行'],
   update_acceptance: ['test', '更新验收项'],
   record_decision: ['read', '记录决策'],

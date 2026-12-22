@@ -4,6 +4,7 @@ import { ref } from 'vue'
 import { fetchSelfStatus, restartSelfBackend } from '../api/self'
 import { API_BASE, getErrorMessage } from '../api/client'
 import { useToastStore } from '../stores/toast'
+import { beginManualRestart, endManualRestart } from './backendRestartGuard'
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -34,6 +35,8 @@ export function useSelfBackendRestart(isSelfProject: () => boolean) {
     restartingBackend.value = true
     try {
       await restartSelfBackend()
+      // 重启期间全屏上锁，挡住页面操作；成功后整页刷新，遮罩随之消失
+      beginManualRestart()
       toast.info('后端正在重启（重新构建约需 10-60 秒），等待就绪…')
       // 重启包含 typecheck + build，给足时间，避免还没构建完就报超时
       const deadline = Date.now() + 120_000
@@ -56,8 +59,10 @@ export function useSelfBackendRestart(isSelfProject: () => boolean) {
         window.location.reload()
         return
       }
+      endManualRestart()
       toast.error('等待后端重启超时，请查看自举后端窗口日志')
     } catch (error) {
+      endManualRestart()
       toast.error(getErrorMessage(error))
     } finally {
       restartingBackend.value = false

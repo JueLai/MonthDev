@@ -5,7 +5,8 @@
  * 命令执行捕获 stdout/stderr，不经过 PTY。
  */
 
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { settings } from '../../config.js'
@@ -35,13 +36,14 @@ import type { AgentPermissions } from './registry.js'
 import { TOOL_DEFS, TOOL_META } from './toolDefs.js'
 import { ToolError } from './toolError.js'
 import {
+  applyPatchMatch,
   buildDiff,
   buildPatchMissHint,
   diffPreview,
-  normalizeNewlines,
-  occurrenceLineNumbers,
+  findPatchMatches,
   splitLines,
   textLines,
+  type PatchOccurrence,
 } from './toolsDiff.js'
 import {
   checkpointBeforeWrite,
@@ -297,6 +299,11 @@ const COMMAND_TOOLS = new Set([
 ])
 /** 联网工具 */
 const NETWORK_TOOLS = new Set(['web_search', 'web_fetch'])
+/**
+ * Git 写操作（提交 / 推送）：按 commands 开关收口，不随文件只读禁用，
+ * 这样只读的代码管理 Agent 仍可以提交与推送。
+ */
+const GIT_WRITE_TOOLS = new Set(['git_commit', 'git_push'])
 
 /**
  * Agent 权限执行：命令与联网工具按配置收口（写路径在写工具里单独校验）。
@@ -306,6 +313,9 @@ function permissionDenied(name: string, ctx: ToolContext): string {
   const permissions = ctx.permissions
   if (!permissions) return ''
   if (COMMAND_TOOLS.has(name) && (permissions.readonly || permissions.commands === 'deny')) {
+    return `当前 Agent 不允许执行命令（${name} 已禁用）`
+  }
+  if (GIT_WRITE_TOOLS.has(name) && permissions.commands === 'deny') {
     return `当前 Agent 不允许执行命令（${name} 已禁用）`
   }
   if (NETWORK_TOOLS.has(name) && !permissions.network) {
@@ -608,6 +618,7 @@ export async function executeTool(
       const glob = String(args.glob ?? '').trim()
       const matcher = glob ? globToRegExp(glob) : null
       const context = Math.max(0, Math.min(5, Math.round(Number(args.context ?? 0)) || 0))
+      const offset = Math.max(0, Math.round(Number(args.offset ?? 0)) || 0)
       const matches: Dict[] = []
       // 命中总数单独统计：超过返回上限后仍继续计数，让模型知道还有多少没显示
       let total = 0
@@ -616,7 +627,9 @@ export async function executeTool(
         startInfo.isDirectory() &&
         path.resolve(start) === path.resolve(ctx.root)
       // 兼容模型把 path 写成单个文件：只搜索该文件，而不是报目录不存在
-      const files = startInfo.isFile() ? [start] : walkFiles(start, selfRoot)
+      const files = startInfo.isFile() ? [start] : walkFiles(start, selfRoot).sort()
+      // 分页时前面的命中只需计数，不需要再拼上下文
+      const pageEnd = offset + SEARCH_MATCH_LIMIT
 
       for (const file of files) {
         if (matcher) {
@@ -638,28 +651,44 @@ export async function executeTool(
           const line = lines[index] as string
           if (!regex.test(line)) continue
           total += 1
-          if (matches.length >= SEARCH_MATCH_LIMIT) continue
-          const match: Dict = { path: relative, line: index + 1, text: line.trim().slice(0, 300) }
+          if (total <= offset || total > pageEnd) continue
+          // 保留行首缩进（只裁长度），命中行与本行在 window 里按源码顶序排列，行号自带
+          const clipped = line.length > 300 ? `${line.slice(0, 300)}…` : line
+          const match: Dict = { path: relative, line: index + 1, text: clipped }
           if (context > 0) {
-            match.before = lines
-              .slice(Math.max(0, index - context), index)
-              .map((item) => item.slice(0, 300))
-            match.after = lines
-              .slice(index + 1, index + 1 + context)
-              .map((item) => item.slice(0, 300))
+            const window: Dict[] = []
+            const from = Math.max(0, index - context)
+            const to = Math.min(lines.length - 1, index + context)
+            for (let cursor = from; cursor <= to; cursor += 1) {
+              const row = (lines[cursor] ?? '').slice(0, 300)
+              window.push(
+                cursor === index ? { line: cursor + 1, text: row, match: true } : { line: cursor + 1, text: row }
+              )
+            }
+            match.window = window
           }
           matches.push(match)
         }
         if (total >= SEARCH_MATCH_COUNT_LIMIT) break
       }
 
-      const truncated = total > matches.length
+      const truncated = total > offset + matches.length
+      const nextOffset = truncated ? offset + matches.length : null
       return toolOutcome({
-        result: { pattern, total, truncated, matches },
+        result: {
+          pattern,
+          total,
+          returned: matches.length,
+          offset,
+          truncated,
+          has_more: truncated,
+          ...(nextOffset === null ? {} : { next_offset: nextOffset }),
+          matches,
+        },
         tool,
         title,
         summary: truncated
-          ? `${pattern} · 显示 ${matches.length}/${total} 处（已截断，请缩小范围）`
+          ? `${pattern} · 第 ${offset + 1}-${offset + matches.length} 条，共 ${total} 处（has_more，用 offset=${nextOffset} 续读）`
           : `${pattern} · ${total} 处`,
         detail: { pattern, matches },
       })
@@ -710,40 +739,33 @@ export async function executeTool(
       })
       const old = readText(target)
       let content = old
-      let normalizedCount = 0
+      const failures: string[] = []
 
-      // 多处改动按顺序逐段应用到内存内容上，全部成功后才落盘，避免只改一半
+      // 多处改动逐段匹配，全部通过后才落盘；失败时一次性报出所有有问题的 hunk
       for (const [index, hunk] of hunks.entries()) {
         const label = many ? `第 ${index + 1} 处：` : ''
-        let needle = hunk.old_text
-        let occurrences = content.split(needle).length - 1
-        // 仅换行符风格不一致时自动按文件换行符归一化后再匹配
-        if (occurrences === 0) {
-          const eol: '\r\n' | '\n' = content.includes('\r\n') ? '\r\n' : '\n'
-          const candidate = normalizeNewlines(needle, eol)
-          if (candidate !== needle && content.split(candidate).length - 1 === 1) {
-            needle = candidate
-            occurrences = 1
-            normalizedCount += 1
-          }
-        }
-        if (occurrences === 0) {
+        const matches = findPatchMatches(content, hunk.old_text, 8)
+        if (matches.length === 0) {
           const hint = buildPatchMissHint(content, hunk.old_text)
-          throw new ToolError(
-            [
-              `${label}old_text 未在文件中找到。`,
-              ...(hint ? [hint] : []),
-              '请先 read_file 读取目标行，确认缩进、空行与精确内容后再缩小 old_text 重试；连续两次失败请换更小片段或改用 write_file。',
-            ].join('\n')
-          )
+          failures.push([`${label}old_text 未在文件中找到。`, ...(hint ? [hint] : [])].join('\n'))
+          continue
         }
-        if (occurrences > 1) {
-          const lines = occurrenceLineNumbers(content, needle, 8)
-          throw new ToolError(
-            `${label}old_text 出现 ${occurrences} 次（行：${lines.join('、')}${occurrences > lines.length ? ' 等' : ''}），必须唯一匹配。请补充上下文行使其唯一，或改用 write_file。`
+        if (matches.length > 1) {
+          const lines = matches.map((match) => match.line)
+          failures.push(
+            `${label}old_text 出现 ${matches.length}${matches.length >= 8 ? ' 次以上' : ' 次'}（行：${lines.join('、')}），必须唯一匹配，请补充上下文行使其唯一。`
           )
+          continue
         }
-        content = content.replace(needle, () => hunk.new_text)
+        content = applyPatchMatch(content, matches[0] as PatchOccurrence, hunk.new_text)
+      }
+      if (failures.length) {
+        throw new ToolError(
+          [
+            ...failures,
+            '请先 read_file 读取目标行，确认缩进、空行与精确内容后再缩小 old_text 重试；连续两次失败请改用 read_file 的 start_line/end_line 精确读取后小范围修改。',
+          ].join('\n')
+        )
       }
       if (content === old) throw new ToolError('补丁没有产生任何改动：old_text 与 new_text 相同')
 
@@ -759,7 +781,6 @@ export async function executeTool(
           additions,
           deletions,
           diff: diffPreview(diff),
-          ...(normalizedCount ? { note: `${normalizedCount} 处 old_text 的换行符已按文件风格自动归一化` } : {}),
         },
         tool,
         title,
@@ -1139,6 +1160,146 @@ export async function executeTool(
       })
     }
 
+    if (name === 'git_log') {
+      const limit = Math.max(1, Math.min(30, Math.round(Number(args.limit ?? 10)) || 10))
+      const target = String(args.path ?? '').trim()
+      const logArgs = ['log', `-${limit}`, '--date=short', '--pretty=%h%x1f%ad%x1f%an%x1f%s']
+      if (target) logArgs.push('--', relativePath(ctx.root, resolvePath(ctx.root, target)))
+
+      const [branchRun, upstreamRun, countRun, logRun] = await Promise.all([
+        gitRun(ctx, ['rev-parse', '--abbrev-ref', 'HEAD']),
+        gitRun(ctx, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']),
+        gitRun(ctx, ['rev-list', '--left-right', '--count', '@{u}...HEAD']),
+        gitRun(ctx, logArgs),
+      ])
+      if (logRun.exit_code !== 0) {
+        throw new ToolError(`git log 失败：${(logRun.stderr || logRun.stdout).trim().slice(0, 400)}`)
+      }
+      const branch = branchRun.stdout.trim()
+      const upstream = upstreamRun.exit_code === 0 ? upstreamRun.stdout.trim() : ''
+      // `--left-right --count @{u}...HEAD` 输出 “落后\t领先”
+      const counts = countRun.exit_code === 0 ? countRun.stdout.trim().split(/\s+/) : []
+      const behind = Number(counts[0] ?? 0) || 0
+      const ahead = Number(counts[1] ?? 0) || 0
+      const commits = splitLines(logRun.stdout)
+        .map((line) => line.split('\x1f'))
+        .filter((parts) => parts.length >= 4)
+        .map((parts) => ({
+          hash: parts[0] ?? '',
+          date: parts[1] ?? '',
+          author: parts[2] ?? '',
+          subject: (parts[3] ?? '').slice(0, 120),
+        }))
+      const output = [
+        `分支：${branch || '未知'}${upstream ? ` → ${upstream}` : '（无上游）'}`,
+        upstream ? `与上游差异：领先 ${ahead}，落后 ${behind}` : '',
+        ...commits.map((item) => `${item.hash} ${item.date} ${item.subject}（${item.author}）`),
+      ].filter(Boolean)
+      return toolOutcome({
+        result: { branch, upstream, ahead, behind, commits },
+        tool,
+        title,
+        summary: `${branch || '分支'} · ${commits.length} 条提交`,
+        detail: { command: logArgs.join(' '), output },
+      })
+    }
+
+    if (name === 'git_commit') {
+      const message = String(args.message ?? '').trim()
+      if (!message) throw new ToolError('message 不能为空')
+      const rawPaths = Array.isArray(args.paths) ? (args.paths as unknown[]) : []
+      const paths = rawPaths
+        .map((item) => String(item ?? '').trim())
+        .filter(Boolean)
+        .map((item) => relativePath(ctx.root, resolvePath(ctx.root, item)))
+        .filter(Boolean)
+        .slice(0, 50)
+
+      const addRun = await gitRun(ctx, paths.length ? ['add', '--', ...paths] : ['add', '-A'])
+      if (addRun.exit_code !== 0) {
+        throw new ToolError(`git add 失败：${(addRun.stderr || addRun.stdout).trim().slice(0, 400)}`)
+      }
+      const stagedRun = await gitRun(ctx, ['diff', '--cached', '--name-only'])
+      const files = splitLines(stagedRun.stdout)
+        .map((line) => line.trim())
+        .filter(Boolean)
+      if (!files.length) throw new ToolError('没有可提交的改动（暂存区为空）')
+
+      // 提交信息写临时文件走 git commit -F，彻底绕开 shell 引号与中文编码问题
+      const tempDir = mkdtempSync(path.join(tmpdir(), 'monthdev-commit-'))
+      try {
+        const messageFile = path.join(tempDir, 'message.txt')
+        writeFileSync(messageFile, message, 'utf8')
+        const commitRun = await gitRun(ctx, ['commit', '-F', messageFile], 60)
+        if (commitRun.exit_code !== 0) {
+          throw new ToolError(
+            `git commit 失败：${(commitRun.stderr || commitRun.stdout).trim().slice(0, 600)}（改动已暂存）`
+          )
+        }
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true })
+      }
+      const headRun = await gitRun(ctx, ['log', '-1', '--pretty=%h %s'])
+      const head = headRun.stdout.trim()
+      return toolOutcome({
+        result: { commit: head, files: files.slice(0, 60), file_count: files.length },
+        tool,
+        title,
+        summary: head || `已提交 ${files.length} 个文件`,
+        detail: {
+          command: 'git commit -F <message>',
+          output: [head, ...files.slice(0, 40).map((file) => `  ${file}`)],
+        },
+      })
+    }
+
+    if (name === 'git_push') {
+      const branchRun = await gitRun(ctx, ['rev-parse', '--abbrev-ref', 'HEAD'])
+      const current = branchRun.stdout.trim()
+      if (!current || current === 'HEAD') {
+        throw new ToolError('当前不在任何分支上，请先切到要推送的分支')
+      }
+      const branch = String(args.branch ?? '').trim() || current
+      const upstreamRun = await gitRun(ctx, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+      const upstream = upstreamRun.exit_code === 0 ? upstreamRun.stdout.trim() : ''
+      // 上游形如 github/main：拆成 remote 与分支名
+      const [upstreamRemote, upstreamBranch] = upstream.includes('/')
+        ? [upstream.slice(0, upstream.indexOf('/')), upstream.slice(upstream.indexOf('/') + 1)]
+        : ['', '']
+      const remote = String(args.remote ?? '').trim() || upstreamRemote
+      if (!remote) {
+        throw new ToolError('当前分支没有上游远程，请传 remote（可先用 git_status 查看分支）')
+      }
+      const setUpstream = args.set_upstream === false ? false : !upstream || upstreamBranch !== branch
+      const force = args.force === true
+
+      const beforeRun = await gitRun(ctx, ['rev-parse', '--short', `${remote}/${branch}`])
+      const before = beforeRun.exit_code === 0 ? beforeRun.stdout.trim() : ''
+      const pushArgs = ['push']
+      if (force) pushArgs.push('--force-with-lease')
+      if (setUpstream) pushArgs.push('-u')
+      pushArgs.push(remote, branch)
+
+      const pushRun = await gitRun(ctx, pushArgs, 120)
+      if (pushRun.exit_code !== 0) {
+        throw new ToolError(`git push 失败：${(pushRun.stderr || pushRun.stdout).trim().slice(0, 600)}`)
+      }
+      const afterRun = await gitRun(ctx, ['rev-parse', '--short', `${remote}/${branch}`])
+      const after = afterRun.exit_code === 0 ? afterRun.stdout.trim() : ''
+      const range = before && after ? `${before}..${after}` : after || ''
+      const output = [
+        `已推送：${remote}/${branch}${range ? ` ${range}` : ''}${force ? '（force-with-lease）' : ''}`,
+        ...textLines(pushRun.stderr || pushRun.stdout, 20),
+      ]
+      return toolOutcome({
+        result: { remote, branch, from: before, to: after, forced: force },
+        tool,
+        title,
+        summary: `${remote}/${branch}${range ? ` · ${range}` : ''}`,
+        detail: { command: pushArgs.join(' '), output },
+      })
+    }
+
     if (name === 'search_runs') {
       const { searchSummaries } = await import('./store.js')
       const query = String(args.query ?? '').trim()
@@ -1242,7 +1403,8 @@ export async function executeTool(
         rawScope === 'backend' || rawScope === 'frontend' || rawScope === 'typecheck'
           ? (rawScope as SelfCheckScope)
           : 'all'
-      const result = await runSelfCheck(ctx.root, { scope, signal: ctx.signal })
+      const checks = Array.isArray(args.checks) ? args.checks.map((item) => String(item ?? '')) : []
+      const result = await runSelfCheck(ctx.root, { scope, signal: ctx.signal, checks })
       const failed = result.steps.filter((step) => !step.ok)
       const output = result.steps.flatMap((step) => [
         `${step.ok ? '[通过]' : '[失败]'} ${step.name} · ${step.command}${step.timed_out ? ' · 超时' : ''}`,

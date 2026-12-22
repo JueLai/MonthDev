@@ -4,6 +4,18 @@ import { isDark } from '../../utils/theme'
 
 const WORD = 'MonthDev'
 
+const props = withDefaults(
+  defineProps<{
+    /** 强制字色（#rgb / #rrggbb）：盖过主题的 --text，浅色字在深色底上更醒目 */
+    ink?: string
+    /** 动画速度倍率：1 为原速，数值越大越慢 */
+    speed?: number
+    /** 字号上限（px）：默认 128；加大后像素字可以随容器一起变大 */
+    maxFontSize?: number
+  }>(),
+  { ink: '', speed: 1, maxFontSize: 128 },
+)
+
 interface PixelCell {
   x: number
   y: number
@@ -73,6 +85,7 @@ function readPalette() {
   textRgb = parseColor(styles.getPropertyValue('--text'), textRgb)
   accentRgb = parseColor(styles.getPropertyValue('--accent'), accentRgb)
   purpleRgb = parseColor(styles.getPropertyValue('--cat-purple'), purpleRgb)
+  if (props.ink) textRgb = parseColor(props.ink, textRgb)
 }
 
 /** 把文字栅格化成方块像素，首次出现自动播放一次，悬停时像素会逐列溶解、下落后重新聚合 */
@@ -87,7 +100,7 @@ function rebuild() {
   if (!measure) return
   measure.font = '700 100px Syne, "Inter", sans-serif'
   const baseWidth = measure.measureText(WORD).width || 1
-  const rawSize = Math.min(128, Math.max(40, (width * 0.92 * 100) / baseWidth))
+  const rawSize = Math.min(props.maxFontSize, Math.max(40, (width * 0.92 * 100) / baseWidth))
   const fontSize = Math.round(rawSize * (2 / 3))
 
   canvasWidth = width
@@ -146,6 +159,12 @@ const DELAY_MS = 680
 const RUN_MS = DELAY_MS + DISSOLVE_MS + HIDDEN_MS + REGATHER_MS + 60
 const AUTO_RUN_DELAY = 80
 
+/** 当前速度倍率：1 为原速 */
+function speedScale(): number {
+  const value = Number(props.speed)
+  return Number.isFinite(value) && value > 0 ? value : 1
+}
+
 function easeOutCubic(t: number) {
   const p = 1 - t
   return 1 - p * p * p
@@ -160,8 +179,14 @@ function drawFrame(now: number, snap = false) {
   const delta = lastFrame ? Math.min(48, Math.max(0, now - lastFrame)) : 16
   lastFrame = now
   const elapsed = now - runStart
+  // 速度倍率：所有阶段时长与延迟同比例拉长，动画整体变慢
+  const scale = speedScale()
+  const dissolveMs = DISSOLVE_MS * scale
+  const hiddenMs = HIDDEN_MS * scale
+  const regatherMs = REGATHER_MS * scale
+  const runMs = RUN_MS * scale
 
-  if (phase === 'run' && elapsed >= RUN_MS) phase = 'idle'
+  if (phase === 'run' && elapsed >= runMs) phase = 'idle'
 
   for (const cell of cells) {
     let x = 0
@@ -170,25 +195,25 @@ function drawFrame(now: number, snap = false) {
     let tint = 0
 
     if (phase === 'run') {
-      const delay = (cell.x / canvasWidth) * 420 + rand(cell.seed, 1) * 260
+      const delay = ((cell.x / canvasWidth) * 420 + rand(cell.seed, 1) * 260) * scale
       const local = elapsed - delay
 
-      if (local >= 0 && local < DISSOLVE_MS) {
+      if (local >= 0 && local < dissolveMs) {
         // 溶解：重力加速下落并平滑渐隐，同时染上品牌强调色
-        const p = local / DISSOLVE_MS
+        const p = local / dissolveMs
         const gravity = p * p
         x = (rand(cell.seed, 2) - 0.5) * 16 * gravity
         y = 26 * gravity
         alpha = 1 - gravity
         tint = p * 0.8
-      } else if (local >= DISSOLVE_MS && local < DISSOLVE_MS + HIDDEN_MS) {
+      } else if (local >= dissolveMs && local < dissolveMs + hiddenMs) {
         x = (rand(cell.seed, 2) - 0.5) * 16
         y = 26
         alpha = 0
         tint = 0.8
-      } else if (local >= DISSOLVE_MS + HIDDEN_MS && local < DISSOLVE_MS + HIDDEN_MS + REGATHER_MS) {
+      } else if (local >= dissolveMs + hiddenMs && local < dissolveMs + hiddenMs + regatherMs) {
         // 聚合：像素从上方缓缓落回原位并恢复文字颜色
-        const p = (local - DISSOLVE_MS - HIDDEN_MS) / REGATHER_MS
+        const p = (local - dissolveMs - hiddenMs) / regatherMs
         const e = easeOutCubic(p)
         x = (rand(cell.seed, 3) - 0.5) * 18 * (1 - e)
         y = -(8 + rand(cell.seed, 4) * 18) * (1 - e)
@@ -286,6 +311,11 @@ defineExpose({ play })
 watch(isDark, () => {
   rebuild()
 })
+
+watch(
+  () => [props.ink, props.speed, props.maxFontSize],
+  () => rebuild(),
+)
 
 onMounted(async () => {
   rebuild()

@@ -23,6 +23,7 @@ const OUTPUT_LIMIT = 4000
 const TYPE_CHECK_TIMEOUT = 180
 const BUILD_TIMEOUT = 180
 const FRONTEND_BUILD_TIMEOUT = 300
+const PROBE_TIMEOUT = 90
 const READY_TIMEOUT_MS = 35_000
 
 export type SelfCheckScope = 'all' | 'backend' | 'frontend' | 'typecheck'
@@ -57,6 +58,17 @@ function tail(text: string): string {
   const trimmed = text.trim()
   if (trimmed.length <= OUTPUT_LIMIT) return trimmed
   return `...[输出过长已截断]...\n${trimmed.slice(-OUTPUT_LIMIT)}`
+}
+
+/** 成功的步骤只保留尾部几行：构建日志（如 vite 的 chunk 列表）会淡化关键结论 */
+function keepTailLines(text: string, ok: boolean): string {
+  if (!ok) return tail(text)
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (lines.length <= 8) return tail(text)
+  return tail(lines.slice(-8).join('\n'))
 }
 
 function relativeDir(root: string, dir: string): string {
@@ -142,7 +154,7 @@ async function runStep(
     exit_code: result.exit_code,
     timed_out: result.timed_out,
     duration_ms: Math.trunc(performance.now() - started),
-    output: summarizeOutput(result.stdout, result.stderr).excerpt,
+    output: keepTailLines(summarizeOutput(result.stdout, result.stderr).excerpt, ok),
   }
 }
 
@@ -228,17 +240,97 @@ const SMOKE_CHECKS: SmokeCheck[] = [
   },
 ]
 
-/** 在临时数据目录 + 随机端口启动改后的后端并做接口冒烟。 */
+/** 单个探针脚本：项目内的相对路径，退出码非 0 即失败。 */
+function runProbeCheck(
+  root: string,
+  backendDir: string,
+  distDir: string,
+  base: string,
+  rawPath: string,
+  signal?: AbortSignal
+): Promise<SelfCheckStep> {
+  const started = performance.now()
+  const relative = String(rawPath ?? '').trim().replace(/\\/g, '/')
+  const name = `backend.check:${relative || '(空)'}`
+  const command = `node ${relative || '(空)'}`
+  const failed = (message: string): SelfCheckStep => ({
+    name,
+    dir: relativeDir(root, backendDir),
+    command,
+    ok: false,
+    exit_code: null,
+    timed_out: false,
+    duration_ms: Math.trunc(performance.now() - started),
+    output: message,
+  })
+
+  if (!relative || relative.startsWith('/') || relative.includes('..')) {
+    return Promise.resolve(failed('探针脚本必须是项目内的相对路径'))
+  }
+  const file = path.join(root, relative)
+  if (!existsSync(file)) return Promise.resolve(failed(`探针脚本不存在：${relative}`))
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    MD_BASE_URL: base,
+    MD_PROJECT_ROOT: root,
+    MD_BACKEND_DIR: backendDir,
+    MD_DIST_DIR: distDir,
+  }
+
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [file], {
+      cwd: root,
+      env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const chunks: string[] = []
+    child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk.toString('utf8')))
+    child.stderr?.on('data', (chunk: Buffer) => chunks.push(chunk.toString('utf8')))
+    let timedOut = false
+    const finish = (code: number | null, note = ''): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      const ok = code === 0 && !timedOut
+      const output = keepTailLines(`${chunks.join('')}${note}`, ok)
+      resolve({
+        name,
+        dir: relativeDir(root, backendDir),
+        command,
+        ok,
+        exit_code: timedOut ? null : code,
+        timed_out: timedOut,
+        duration_ms: Math.trunc(performance.now() - started),
+        output,
+      })
+    }
+    const onAbort = (): void => {
+      killTree(child.pid)
+    }
+    const timer = setTimeout(() => {
+      timedOut = true
+      killTree(child.pid)
+    }, PROBE_TIMEOUT * 1000)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    child.on('exit', (code) => finish(code))
+    child.on('error', (error) => finish(null, `\n启动探针失败：${error.message}`))
+  })
+}
+
+/** 在临时数据目录 + 随机端口启动改后的后端并做接口冒烟，健康后额外跑探针脚本。 */
 async function runShadowSmoke(
   root: string,
   backendDir: string,
   distDir: string,
-  signal?: AbortSignal
-): Promise<SelfCheckStep> {
+  signal?: AbortSignal,
+  checks: string[] = []
+): Promise<{ step: SelfCheckStep; probes: SelfCheckStep[] }> {
   const started = performance.now()
   const command = 'node .selfcheck-dist/index.js（临时数据目录 + 随机端口的影子实例）'
   const lines: string[] = []
   const logs: string[] = []
+  const probes: SelfCheckStep[] = []
   let tempRoot = ''
   let child: ChildProcess | null = null
   let exitCode: number | null = null
@@ -309,6 +401,17 @@ async function runShadowSmoke(
           if (!result.ok) allOk = false
           lines.push(`[${result.ok ? '通过' : '失败'}] ${check.name} · ${check.path} → ${result.detail}`)
         }
+        // 接口冒烟通过后，在同一个影子实例上跑附加探针脚本
+        if (allOk && checks.length) {
+          for (const item of checks) {
+            if (signal?.aborted) break
+            const probe = await runProbeCheck(root, backendDir, distDir, base, item, signal)
+            probes.push(probe)
+            lines.push(
+              `[${probe.ok ? '通过' : '失败'}] ${probe.name}${probe.timed_out ? ' · 超时' : ''}`
+            )
+          }
+        }
         ok = allOk
       }
     }
@@ -326,23 +429,27 @@ async function runShadowSmoke(
   }
 
   return {
-    name: 'backend.smoke',
-    dir: relativeDir(root, backendDir),
-    command,
-    ok,
-    exit_code: ok ? 0 : exitCode,
-    timed_out: timedOut,
-    duration_ms: Math.trunc(performance.now() - started),
-    output: tail(lines.join('\n')),
+    step: {
+      name: 'backend.smoke',
+      dir: relativeDir(root, backendDir),
+      command,
+      ok,
+      exit_code: ok ? 0 : exitCode,
+      timed_out: timedOut,
+      duration_ms: Math.trunc(performance.now() - started),
+      output: tail(lines.join('\n')),
+    },
+    probes,
   }
 }
 
 export async function runSelfCheck(
   root: string,
-  options: { scope?: SelfCheckScope; signal?: AbortSignal } = {}
+  options: { scope?: SelfCheckScope; signal?: AbortSignal; checks?: string[] } = {}
 ): Promise<SelfCheckResult> {
   const scope = options.scope ?? 'all'
   const signal = options.signal
+  const checks = (options.checks ?? []).map((item) => String(item ?? '').trim()).filter(Boolean).slice(0, 8)
   const repositoryRoot = path.resolve(root)
   const backendDir = path.join(repositoryRoot, 'Backend')
   const frontendDir = path.join(repositoryRoot, 'MonthDev')
@@ -380,7 +487,9 @@ export async function runSelfCheck(
         steps.push(build)
 
         if (build.ok && existsSync(path.join(distDir, 'index.js'))) {
-          steps.push(await runShadowSmoke(repositoryRoot, backendDir, distDir, signal))
+          const outcome = await runShadowSmoke(repositoryRoot, backendDir, distDir, signal, checks)
+          steps.push(outcome.step)
+          steps.push(...outcome.probes)
         }
       }
     }

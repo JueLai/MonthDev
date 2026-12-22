@@ -170,55 +170,148 @@ function buildUnifiedDiff(oldText: string, newText: string, file: string, contex
   return lines
 }
 
-function lineNumberOf(text: string, index: number): number {
-  let line = 1
-  for (let cursor = 0; cursor < index && cursor < text.length; cursor += 1) {
-    if (text.charCodeAt(cursor) === 10) line += 1
-  }
-  return line
+/** 按行切分并保留每行自己的行尾，供忽略行尾差异的补丁匹配使用。 */
+interface LineSlice {
+  text: string
+  eol: string
+  start: number
+  end: number
 }
 
-export function occurrenceLineNumbers(text: string, needle: string, limit = 8): number[] {
-  const lines: number[] = []
-  let from = 0
-  while (lines.length < limit) {
-    const index = text.indexOf(needle, from)
-    if (index === -1) break
-    lines.push(lineNumberOf(text, index))
-    from = index + Math.max(1, needle.length)
+function sliceLines(text: string): LineSlice[] {
+  const lines: LineSlice[] = []
+  const length = text.length
+  let cursor = 0
+  while (cursor < length) {
+    let index = cursor
+    while (index < length) {
+      const char = text.charCodeAt(index)
+      // \n \r \v \f：与 splitLines 保持同一套换行定义
+      if (char === 10 || char === 13 || char === 11 || char === 12) break
+      index += 1
+    }
+    const textEnd = index
+    let eol = ''
+    if (index < length) {
+      if (text.charCodeAt(index) === 13 && text.charCodeAt(index + 1) === 10) {
+        eol = '\r\n'
+        index += 2
+      } else {
+        eol = text[index] as string
+        index += 1
+      }
+    }
+    lines.push({ text: text.slice(cursor, textEnd), eol, start: cursor, end: index })
+    cursor = index
   }
   return lines
 }
 
-export function normalizeNewlines(text: string, eol: '\r\n' | '\n'): string {
-  return text.replace(/\r\n|\r|\n/g, '\n').replace(/\n/g, eol)
+export interface PatchOccurrence {
+  /** 命中位置的起始行号（1 基） */
+  line: number
+  /** 需要替换的区间 [start, end) */
+  start: number
+  end: number
+  /** 命中区段的行尾风格，写回 new_text 时沿用它 */
+  eol: string
 }
 
-/** 未匹配时给出文件中最接近 old_text 首行的位置与真实片段，帮助模型重新定位。 */
-export function buildPatchMissHint(fileText: string, oldText: string): string {
-  const fileLines = fileText.replace(/\r\n|\r/g, '\n').split('\n')
-  const oldLines = oldText
-    .replace(/\r\n|\r/g, '\n')
-    .split('\n')
-    .map((line) => line.trimEnd())
-  const anchor = oldLines.find((line) => line.trim().length > 0)?.trim() ?? ''
-  if (!anchor) return ''
-  const candidates: number[] = []
-  for (let index = 0; index < fileLines.length; index += 1) {
-    const line = (fileLines[index] ?? '').trimEnd()
-    if (line.trim() === anchor || line.trimEnd().endsWith(anchor) || line.includes(anchor)) {
-      candidates.push(index + 1)
-      if (candidates.length >= 3) break
+/**
+ * 忽略行尾差异，按行序列在文本里找出 old_text 的全部连续匹配。
+ * 文件里 CRLF 与 LF 混用时也能正确命中，而且不改变文件原有换行风格。
+ */
+export function findPatchMatches(text: string, oldText: string, limit = 8): PatchOccurrence[] {
+  const fileLines = sliceLines(text)
+  const needleText = oldText.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const trailingNewline = needleText.endsWith('\n')
+  const needleLines = needleText.split('\n')
+  if (trailingNewline) needleLines.pop()
+  const count = needleLines.length
+  if (!count || count > fileLines.length) return []
+
+  const fallbackEol = text.includes('\r\n') ? '\r\n' : '\n'
+  const result: PatchOccurrence[] = []
+  for (let index = 0; index + count <= fileLines.length; index += 1) {
+    let matched = true
+    for (let offset = 0; offset < count; offset += 1) {
+      if ((fileLines[index + offset] as LineSlice).text !== needleLines[offset]) {
+        matched = false
+        break
+      }
     }
+    if (!matched) continue
+    const first = fileLines[index] as LineSlice
+    const last = fileLines[index + count - 1] as LineSlice
+    result.push({
+      line: index + 1,
+      start: first.start,
+      // 旧文本带结尾换行时连行尾一起替换，否则只换到末行本体
+      end: trailingNewline ? last.end : last.start + last.text.length,
+      eol: first.eol || fallbackEol,
+    })
+    index += count - 1
+    if (result.length >= limit) break
   }
-  if (candidates.length === 0) return ''
-  return candidates
-    .map((lineNo) => {
-      const snippet = fileLines
-        .slice(lineNo - 1, lineNo - 1 + Math.min(Math.max(oldLines.length, 1), 4))
+  return result
+}
+
+/** 用 new_text 替换命中区段，new_text 内部行尾统一成命中区段原有的风格。 */
+export function applyPatchMatch(text: string, match: PatchOccurrence, newText: string): string {
+  const replacement = newText.replace(/\r\n|\r|\n/g, match.eol)
+  return text.slice(0, match.start) + replacement + text.slice(match.end)
+}
+
+/** 未匹配时按行相似度找出文件里最接近 old_text 的位置，并指出 old_text 里哪些行不符。 */
+export function buildPatchMissHint(fileText: string, oldText: string): string {
+  const fileLines = splitLines(fileText).map((line) => line.trimEnd())
+  const oldLines = splitLines(oldText).map((line) => line.trimEnd())
+  const keys = oldLines
+    .map((line, index) => ({ index, value: line.trim() }))
+    .filter((item) => item.value.length > 0)
+  if (!keys.length) return ''
+
+  const scores: Array<{ start: number; score: number }> = []
+  for (let start = 0; start < fileLines.length; start += 1) {
+    let score = 0
+    for (const key of keys) {
+      const line = fileLines[start + key.index]
+      if (line !== undefined && line.trim() === key.value) score += 1
+    }
+    if (score > 0) scores.push({ start, score })
+  }
+  if (!scores.length) return ''
+  scores.sort((left, right) => right.score - left.score || left.start - right.start)
+
+  // 只保留彼此不重叠的前 3 个候选
+  const top: Array<{ start: number; score: number }> = []
+  for (const item of scores) {
+    if (top.some((picked) => Math.abs(picked.start - item.start) < Math.max(oldLines.length, 1))) {
+      continue
+    }
+    top.push(item)
+    if (top.length >= 3) break
+  }
+
+  return top
+    .map((item) => {
+      const rows = fileLines.slice(item.start, item.start + Math.min(oldLines.length, 8))
+      const snippet = rows
+        .map((line, offset) => `${item.start + offset + 1} | ${line}`)
         .join('\n')
-        .slice(0, 240)
-      return `可能位置：第 ${lineNo} 行附近，文件实际内容：\n${snippet}`
+        .slice(0, 600)
+      const diffs: string[] = []
+      for (let index = 0; index < oldLines.length && diffs.length < 3; index += 1) {
+        const expected = (oldLines[index] ?? '').trim()
+        const actualLine = fileLines[item.start + index]
+        if ((actualLine ?? '').trim() === expected) continue
+        if (!expected && actualLine === undefined) continue
+        diffs.push(
+          `  第 ${index + 1} 行 old_text 为「${expected.slice(0, 80)}」，文件为「${(actualLine ?? '').trim().slice(0, 80)}」`
+        )
+      }
+      const head = `最相似位置：第 ${item.start + 1} 行（${item.score}/${keys.length} 行匹配），文件实际内容：\n${snippet}`
+      return diffs.length ? `${head}\nold_text 中不符的行：\n${diffs.join('\n')}` : head
     })
     .join('\n')
 }
