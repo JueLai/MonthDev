@@ -185,9 +185,9 @@ const MAIN_AGENT_DEFS: Record<
   april: {
     role: '文档',
     color: 'purple',
-    description: '围绕 docs 目录编写与维护文档，对代码只读。',
+    description: '围绕 docs 目录与 README 编写与维护文档，对代码只读。',
     system_prompt:
-      '你负责项目文档。只改写 docs/ 目录下的文档文件，代码目录保持只读，需要修改代码时说明原因并交给 Coding Agent。\n' +
+      '你负责项目文档。只改写 docs/ 目录下的文档文件与仓库根的 README（README.md），代码目录保持只读，需要修改代码时说明原因并交给 Coding Agent。\n' +
       '写作前先阅读相关代码与现有文档，确保描述与实现一致；保持原有写作风格与目录结构，改动要克制。\n' +
       '回答用中文：先给结论，再列出改动与依据。',
     tools: [
@@ -197,7 +197,7 @@ const MAIN_AGENT_DEFS: Record<
       'todo_write',
       ...WEB_TOOLS,
     ],
-    permissions: { readonly: false, write_paths: ['docs/'], commands: 'deny', network: true },
+    permissions: { readonly: false, write_paths: ['docs/', 'README.md'], commands: 'deny', network: true },
   },
   may: {
     role: '代码管理',
@@ -243,6 +243,7 @@ const MAIN_AGENT_DEFS: Record<
     tools: [
       ...READ_TOOLS,
       ...WRITE_TOOLS,
+      'create_project_script',
       ...TERMINAL_TOOLS,
       'ask_user',
       'search_runs',

@@ -122,6 +122,37 @@ export const TOOL_DEFS: Dict[] = [
   {
     type: 'function',
     function: {
+      name: 'create_project_script',
+      description:
+        'Add a script entry to the project control panel (the 脚本 card). kind=file references a local script file inside the project (give path, e.g. scripts/start.ps1); kind=custom stores an inline command (give command, e.g. npm run dev). Entries are stored in .monthdev/scripts.json and can be run from the control panel. For kind=file the script file must already exist, so create it first with write_file when it is missing. Returns the created script and the full script list.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: {
+            type: 'string',
+            description: 'Display name shown in the control panel, e.g. 启动前端',
+          },
+          kind: {
+            type: 'string',
+            enum: ['file', 'custom'],
+            description: "'file' = local script file inside the project, 'custom' = inline command",
+          },
+          path: {
+            type: 'string',
+            description: "Project-relative script file path, required when kind='file', e.g. scripts/start.ps1",
+          },
+          command: {
+            type: 'string',
+            description: "Command line, required when kind='custom', e.g. npm run dev",
+          },
+        },
+        required: ['name', 'kind'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'run_command',
       description:
         'Run a one-shot shell command and capture stdout/stderr (decoded as UTF-8, with GBK fallback). On Windows the shell is Windows PowerShell 5.1: it has no `&&` or `||`, so separate statements with `;` or `if ($?) { ... }`; check native exit codes with $LASTEXITCODE. Do not use it for services or interactive programs.',
@@ -520,6 +551,7 @@ export const TOOL_META: Record<string, [string, string]> = {
   write_file: ['write', '写入文件'],
   apply_patch: ['write', '修改文件'],
   delete_file: ['delete', '删除文件'],
+  create_project_script: ['write', '创建脚本'],
   run_command: ['command', '执行命令'],
   create_terminal: ['command', '创建终端'],
   run_in_terminal: ['command', '终端执行'],

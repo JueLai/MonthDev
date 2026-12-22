@@ -35,6 +35,7 @@ import {
   type AiChatSkill,
   type AiChatSkillRef,
   type AiModelConfig,
+  type AiChatScope,
   type CreateAiModelInput,
   type UpdateAiModelInput,
 } from '../api/aiChat'
@@ -107,14 +108,37 @@ function writeRecord(key: string, value: Record<string, string>) {
   }
 }
 
-function draftKey(projectId: string): string {
-  return `draft:${projectId}`
+/** 只改本地映射里的一个键，免得代码页与文档页两个 store 互相覆盖 */
+function writeMapEntry(key: string, slotKey: string, value: string) {
+  const current = readStringMap(key)
+  if (value) current[slotKey] = value
+  else delete current[slotKey]
+  writeRecord(key, current)
 }
 
+function draftPrefix(): string {
+  return 'draft:'
+}
 
-export const useAiChatStore = defineStore('aiChat', () => {
-  const models = ref<AiModelConfig[]>([])
-  const selectedModelId = ref(readModel())
+/** 模型连接与选中项：两个页面共用同一份（全局配置，不按归属隔离） */
+const sharedModels = ref<AiModelConfig[]>([])
+const sharedSelectedModelId = ref(readModel())
+
+/** 生成一份按归属（代码页 / 文档页）隔离的 AI 对话 store。 */
+function createAiChatStore(storeId: string, scope: AiChatScope) {
+  return defineStore(storeId, () => {
+    /** 状态键：文档页与代码页各自一套会话、草稿与运行状态 */
+    const slot = (projectId: string): string =>
+      scope === 'docs' ? `${projectId}::docs` : projectId
+    const unslot = (key: string): string =>
+      scope === 'docs' && key.endsWith('::docs') ? key.slice(0, -'::docs'.length) : key
+    /** 草稿会话键：未落库的新对话按归属分开存 */
+    const draftKey = (projectId: string): string => `${draftPrefix()}${slot(projectId)}`
+    /** 热更新时挂在 hot.data 上的键名：两个 store 不能互相覆盖 */
+    const hotKey = (name: string): string => (scope === 'docs' ? `${name}Docs` : name)
+
+    const models = sharedModels
+    const selectedModelId = sharedSelectedModelId
   const sessions = ref<Record<string, AiChatSession[]>>({})
   const skills = ref<Record<string, AiChatSkill[]>>({})
   const activeSessionIds = ref<Record<string, string>>(readStringMap(ACTIVE_SESSIONS_KEY))
@@ -138,8 +162,10 @@ export const useAiChatStore = defineStore('aiChat', () => {
   // 热更新会重新执行 setup：运行表挂到 hot.data 上，旧流的 controller 才不会丢
   // （新 store 起来后立刻中断旧流，再按会话重新续接，见 reconnectAfterHmr）
   const runRegistry: { list: ActiveRun[] } =
-    (import.meta.hot?.data.aiChatRuns as { list: ActiveRun[] } | undefined) ?? { list: [] }
-  if (import.meta.hot) import.meta.hot.data.aiChatRuns = runRegistry
+    (import.meta.hot?.data[hotKey('aiChatRuns')] as { list: ActiveRun[] } | undefined) ?? {
+      list: [],
+    }
+  if (import.meta.hot) import.meta.hot.data[hotKey('aiChatRuns')] = runRegistry
   const activeRuns = shallowRef<ActiveRun[]>([...runRegistry.list])
   /** 上一份 store 实例遗留的运行：连接已作废，中断后按会话重新续接 */
   const inheritedRuns = [...runRegistry.list]
@@ -156,12 +182,12 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   // 会话级事件订阅表：热更新后旧连接作废并重新订阅（见下方 syncSessionWatches）
   const sessionWatches: Record<string, { sessionId: string; controller: AbortController }> =
-    (import.meta.hot?.data.aiChatSessionWatches as
+    (import.meta.hot?.data[hotKey('aiChatSessionWatches')] as
       | Record<string, { sessionId: string; controller: AbortController }>
       | undefined) ?? {}
   for (const entry of Object.values(sessionWatches)) entry.controller.abort()
   for (const key of Object.keys(sessionWatches)) delete sessionWatches[key]
-  if (import.meta.hot) import.meta.hot.data.aiChatSessionWatches = sessionWatches
+  if (import.meta.hot) import.meta.hot.data[hotKey('aiChatSessionWatches')] = sessionWatches
 
   function selectModel(modelId: string) {
     selectedModelId.value = modelId
@@ -219,21 +245,21 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
 
   function mode(projectId: string): AiChatMode {
-    return modes.value[projectId] ?? 'agent'
+    return modes.value[slot(projectId)] ?? 'agent'
   }
 
   function setMode(projectId: string, value: AiChatMode) {
-    modes.value = { ...modes.value, [projectId]: value }
-    writeRecord(MODES_KEY, modes.value)
+    modes.value = { ...modes.value, [slot(projectId)]: value }
+    writeMapEntry(MODES_KEY, slot(projectId), value)
   }
 
   function approvalMode(projectId: string): AiApprovalMode {
-    return approvalModes.value[projectId] ?? 'ask'
+    return approvalModes.value[slot(projectId)] ?? 'ask'
   }
 
   function setApprovalMode(projectId: string, value: AiApprovalMode) {
-    approvalModes.value = { ...approvalModes.value, [projectId]: value }
-    writeRecord(APPROVAL_MODES_KEY, approvalModes.value)
+    approvalModes.value = { ...approvalModes.value, [slot(projectId)]: value }
+    writeMapEntry(APPROVAL_MODES_KEY, slot(projectId), value)
   }
 
   // ------------------------------------------------------------ 技能
@@ -241,22 +267,22 @@ export const useAiChatStore = defineStore('aiChat', () => {
   /** 拉取项目可用技能，供输入框 / 菜单使用 */
   async function loadSkills(projectId: string): Promise<AiChatSkill[]> {
     const list = await listAiChatSkills(projectId)
-    skills.value = { ...skills.value, [projectId]: list }
+    skills.value = { ...skills.value, [slot(projectId)]: list }
     return list
   }
 
   function projectSkills(projectId: string): AiChatSkill[] {
-    return skills.value[projectId] ?? []
+    return skills.value[slot(projectId)] ?? []
   }
 
   // ------------------------------------------------------------ 会话
 
   function sessionList(projectId: string): AiChatSession[] {
-    return sessions.value[projectId] ?? []
+    return sessions.value[slot(projectId)] ?? []
   }
 
   function activeSessionId(projectId: string): string {
-    return activeSessionIds.value[projectId] ?? ''
+    return activeSessionIds.value[slot(projectId)] ?? ''
   }
 
   function currentKey(projectId: string): string {
@@ -269,8 +295,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
 
   function setActiveSession(projectId: string, sessionId: string) {
-    activeSessionIds.value = { ...activeSessionIds.value, [projectId]: sessionId }
-    writeRecord(ACTIVE_SESSIONS_KEY, activeSessionIds.value)
+    activeSessionIds.value = { ...activeSessionIds.value, [slot(projectId)]: sessionId }
+    writeMapEntry(ACTIVE_SESSIONS_KEY, slot(projectId), sessionId)
   }
 
   function clearDraft(projectId: string) {
@@ -322,8 +348,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
 
   async function refreshSessions(projectId: string): Promise<AiChatSession[]> {
-    const list = sortSessions(await listAiChatSessions(projectId))
-    sessions.value = { ...sessions.value, [projectId]: list }
+    const list = sortSessions(await listAiChatSessions(projectId, scope))
+    sessions.value = { ...sessions.value, [slot(projectId)]: list }
     return list
   }
 
@@ -369,7 +395,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const updated = await renameAiChatSession(sessionId, title)
     sessions.value = {
       ...sessions.value,
-      [projectId]: sortSessions(
+      [slot(projectId)]: sortSessions(
         sessionList(projectId).map((item) =>
           item.id === sessionId ? { ...item, ...updated } : item,
         ),
@@ -382,7 +408,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const updated = await setAiChatSessionPinned(sessionId, pinned)
     sessions.value = {
       ...sessions.value,
-      [projectId]: sortSessions(
+      [slot(projectId)]: sortSessions(
         sessionList(projectId).map((item) =>
           item.id === sessionId ? { ...item, ...updated } : item,
         ),
@@ -395,7 +421,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     if (isKeyBusy(sessionId)) return
     await deleteAiChatSession(sessionId)
     const next = sessionList(projectId).filter((item) => item.id !== sessionId)
-    sessions.value = { ...sessions.value, [projectId]: next }
+    sessions.value = { ...sessions.value, [slot(projectId)]: next }
 
     const nextChats = { ...chats.value }
     delete nextChats[sessionId]
@@ -869,9 +895,10 @@ export const useAiChatStore = defineStore('aiChat', () => {
   const SESSION_WATCH_RETRY_MS = 3000
 
   function stopSessionWatch(projectId: string) {
-    const current = sessionWatches[projectId]
+    const watchKey = slot(projectId)
+    const current = sessionWatches[watchKey]
     if (!current) return
-    delete sessionWatches[projectId]
+    delete sessionWatches[watchKey]
     current.controller.abort()
   }
 
@@ -882,15 +909,16 @@ export const useAiChatStore = defineStore('aiChat', () => {
   function startSessionWatch(projectId: string, sessionId: string) {
     stopSessionWatch(projectId)
     if (!sessionId) return
+    const watchKey = slot(projectId)
     const controller = new AbortController()
     const entry = { sessionId, controller }
-    sessionWatches[projectId] = entry
+    sessionWatches[watchKey] = entry
     const retry = () => {
       // 已被主动停止或切换了会话就不再重连
-      if (sessionWatches[projectId] !== entry) return
-      delete sessionWatches[projectId]
+      if (sessionWatches[watchKey] !== entry) return
+      delete sessionWatches[watchKey]
       window.setTimeout(() => {
-        if (sessionWatches[projectId]) return
+        if (sessionWatches[watchKey]) return
         if (activeSessionId(projectId) !== sessionId) return
         startSessionWatch(projectId, sessionId)
       }, SESSION_WATCH_RETRY_MS)
@@ -898,7 +926,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     void streamAiChatSessionEvents(
       sessionId,
       (event) => {
-        if (sessionWatches[projectId] !== entry) return
+        if (sessionWatches[watchKey] !== entry) return
         handleSessionEvent(projectId, sessionId, event)
       },
       controller.signal,
@@ -936,13 +964,13 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   /** 只给已经打开过会话列表的项目保持订阅，并把订阅跟到当前会话上。 */
   function syncSessionWatches() {
-    const loaded = new Set(Object.keys(sessions.value))
-    for (const projectId of Object.keys(sessionWatches)) {
-      if (!loaded.has(projectId)) stopSessionWatch(projectId)
+    const loaded = new Set(Object.keys(sessions.value).map(unslot))
+    for (const key of Object.keys(sessionWatches)) {
+      if (!loaded.has(unslot(key))) stopSessionWatch(unslot(key))
     }
     for (const projectId of loaded) {
       const sessionId = activeSessionId(projectId)
-      if (sessionWatches[projectId]?.sessionId === sessionId) continue
+      if (sessionWatches[slot(projectId)]?.sessionId === sessionId) continue
       startSessionWatch(projectId, sessionId)
     }
   }
@@ -960,15 +988,19 @@ export const useAiChatStore = defineStore('aiChat', () => {
 
   /** 对账定时器挂到 hot.data：热更新后清掉上一份实例的定时器 */
   const reconcileWatch: { timer: number } =
-    (import.meta.hot?.data.aiChatReconcileWatch as { timer: number } | undefined) ?? { timer: 0 }
-  if (import.meta.hot) import.meta.hot.data.aiChatReconcileWatch = reconcileWatch
+    (import.meta.hot?.data[hotKey('aiChatReconcileWatch')] as { timer: number } | undefined) ?? {
+      timer: 0,
+    }
+  if (import.meta.hot) import.meta.hot.data[hotKey('aiChatReconcileWatch')] = reconcileWatch
   if (reconcileWatch.timer) window.clearInterval(reconcileWatch.timer)
   reconcileWatch.timer = 0
 
   /** 对话面板是否打开：关着的时候不轮询，免得白费请求 */
   const panelWatch: { open: boolean } =
-    (import.meta.hot?.data.aiChatPanelWatch as { open: boolean } | undefined) ?? { open: false }
-  if (import.meta.hot) import.meta.hot.data.aiChatPanelWatch = panelWatch
+    (import.meta.hot?.data[hotKey('aiChatPanelWatch')] as { open: boolean } | undefined) ?? {
+      open: false,
+    }
+  if (import.meta.hot) import.meta.hot.data[hotKey('aiChatPanelWatch')] = panelWatch
 
   function setPanelOpen(open: boolean): void {
     panelWatch.open = open
@@ -996,7 +1028,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
     if (reconciling || !panelWatch.open || document.visibilityState === 'hidden') return
     reconciling = true
     try {
-      for (const projectId of Object.keys(sessions.value)) {
+      for (const key of Object.keys(sessions.value)) {
+        // sessions 的键带了归属前缀，还原成真实项目 ID 再调接口
+        const projectId = unslot(key)
         const sessionId = activeSessionId(projectId)
         if (!sessionId) continue
         // 本地已经有流在跑时由该流自己收尾（空闲超时后走续接），这里不插手
@@ -1134,6 +1168,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
           approval_mode: approvalMode(projectId),
           model_id: modelId,
           session_id: sessionId,
+          scope,
           ...(skill ? { skill_id: skill.id } : {}),
           ...(activeFile ? { active_file: activeFile } : {}),
           ...(editServerId ? { edit_message_id: editServerId } : {}),
@@ -1223,6 +1258,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
           approval_mode: approvalMode(projectId),
           model_id: modelId,
           session_id: sessionId,
+          scope,
           ...(skillId ? { skill_id: skillId } : {}),
           ...(activeFile ? { active_file: activeFile } : {}),
         },
@@ -1391,10 +1427,16 @@ export const useAiChatStore = defineStore('aiChat', () => {
     stop,
     approve,
     answerQuestion,
-    reconnectAfterHmr,
-    stopSessionWatch,
-  }
-})
+      reconnectAfterHmr,
+      stopSessionWatch,
+    }
+  })
+}
+
+/** 代码页 AI 助手 store（July） */
+export const useAiChatStore = createAiChatStore('aiChat', 'code')
+/** 文档页 AI 助手 store（四月）：与代码页的会话、草稿、运行状态完全隔离 */
+export const useDocsAiChatStore = createAiChatStore('aiChatDocs', 'docs')
 
 if (import.meta.hot) {
   import.meta.hot.accept(acceptHMRUpdate(useAiChatStore, import.meta.hot))

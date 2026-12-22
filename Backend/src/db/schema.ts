@@ -246,7 +246,7 @@ export const agentRunSummaries = sqliteTable(
   ]
 )
 
-/** 代码页 AI 对话的会话元数据。 */
+/** AI 对话的会话元数据：scope 区分代码页（code）与文档页（docs）。 */
 export const aiChatSessions = sqliteTable(
   'ai_chat_sessions',
   {
@@ -254,6 +254,7 @@ export const aiChatSessions = sqliteTable(
     projectId: text('project_id')
       .notNull()
       .references(() => projects.id, { onDelete: 'cascade' }),
+    scope: text('scope').notNull().default('code'),
     title: text('title').notNull().default(''),
     modelId: text('model_id').notNull().default(''),
     mode: text('mode').notNull().default('agent'),

@@ -10,6 +10,7 @@ import {
   getAiChatDraft,
   saveAiChatDraft,
   type AiChatReference,
+  type AiChatScope,
   type AiChatSkillRef,
 } from '../api/aiChat'
 
@@ -24,6 +25,8 @@ export interface ChatDraftSnapshot {
 export interface ChatDraftBinding {
   /** 当前项目 ID */
   projectId: () => string
+  /** 草稿归属：文档页传 docs，未落库新对话的草稿与代码页分开存 */
+  scope?: () => AiChatScope
   /** 当前会话键：空串表示未落库的新对话 */
   sessionKey: () => string
   /** 这些来源变化时触发保存（文本、引用、技能、图片） */
@@ -77,7 +80,11 @@ export function useChatDraft(binding: ChatDraftBinding) {
   let loadingSlot = ''
 
   function slot(projectId: string, key: string): string {
-    return `${projectId}::${key}`
+    return `${currentScope()}:${projectId}::${key}`
+  }
+
+  function currentScope(): AiChatScope {
+    return binding.scope?.() ?? 'code'
   }
 
   function stopTimer() {
@@ -116,6 +123,7 @@ export function useChatDraft(binding: ChatDraftBinding) {
     try {
       await saveAiChatDraft(job.projectId, {
         session_id: job.key,
+        scope: currentScope(),
         content: job.snapshot.content,
         references: job.snapshot.references,
         skill: job.snapshot.skill,
@@ -139,7 +147,7 @@ export function useChatDraft(binding: ChatDraftBinding) {
 
     let draft: Awaited<ReturnType<typeof getAiChatDraft>>
     try {
-      draft = await getAiChatDraft(projectId, key)
+      draft = await getAiChatDraft(projectId, key, currentScope())
     } catch {
       return
     }
@@ -195,7 +203,7 @@ export function useChatDraft(binding: ChatDraftBinding) {
     saved.set(id, signature(emptyDraftSnapshot()))
     savedImages.delete(id)
     try {
-      await clearAiChatDraft(projectId, key)
+      await clearAiChatDraft(projectId, key, currentScope())
     } catch {
       saved.delete(id)
     }

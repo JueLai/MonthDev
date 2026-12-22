@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Pencil, Play, Plus, RefreshCw, ScrollText, Trash2 } from 'lucide-vue-next'
 import ControlCard from './ControlCard.vue'
+import ScriptFilePickerDialog from './ScriptFilePickerDialog.vue'
 import UiButton from '../ui/UiButton.vue'
 import UiConfirmDialog from '../ui/UiConfirmDialog.vue'
 import UiDialog from '../ui/UiDialog.vue'
@@ -15,6 +16,7 @@ import {
   updateProjectScript,
   type ProjectScript,
 } from '../../api/projectPanel'
+import { useEditorStore } from '../../stores/editor'
 import { useTerminalStore } from '../../stores/terminal'
 import { useToastStore } from '../../stores/toast'
 
@@ -26,12 +28,14 @@ const emit = defineEmits<{
   (e: 'open-file', path: string): void
 }>()
 
+const editor = useEditorStore()
 const terminal = useTerminalStore()
 const toast = useToastStore()
 
 const scripts = ref<ProjectScript[]>([])
 const loading = ref(false)
 const editorOpen = ref(false)
+const filePickerOpen = ref(false)
 const editingId = ref('')
 const formName = ref('')
 const formKind = ref<'file' | 'custom'>('custom')
@@ -52,6 +56,11 @@ const kindValue = computed({
   set: (value: string) => {
     formKind.value = value === 'file' ? 'file' : 'custom'
   },
+})
+
+/** 选择「本地脚本文件」时直接弹出目录树，让用户从项目里挑文件 */
+watch(formKind, (kind) => {
+  if (kind === 'file' && editorOpen.value) filePickerOpen.value = true
 })
 
 const KIND_LABELS: Record<ProjectScript['kind'], string> = {
@@ -94,6 +103,15 @@ function resetForm() {
   formKind.value = 'custom'
   formPath.value = ''
   formCommand.value = ''
+  filePickerOpen.value = false
+}
+
+function openFilePicker() {
+  filePickerOpen.value = true
+}
+
+function pickScriptFile(path: string) {
+  formPath.value = path
 }
 
 function openCreate() {
@@ -111,6 +129,7 @@ function openEdit(script: ProjectScript) {
   formName.value = script.name
   formKind.value = 'custom'
   formPath.value = ''
+  filePickerOpen.value = false
   formCommand.value = script.command
   editorOpen.value = true
 }
@@ -167,6 +186,23 @@ watch(
   () => props.projectId,
   () => void load(),
 )
+
+// AI 对话、终端等外部来源改写项目文件（如 .monthdev/scripts.json）后自动重拉脚本列表
+let reloadTimer: ReturnType<typeof setTimeout> | null = null
+watch(
+  () => editor.treeRevision,
+  () => {
+    if (reloadTimer) clearTimeout(reloadTimer)
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null
+      void load()
+    }, 300)
+  },
+)
+
+onBeforeUnmount(() => {
+  if (reloadTimer) clearTimeout(reloadTimer)
+})
 </script>
 
 <template>
@@ -238,10 +274,15 @@ watch(
         <span class="script-form__label">类型</span>
         <UiSelect v-model="kindValue" :options="KIND_OPTIONS" :disabled="Boolean(editingId)" />
       </label>
-      <label v-if="formKind === 'file'" class="script-form__field">
+      <div v-if="formKind === 'file'" class="script-form__field">
         <span class="script-form__label">脚本文件</span>
-        <UiInput v-model="formPath" placeholder="项目内路径，例如 scripts/start.ps1" />
-      </label>
+        <div class="script-form__picker">
+          <UiInput v-model="formPath" placeholder="项目内路径，例如 scripts/start.ps1" />
+          <UiButton variant="ghost" size="sm" title="从目录树选择" @click="openFilePicker">
+            选择文件
+          </UiButton>
+        </div>
+      </div>
       <label v-else class="script-form__field">
         <span class="script-form__label">命令</span>
         <UiInput v-model="formCommand" placeholder="例如 npm run dev" />
@@ -254,6 +295,13 @@ watch(
       </UiButton>
     </template>
   </UiDialog>
+
+  <ScriptFilePickerDialog
+    v-model:visible="filePickerOpen"
+    :project-id="projectId"
+    :selected="formPath"
+    @select="pickScriptFile"
+  />
 
   <UiConfirmDialog
     v-model:visible="deleteVisible"
@@ -412,6 +460,12 @@ watch(
 .script-form__label {
   color: var(--text-subtle);
   font-size: 11px;
+}
+
+.script-form__picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {

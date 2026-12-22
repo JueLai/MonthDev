@@ -71,12 +71,16 @@ const ReferenceSchema = z.object({
   content: z.string().max(20_000).optional(),
 })
 
+const ScopeSchema = z.enum(['code', 'docs'])
+
 const ChatSchema = z.object({
   message: z.string(),
   images: z.array(ImageSchema).max(6).default([]),
   references: z.array(ReferenceSchema).max(20).default([]),
   mode: z.enum(['agent', 'chat']).default('agent'),
   approval_mode: z.enum(['auto', 'ask']).default('ask'),
+  /** 发起页：code = 代码页（July），docs = 文档页（四月） */
+  scope: ScopeSchema.default('code'),
   model_id: z.string().default(''),
   session_id: z.string().max(64).default(''),
   skill_id: z.string().max(200).default(''),
@@ -94,6 +98,7 @@ const SessionCreateSchema = z.object({
   model_id: z.string().max(120).optional(),
   mode: z.enum(['agent', 'chat']).optional(),
   approval_mode: z.enum(['auto', 'ask']).optional(),
+  scope: ScopeSchema.optional(),
 })
 
 const SessionPatchSchema = z.object({
@@ -118,6 +123,7 @@ const DraftSkillSchema = z.object({
 /** 输入框草稿：images 不传表示图片未变（沿用服务端已有附件） */
 const DraftSchema = z.object({
   session_id: z.string().max(64).default(''),
+  scope: ScopeSchema.default('code'),
   content: z.string().max(200_000).default(''),
   references: z.array(ReferenceSchema).max(20).default([]),
   skill: DraftSkillSchema.nullable().optional(),
@@ -219,7 +225,8 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/projects/:projectId/chat/sessions', async (request) => {
     const { projectId } = request.params as { projectId: string }
-    return chatSessions.listSessions(projectId)
+    const query = request.query as { scope?: string }
+    return chatSessions.listSessions(projectId, query?.scope === 'docs' ? 'docs' : 'code')
   })
 
   app.post('/projects/:projectId/chat/sessions', async (request, reply) => {
@@ -231,8 +238,12 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
   // 输入框草稿：按会话持久化文本、引用、技能与图片（session_id 为空表示未落库的新对话）
   app.get('/projects/:projectId/chat/draft', async (request) => {
     const { projectId } = request.params as { projectId: string }
-    const query = request.query as { session_id?: string }
-    return chatDrafts.getDraft(projectId, String(query?.session_id ?? ''))
+    const query = request.query as { session_id?: string; scope?: string }
+    return chatDrafts.getDraft(
+      projectId,
+      String(query?.session_id ?? ''),
+      query?.scope === 'docs' ? 'docs' : 'code'
+    )
   })
 
   app.put('/projects/:projectId/chat/draft', async (request) => {
@@ -243,8 +254,12 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
 
   app.delete('/projects/:projectId/chat/draft', async (request, reply) => {
     const { projectId } = request.params as { projectId: string }
-    const query = request.query as { session_id?: string }
-    chatDrafts.clearDraft(projectId, String(query?.session_id ?? ''))
+    const query = request.query as { session_id?: string; scope?: string }
+    chatDrafts.clearDraft(
+      projectId,
+      String(query?.session_id ?? ''),
+      query?.scope === 'docs' ? 'docs' : 'code'
+    )
     return reply.code(204).send()
   })
 

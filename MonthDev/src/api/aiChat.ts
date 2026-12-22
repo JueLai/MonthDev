@@ -65,6 +65,8 @@ export type UpdateAiModelInput = Partial<AiModelOptions> & {
 
 export type AiChatMode = 'agent' | 'chat'
 export type AiApprovalMode = 'auto' | 'ask'
+/** 对话归属：code = 代码页（July），docs = 文档页（四月） */
+export type AiChatScope = 'code' | 'docs'
 export type AiChatMessageStatus = 'streaming' | 'done' | 'error' | 'stopped'
 
 export interface AiChatAttachment {
@@ -78,6 +80,7 @@ export interface AiChatAttachment {
 export interface AiChatSession {
   id: string
   project_id: string
+  scope: AiChatScope
   title: string
   model_id: string
   mode: AiChatMode
@@ -127,6 +130,7 @@ export interface CreateAiChatSessionInput {
   model_id?: string
   mode?: AiChatMode
   approval_mode?: AiApprovalMode
+  scope?: AiChatScope
 }
 
 export interface AiDiffLine {
@@ -280,6 +284,8 @@ export interface AiChatRequest {
   approval_mode: AiApprovalMode
   model_id: string
   session_id: string
+  /** 对话归属：文档页传 docs，新建会话时生效 */
+  scope?: AiChatScope
   skill_id?: string
   active_file?: string
   /** 编辑某条历史用户消息时携带其 ID，后端会先截断该消息及其后的对话 */
@@ -333,9 +339,13 @@ export function listAiChatSkills(projectId: string): Promise<AiChatSkill[]> {
   return api.get<AiChatSkill[]>(`/projects/${encodeURIComponent(projectId)}/skills`)
 }
 
-export function listAiChatSessions(projectId: string): Promise<AiChatSession[]> {
+export function listAiChatSessions(
+  projectId: string,
+  scope: AiChatScope = 'code',
+): Promise<AiChatSession[]> {
+  const query = scope === 'docs' ? '?scope=docs' : ''
   return api.get<AiChatSession[]>(
-    `/projects/${encodeURIComponent(projectId)}/chat/sessions`,
+    `/projects/${encodeURIComponent(projectId)}/chat/sessions${query}`,
   )
 }
 
@@ -389,6 +399,8 @@ export interface AiChatDraft {
 export interface SaveAiChatDraftInput {
   /** 空串表示未落库的新对话 */
   session_id: string
+  /** 草稿归属：文档页传 docs，未落库新对话的草稿与代码页分开存 */
+  scope?: AiChatScope
   content: string
   references: AiChatReference[]
   skill: AiChatSkillRef | null
@@ -397,9 +409,18 @@ export interface SaveAiChatDraftInput {
 }
 
 /** 读取某个会话的输入框草稿；没有保存过时返回空草稿。 */
-export function getAiChatDraft(projectId: string, sessionId = ''): Promise<AiChatDraft> {
-  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
-  return api.get<AiChatDraft>(`/projects/${encodeURIComponent(projectId)}/chat/draft${query}`)
+export function getAiChatDraft(
+  projectId: string,
+  sessionId = '',
+  scope: AiChatScope = 'code',
+): Promise<AiChatDraft> {
+  const params = new URLSearchParams()
+  if (sessionId) params.set('session_id', sessionId)
+  if (scope === 'docs') params.set('scope', 'docs')
+  const query = params.toString()
+  return api.get<AiChatDraft>(
+    `/projects/${encodeURIComponent(projectId)}/chat/draft${query ? `?${query}` : ''}`,
+  )
 }
 
 /** 保存输入框草稿；内容、引用、技能与图片都为空时服务端会自动清空。 */
@@ -411,9 +432,18 @@ export function saveAiChatDraft(
 }
 
 /** 清空某个会话的输入框草稿（含图片附件）。 */
-export function clearAiChatDraft(projectId: string, sessionId = ''): Promise<void> {
-  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
-  return api.delete<void>(`/projects/${encodeURIComponent(projectId)}/chat/draft${query}`)
+export function clearAiChatDraft(
+  projectId: string,
+  sessionId = '',
+  scope: AiChatScope = 'code',
+): Promise<void> {
+  const params = new URLSearchParams()
+  if (sessionId) params.set('session_id', sessionId)
+  if (scope === 'docs') params.set('scope', 'docs')
+  const query = params.toString()
+  return api.delete<void>(
+    `/projects/${encodeURIComponent(projectId)}/chat/draft${query ? `?${query}` : ''}`,
+  )
 }
 
 export function forkAiChatSession(

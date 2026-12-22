@@ -30,7 +30,7 @@ import {
   type HistoryCompactionResult,
 } from './contextCompress.js'
 import { removeTurnCheckpoints } from './checkpoints.js'
-import { buildChatPrompt, buildSkillPromptSection } from './prompts.js'
+import { buildChatPrompt, buildDocsChatPrompt, buildSkillPromptSection } from './prompts.js'
 import { checkCommandPolicy } from './commandPolicy.js'
 import { buildRulesPromptSection } from '../rules/loader.js'
 import { OpenAICompatibleProvider } from './providers.js'
@@ -56,7 +56,8 @@ import {
 } from './types.js'
 import { buildSkillContext } from '../skills/context.js'
 import { getSkill } from '../skills/loader.js'
-import { getAgentBySlug, maxStepsOf } from './registry.js'
+import { writeRoots as docsWriteRoots } from '../docs.js'
+import { getAgentBySlug, defaultPermissions, maxStepsOf, type AgentConfig, type AgentPermissions } from './registry.js'
 
 export {
   liveTurn,
@@ -101,6 +102,7 @@ const AGENT_TOOLS = new Set([
   'write_file',
   'apply_patch',
   'delete_file',
+  'create_project_script',
   'run_command',
   ...TERMINAL_TOOLS,
 ])
@@ -108,6 +110,7 @@ const APPROVAL_TOOLS = new Set([
   'write_file',
   'apply_patch',
   'delete_file',
+  'create_project_script',
   'run_command',
   'run_in_terminal',
 ])
@@ -136,6 +139,41 @@ function toolDefs(mode: string, skill: SkillDef | null = null, selfProject = fal
     if (allowedBySkill('restart_backend')) allowed.add('restart_backend')
   }
   return TOOL_DEFS.filter((item) => allowed.has(String((item.function as Dict).name)))
+}
+
+function toolDefsFor(
+  scope: string,
+  agent: AgentConfig | null,
+  mode: string,
+  skill: SkillDef | null = null,
+  selfProject = false
+): Dict[] {
+  if (scope !== 'docs') return toolDefs(mode, skill, selfProject)
+  // 文档页：在代码页工具集的基础上再按「四月（文档）」Agent 配置的工具列表收敛
+  // 创建控制面板脚本属于代码页的事，文档页不提供
+  const base = [...(mode === 'agent' ? AGENT_TOOLS : CHAT_TOOLS)].filter(
+    (name) => name !== 'create_project_script'
+  )
+  const agentTools = new Set(agent?.tools ?? [])
+  const allowed = new Set(
+    [...base].filter(
+      (name) =>
+        (agentTools.size === 0 || agentTools.has(name)) &&
+        (!skill || skill.tools.length === 0 || skill.tools.includes(name))
+    )
+  )
+  return TOOL_DEFS.filter((item) => allowed.has(String((item.function as Dict).name)))
+}
+
+/** 文档页 Agent 的权限：可写路径取实际的文档目录（docs 根目录 + 文档库），并禁用命令执行。 */
+function docsPermissions(agent: AgentConfig | null, writeRoots: string[]): AgentPermissions {
+  const base = agent?.permissions ?? defaultPermissions()
+  return {
+    readonly: base.readonly,
+    write_paths: writeRoots.length ? writeRoots : base.write_paths,
+    commands: 'deny',
+    network: base.network,
+  }
 }
 
 /** 估算 messages 数组的构成：系统提示词 / 历史中的工具调用与结果 / 对话内容（不含请求参数 tools 里的函数定义） */
@@ -335,6 +373,11 @@ function toolSummary(call: ToolCall): string {
     const question = String(first?.question ?? '').trim()
     if (question) return question.slice(0, 120)
   }
+  if (call.name === 'create_project_script') {
+    const scriptName = String(args.name ?? '').trim()
+    const detail = String(args.path ?? args.command ?? '').trim()
+    if (scriptName) return (detail ? `${scriptName} · ${detail}` : scriptName).slice(0, 120)
+  }
   for (const key of ['path', 'command', 'pattern', 'query', 'title', 'session_id']) {
     const value = args[key]
     if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 120)
@@ -351,6 +394,13 @@ function approvalDetail(name: string, args: Dict): Dict {
   }
   if (name === 'write_file' || name === 'apply_patch' || name === 'delete_file') {
     return { path: String(args.path ?? '') }
+  }
+  if (name === 'create_project_script') {
+    return {
+      path: String(args.path ?? ''),
+      command: String(args.command ?? ''),
+      kind: String(args.kind ?? ''),
+    }
   }
   return {}
 }
@@ -635,6 +685,13 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   getProject(projectId)
   const selfProject = isSelfProject(projectId)
 
+  // 文档页（scope=docs）绑定「四月（文档）」Agent，其余用代码页的 July
+  const scope = String(payload.scope ?? 'code') === 'docs' ? 'docs' : 'code'
+  const docsScope = scope === 'docs'
+  const agent = getAgentBySlug(docsScope ? 'april' : 'july')
+  const permissionScopes = docsScope ? await docsWriteRoots(projectId) : []
+  const permissions = docsScope ? docsPermissions(agent, permissionScopes) : null
+
   const requestedMode = String(payload.mode ?? 'agent')
   const approvalMode = String(payload.approval_mode ?? 'ask')
   const modelId = String(payload.model_id ?? '')
@@ -655,14 +712,16 @@ async function runChat(options: TurnOptions): Promise<Dict> {
     removeTurnCheckpoints(sessionId, removedTurns)
   }
 
-  const defs = toolDefs(mode, skill, selfProject)
+  const defs = toolDefsFor(scope, agent, mode, skill, selfProject)
   const provider = new OpenAICompatibleProvider(defs, model)
   const toolDefTokens = estimateTextTokens(JSON.stringify(defs))
   const environment = _runner.describe()
   const git = await gitPromptInfo(root)
   // 系统提示词只放跨轮稳定的内容：Git 改动、当前打开文件这类每轮都会变的信息移到本轮用户消息，
   // 否则前缀每轮都变，整段历史上下文的多轮前缀缓存会全部失效。
-  const basePrompt = buildChatPrompt(mode, environment, root, git.stable, selfProject, projectId)
+  const basePrompt = docsScope
+    ? buildDocsChatPrompt(agent ?? {}, mode, environment, root, git.stable, permissionScopes, selfProject)
+    : buildChatPrompt(mode, environment, root, git.stable, selfProject, projectId)
   const rulesSection = buildRulesPromptSection(root)
   const promptWithRules = rulesSection ? `${basePrompt}\n\n${rulesSection}` : basePrompt
   const systemText = skill ? `${promptWithRules}\n\n${buildSkillPromptSection(skill)}` : promptWithRules
@@ -762,6 +821,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   const turn = await chatSessions.prepareTurn({
     sessionId,
     projectId,
+    scope,
     message,
     modelContent: turnMessage,
     images,
@@ -840,7 +900,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
 
   try {
     let finished = false
-    const maxSteps = maxStepsOf(getAgentBySlug('july'), settings.chatMaxSteps)
+    const maxSteps = maxStepsOf(agent, settings.chatMaxSteps)
     // 用上一次请求的真实输入 token 作为锚点，叠加之后新增消息的估算增量
     let anchorTokens = 0
     let anchorIndex = messages.length
@@ -955,6 +1015,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
           task: {},
           runner: _runner,
           signal,
+          ...(permissions ? { permissions } : {}),
           checkpoint: { sessionId, messageId: turn.userMessageId },
           readonly_terminal: true,
           turn_payload: {
@@ -963,6 +1024,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
             model_id: modelId,
             skill_id: skillId,
             active_file: activeFile,
+            scope,
           },
         })
       const emitToolStart = (call: ToolCall): void => {
@@ -1259,10 +1321,14 @@ export function startTurn(
   resolveModel(String(payload.model_id ?? ''), projectId)
 
   const requested = String(payload.session_id ?? '').trim()
+  // 归属：新会话取请求里的 scope，已有会话一律沿用库里的值，避免两页混用同一会话
+  let scope = String(payload.scope ?? 'code') === 'docs' ? 'docs' : 'code'
   if (requested) {
     chatSessions.assertSessionProject(requested, projectId)
+    scope = chatSessions.getSessionScope(requested)
     if (_busySessions.has(requested)) throw new HttpError(409, '该会话正在回复中')
   }
+  payload.scope = scope
   const editMessageId = String(payload.edit_message_id ?? '').trim()
   if (editMessageId) {
     if (!requested) throw new HttpError(400, '编辑消息缺少会话')

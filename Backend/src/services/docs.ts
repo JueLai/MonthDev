@@ -131,6 +131,54 @@ async function buildNodes(
   return { nodes, docs, images }
 }
 
+/** README 文件名（大小写不敏感）：只认带文档扩展名的写法，以及无扩展名的 README */
+const README_NAME_RE = /^readme(\.(md|markdown|txt|rst))?$/i
+
+/** 目录下已有的 README 文件名；没有时返回 null。 */
+async function findReadme(dir: string): Promise<string | null> {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true })
+    const hit = entries.find((entry) => entry.isFile() && README_NAME_RE.test(entry.name))
+    if (hit) return hit.name
+  } catch {
+    // 目录不可读时视为没有 README
+  }
+  return null
+}
+
+/** 目录下已有的 README 文件名；没有时回退到 README.md，供 Agent 新建。 */
+async function readmeName(dir: string): Promise<string> {
+  return (await findReadme(dir)) ?? 'README.md'
+}
+
+/**
+ * 文档页 Agent 的可写路径：项目文档根目录（默认 docs）、各个文档库，
+ * 以及项目根与各仓库根下的 README（README 也由文档页维护）。
+ * 返回相对项目根的正斜杠路径；空串表示整个项目根（项目根本身就是文档库）。
+ */
+export async function writeRoots(projectId: string): Promise<string[]> {
+  const root = projectPath(projectId)
+  const scanned = await scanRepos(projectId)
+  const paths = ['', ...scanned.filter(Boolean)]
+  const result: string[] = []
+  const add = (item: string): void => {
+    if (item && !result.includes(item)) result.push(item)
+  }
+  for (const repoPath of paths) {
+    const dir = repoDir(projectId, repoPath)
+    const library = isLibrary(dir)
+    const target = library ? dir : path.join(dir, settings.docRoot)
+    const relative = relativeTo(root, target)
+    // 项目根本身就是文档库：整个项目都可写
+    if (!relative) return ['']
+    add(relative)
+    // 文档库整个目录都可写，不再单独列 README
+    if (library) continue
+    add(relativeTo(root, path.join(dir, await readmeName(dir))))
+  }
+  return result.length ? result : [settings.docRoot]
+}
+
 export async function buildDocsTree(projectId: string): Promise<{ repos: unknown[] }> {
   const project = getProject(projectId)
   const root = projectPath(projectId)
@@ -149,6 +197,17 @@ export async function buildDocsTree(projectId: string): Promise<{ repos: unknown
       : []
 
     const kind = !repoPath ? 'root' : library ? 'library' : 'repo'
+
+    // 仓库根的 README 也在文档页维护：挂到仓库节点最前面，没有时不占位
+    const readme = library ? null : await findReadme(dir)
+    if (readme) {
+      nodes.unshift({
+        name: readme,
+        path: relativeTo(root, path.join(dir, readme)),
+        type: 'file',
+        kind: 'doc',
+      })
+    }
 
     repos.push({
       path: repoPath,

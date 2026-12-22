@@ -19,6 +19,8 @@ type DraftRow = typeof aiChatDrafts.$inferSelect
 
 /** 未落库的新对话使用的固定草稿键 */
 const NEW_DRAFT_KEY = 'new'
+/** 文档页未落库新对话的草稿键：与代码页分开存 */
+const DOCS_NEW_DRAFT_KEY = 'new-docs'
 const ID_RE = /^[a-f0-9]{32}$/
 const IMAGE_FILE_RE = /^[a-f0-9]{32}\.(png|jpg|webp|gif)$/
 
@@ -61,6 +63,8 @@ export interface ChatDraftDto {
 
 export interface SaveDraftInput {
   session_id?: string
+  /** 草稿归属：code = 代码页，docs = 文档页（只影响未落库新对话的存储槽位） */
+  scope?: string
   content?: string
   references?: unknown
   skill?: unknown
@@ -77,10 +81,10 @@ function ensureProject(projectId: string): void {
   if (!row) throw new HttpError(404, '项目不存在')
 }
 
-/** 会话 ID → 草稿键：空串归到 new，非法 ID 直接拒绝。 */
-export function normalizeDraftKey(sessionId: string): string {
+/** 会话 ID → 草稿键：空串归到 new（文档页为 new-docs），非法 ID 直接拒绝。 */
+export function normalizeDraftKey(sessionId: string, scope = 'code'): string {
   const value = String(sessionId ?? '').trim()
-  if (!value) return NEW_DRAFT_KEY
+  if (!value) return scope === 'docs' ? DOCS_NEW_DRAFT_KEY : NEW_DRAFT_KEY
   if (!ID_RE.test(value)) throw new HttpError(400, '会话 ID 无效')
   return value
 }
@@ -244,9 +248,9 @@ function isEmptyDraft(dto: {
 }
 
 /** 读取某个会话的草稿；没有记录时返回空草稿。 */
-export function getDraft(projectId: string, sessionId = ''): ChatDraftDto {
+export function getDraft(projectId: string, sessionId = '', scope = 'code'): ChatDraftDto {
   ensureProject(projectId)
-  const key = normalizeDraftKey(sessionId)
+  const key = normalizeDraftKey(sessionId, scope)
   const row = db
     .select()
     .from(aiChatDrafts)
@@ -258,7 +262,7 @@ export function getDraft(projectId: string, sessionId = ''): ChatDraftDto {
 /** 保存草稿；内容、引用、技能与图片都为空时等价于清空。 */
 export function saveDraft(projectId: string, input: SaveDraftInput): ChatDraftDto {
   ensureProject(projectId)
-  const key = normalizeDraftKey(input.session_id ?? '')
+  const key = normalizeDraftKey(input.session_id ?? '', input.scope === 'docs' ? 'docs' : 'code')
   const content = String(input.content ?? '').slice(0, MAX_CONTENT)
   const references = normalizeReferences(input.references)
   const skill = normalizeSkill(input.skill)
@@ -323,8 +327,8 @@ function removeDraftRow(projectId: string, key: string): void {
 }
 
 /** 清空某个会话的草稿（含图片文件）。 */
-export function clearDraft(projectId: string, sessionId = ''): void {
-  removeDraftRow(projectId, normalizeDraftKey(sessionId))
+export function clearDraft(projectId: string, sessionId = '', scope = 'code'): void {
+  removeDraftRow(projectId, normalizeDraftKey(sessionId, scope))
 }
 
 /** 会话被删除时清掉它的草稿。 */

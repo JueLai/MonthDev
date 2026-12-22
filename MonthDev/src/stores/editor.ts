@@ -47,6 +47,8 @@ export const useEditorStore = defineStore('editor', () => {
   const toast = useToastStore()
   const projectId = ref<string | null>(null)
   const tree = ref<FileNode[]>([])
+  /** 项目文件变化计数：AI / 终端等外部来源写入后自增，控制面板等外部卡片据此刷新 */
+  const treeRevision = ref(0)
   const expandedPaths = ref<Set<string>>(new Set())
   /** 文档页自己的展开状态，与代码页的 expandedPaths 完全独立 */
   const docsExpandedPaths = ref<Set<string>>(new Set())
@@ -191,14 +193,33 @@ export const useEditorStore = defineStore('editor', () => {
     return nodeAt(path, docsTree.value) ?? nodeAt(path)
   }
 
+  /** 文档归属的仓库：优先按文档根目录匹配，仓库根的 README 这类文件再按仓库目录匹配。 */
   function docRepoOfPath(path: string): DocRepo | undefined {
     let match: DocRepo | undefined
+    let score = -1
     for (const repo of docRepos.value) {
-      if (path === repo.docs_root || path.startsWith(`${repo.docs_root}/`)) {
-        if (!match || repo.docs_root.length > match.docs_root.length) match = repo
+      const inDocs = path === repo.docs_root || path.startsWith(`${repo.docs_root}/`)
+      const inRepo = !repo.path || path === repo.path || path.startsWith(`${repo.path}/`)
+      if (!inDocs && !inRepo) continue
+      const value = inDocs ? repo.docs_root.length + 1 : repo.path.length
+      if (value > score) {
+        score = value
+        match = repo
       }
     }
     return match
+  }
+
+  /** 文档在它的仓库内的相对路径，供面包屑展示；仓库根的 README 也能正确得到文件名。 */
+  function docPathWithinRepo(path: string): string {
+    const repo = docRepoOfPath(path)
+    if (!repo) return path
+    const docsRoot = repo.docs_root
+    if (path === docsRoot || path.startsWith(`${docsRoot}/`)) {
+      return path.slice(docsRoot.length).replace(/^\//, '')
+    }
+    const repoRoot = repo.path ? `${repo.path}/` : ''
+    return path.startsWith(repoRoot) ? path.slice(repoRoot.length) : path
   }
 
   function isDocAssetsPath(path: string): boolean {
@@ -387,6 +408,7 @@ export const useEditorStore = defineStore('editor', () => {
                 return
               }
               if (event.type === 'files-changed') {
+                treeRevision.value += 1
                 scheduleContentReload(event.paths)
                 return
               }
@@ -471,6 +493,7 @@ export const useEditorStore = defineStore('editor', () => {
 
     try {
       tree.value = await filesApi.fetchTree(projectId.value)
+      treeRevision.value += 1
       expandedPaths.value = new Set(
         [...expandedPaths.value].filter((path) => nodeAt(path)?.type === 'directory'),
       )
@@ -1232,9 +1255,33 @@ export const useEditorStore = defineStore('editor', () => {
     await refreshTree()
   }
 
+  /** 外部（如 AI 回退）修改磁盘上的文档后，重读当前打开的文档并刷新文档树 */
+  async function reloadDocsFiles(paths: string[] = []) {
+    if (!projectId.value) return
+    const target = docsActivePath.value
+    if (target && paths.includes(target) && !isImageFile(target)) {
+      docsLoadingFiles.value = new Set([...docsLoadingFiles.value, target])
+      try {
+        const file = await filesApi.readFile(projectId.value, target)
+        docsContents.value[target] = file.content
+        docsSavedContents.value[target] = file.content
+        boms.value[target] = file.has_bom
+      } catch {
+        // 回退可能删除了新建的文档，读取失败时清空当前文档
+        if (docsActivePath.value === target) docsActivePath.value = null
+      } finally {
+        docsLoadingFiles.value = new Set(
+          [...docsLoadingFiles.value].filter((item) => item !== target),
+        )
+      }
+    }
+    await refreshDocs()
+  }
+
   return {
     projectId,
     tree,
+    treeRevision,
     expandedPaths,
     docsExpandedPaths,
     contents,
@@ -1274,6 +1321,7 @@ export const useEditorStore = defineStore('editor', () => {
     resolveNode,
     resolveDocNode,
     docRepoOfPath,
+    docPathWithinRepo,
     isDocAssetsPath,
     loadProject,
     refreshTree,
@@ -1324,5 +1372,6 @@ export const useEditorStore = defineStore('editor', () => {
     openTextDiff,
     closeDiff,
     reloadFiles,
+    reloadDocsFiles,
   }
 })

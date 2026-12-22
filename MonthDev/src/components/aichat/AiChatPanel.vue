@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowUp,
@@ -51,13 +51,14 @@ import { getAiChatSession, previewAiChatRewind } from '../../api/aiChat'
 import type {
   AiChatReference,
   AiChatRewindPreview,
+  AiChatScope,
   AiChatSession,
   AiChatSkill,
   AiChatSkillRef,
   AiModelConfig,
 } from '../../api/aiChat'
 import type { AiChatBlock, AiChatContextTotals, AiChatMessage } from '../../stores/aiChat'
-import { useAiChatStore } from '../../stores/aiChat'
+import { useAiChatStore, useDocsAiChatStore } from '../../stores/aiChat'
 import { useEditorStore } from '../../stores/editor'
 import { useToastStore } from '../../stores/toast'
 import { CONTROL_PANEL_PATH, type FileNode } from '../../types/editor'
@@ -75,10 +76,20 @@ interface EditorSelection {
 }
 
 const props = withDefaults(
-  defineProps<{ projectId: string; expanded?: boolean; scratchOpen?: boolean }>(),
+  defineProps<{
+    projectId: string
+    expanded?: boolean
+    scratchOpen?: boolean
+    /** 归属：文档页传 docs，使用文档专属 store 与文档引用来源 */
+    scope?: AiChatScope
+    /** 嵌入模式：撑满容器，不显示左边界线与宽度拖拽条（文档页同宽铺满） */
+    embedded?: boolean
+  }>(),
   {
     expanded: false,
     scratchOpen: false,
+    scope: 'code',
+    embedded: false,
   },
 )
 const emit = defineEmits<{
@@ -91,9 +102,11 @@ const emit = defineEmits<{
   (e: 'open-terminal', sessionId: string): void
 }>()
 
-const store = useAiChatStore()
+const store = props.scope === 'docs' ? useDocsAiChatStore() : useAiChatStore()
 const editorStore = useEditorStore()
 const toast = useToastStore()
+/** 面板标题：文档页绑定「四月（文档）」Agent */
+const agentName = props.scope === 'docs' ? '四月' : 'July'
 
 const draft = ref('')
 const scroller = ref<HTMLElement | null>(null)
@@ -650,6 +663,7 @@ function applyDraftSnapshot(snapshot: ChatDraftSnapshot) {
  */
 const chatDraft = useChatDraft({
   projectId: () => props.projectId,
+  scope: () => props.scope,
   sessionKey: () => activeSessionId.value,
   watchSource: () => [draft.value, references.value, selectedSkill.value, attachments.value],
   read: () => ({
@@ -694,10 +708,15 @@ function filterFileTree(nodes: FileNode[], query: string): FileNode[] {
   return result
 }
 
+/** @ 引用候选的文件树：文档页用文档树，代码页用项目文件树 */
+const referenceTree = computed<FileNode[]>(() =>
+  props.scope === 'docs' ? editorStore.docsTree : editorStore.tree,
+)
+
 /** 引用文件候选：跟随目录树层级渲染，搜索时自动展开命中目录 */
 const mentionRows = computed<MentionRow[]>(() => {
   const query = mentionQuery.value.trim().toLowerCase()
-  const nodes = query ? filterFileTree(editorStore.tree, query) : editorStore.tree
+  const nodes = query ? filterFileTree(referenceTree.value, query) : referenceTree.value
   const rows: MentionRow[] = []
   function walk(list: FileNode[], depth: number) {
     for (const node of list) {
@@ -1013,12 +1032,18 @@ async function confirmRewind() {
       if (result.restored_files.length) parts.push(`恢复 ${result.restored_files.length} 个文件`)
       toast.success(parts.join('，'))
     }
-    await editorStore.reloadFiles(result.restored_files)
+    await reloadChangedFiles(result.restored_files)
   } catch (error) {
     toast.error(getErrorMessage(error))
   } finally {
     rewinding.value = false
   }
+}
+
+/** 回退后重读被恢复的文件：文档页刷新文档内容与文档树，代码页重读已打开的标签 */
+async function reloadChangedFiles(paths: string[]) {
+  if (props.scope === 'docs') await editorStore.reloadDocsFiles(paths)
+  else await editorStore.reloadFiles(paths)
 }
 
 function submit() {
@@ -1037,7 +1062,8 @@ function submit() {
       }
     }
   }
-  const activePath = editorStore.activePath || ''
+  const activePath =
+    (props.scope === 'docs' ? editorStore.docsActivePath : editorStore.activePath) || ''
   const activeFile =
     activePath && activePath !== CONTROL_PANEL_PATH ? activePath : ''
   const edit = editingMessage.value
@@ -1569,14 +1595,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="ai-chat-shell" :class="{ 'is-expanded': expanded }">
+  <div class="ai-chat-shell" :class="{ 'is-expanded': expanded, 'is-embedded': embedded }">
     <aside
       class="ai-chat"
       :class="{ 'is-wide-content': contentWide, 'is-composer-centered': composerCentered }"
-      :style="expanded ? undefined : { width: `${width}px` }"
+      :style="expanded || embedded ? undefined : { width: `${width}px` }"
     >
       <div
-        v-if="!expanded"
+        v-if="!expanded && !embedded"
         class="ai-chat__splitter"
         role="separator"
         aria-orientation="vertical"
@@ -1592,8 +1618,9 @@ onBeforeUnmount(() => {
           <span class="ai-chat__badge">
             <Sparkles :size="13" />
           </span>
-          <span class="ai-chat__name">July</span>
+          <span class="ai-chat__name">{{ agentName }}</span>
           <button
+            v-if="scope !== 'docs'"
             type="button"
             class="ai-chat__icon"
             :class="{ 'is-active': scratchOpen }"
@@ -2263,6 +2290,20 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+/* 嵌入模式（文档页）：直接铺满容器，不参与横向分栏 */
+.ai-chat-shell.is-embedded {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ai-chat-shell.is-embedded .ai-chat {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  border-left: none;
+}
+
 .ai-chat-shell.is-expanded .ai-chat {
   flex: 1;
   width: auto;
@@ -2712,7 +2753,11 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 10px;
   min-height: 0;
-  padding: 12px 16px;
+  /*
+   * 底部多留 100px：输入框上沿有一只桌宠，最后一条消息滚到底时
+   * 会被它挡住，留出这段空白刚好避开。
+   */
+  padding: 12px 16px 42px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }

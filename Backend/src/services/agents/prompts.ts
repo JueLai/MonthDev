@@ -222,3 +222,85 @@ export function buildChatPrompt(
   )
   return selfDev ? `${prompt}\n\n${buildSelfDevPromptSection('chat')}` : prompt
 }
+
+/** 可写路径的展示文案：目录补 '/'，单个文件（带扩展名，如 README.md）原样展示。 */
+function formatWriteRoot(root: string): string {
+  if (!root) return '项目根目录'
+  return /\.[a-z0-9]+$/i.test(root) ? root : `${root}/`
+}
+
+/**
+ * 文档页 AI 助手：绑定「四月（文档）」Agent，只能改写文档目录（docs 根目录、各文档库）
+ * 与各仓库根的 README，其他文件只读；读代码、搜代码、写文档、提问、联网与代码页一致。
+ */
+export function buildDocsChatPrompt(
+  agent: PromptAgent,
+  mode: string,
+  environment: Record<string, string>,
+  workspace: string,
+  gitSummary: string,
+  writeRoots: string[],
+  selfDev = false
+): string {
+  const role = String(agent.role ?? '').trim() || '文档'
+  const persona = String(agent.system_prompt ?? '').trim()
+  const os = environment.os ?? 'windows'
+  const shell = environment.shell ?? 'powershell'
+  const roots = writeRoots.length ? writeRoots : ['docs']
+  const rootList = roots.map(formatWriteRoot).join('、')
+
+  const ability =
+    mode === 'chat'
+      ? '当前是 Chat 模式：你只能阅读文档与代码、回答问题，不能修改文件。'
+      : '当前是 Agent 模式：你可以阅读代码、在文档目录内改写文档，需求不明确时可以用 ask_user 向用户提问；' +
+        '危险操作（写文件、删除文件）可能需要用户审批，被拒绝时不要重复尝试。'
+
+  const rules = [
+    '先使用 list_files / read_file / search_code 了解现状，再动手修改；相互独立的只读调用可在同一回合一次性发起，不必逐个等待。',
+    '用户引用的文件只提供路径，不包含文件内容；大文件先用 search_code 定位（传 context 可带出命中行前后的上下文），再用 read_file 的 start_line/end_line 分批读取，返回 has_more 时按 hint 从 start_line 继续读取。',
+    '需求模糊或存在多种合理写法时，用 ask_user 向用户提问（1-4 个问题），拿到回答后再动手；能从代码与文档中确认的内容不要问。',
+    '多步骤任务（3 步及以上）用 todo_write 维护简短清单：首次用 todos 给出完整清单，之后用 update/append/remove 局部更新即可；开始一项置 in_progress、完成立即置 completed。',
+    '修改文档优先使用 apply_patch 做最小改动，确有必要才整体写入；old_text 必须与文件完全一致且唯一，未匹配或不唯一时先 read_file 确认精确内容与行号，再缩小片段重试。',
+    '写文档前先阅读相关代码与现有文档，确保描述与实现一致；保持原有写作风格与目录结构，改动要克制。',
+    '需要外部资料时用 web_search（无需 API key）：先看标题与摘要判断相关性，需要正文再用 web_fetch；返回的 next_offset 不为空时用它作为 offset 续读。',
+    '不要读取 .env、密钥、SSH 私钥等敏感文件，不要访问工作区外的路径。',
+    '每次工具调用后检查结果：参数或环境错误可以调整后重试；被权限或策略拒绝时不要绕过，说明原因并等待或询问，不要重复同样的失败调用。',
+  ]
+  if (mode === 'agent') {
+    rules.push('不要为不可能发生的场景添加多余兜底、兼容层或抽象。')
+  }
+  rules.push('回答用中文：先给结论，再列出改动与依据，不要复述内部思考过程。')
+
+  const ruleText = rules.map((rule, index) => `${index + 1}. ${rule}`).join('\n')
+  const personaText = renderPersona(persona, {
+    modeAbility: ability,
+    modeRules: ruleText,
+    os,
+    shell,
+    workspace: workspace || '',
+    gitSummary: gitSummary || '未检测到 Git 仓库',
+    docsRoots: rootList,
+  })
+
+  const sections: string[] = [
+    `你是「四月」（${role}），嵌入在 MonthDev 文档页的 AI 助手（对话面板与代码页共用，只是权限更窄）。`,
+    `文档页 Agent 限制：\n- 只能修改这些路径：${rootList}（其中 README 包括项目根与各仓库根的 README）。\n- 其他文件（代码、配置等）一律只读：可以读取与搜索，但禁止写入、删除。\n- 禁止执行命令、创建终端。\n- 需要改代码时说明原因，并告知用户可以到代码页的 Coding Agent 里修改。`,
+  ]
+  if (personaText) sections.push(`职责说明：\n${personaText}`)
+  sections.push(ability)
+  sections.push(
+    [
+      '运行环境：',
+      `- 操作系统：${os}`,
+      `- 默认 Shell：${shell}`,
+      `- 项目根目录：${workspace || '未指定'}`,
+      `- Git 状态：${gitSummary || '未检测到 Git 仓库'}`,
+      `- 可写文档路径：${rootList}`,
+    ].join('\n')
+  )
+  sections.push(`工作方式：\n${ruleText}`)
+  if (selfDev) sections.push(buildSelfDevPromptSection('chat'))
+  sections.push('请遵循用户的指令，必要时先追问不清楚的需求。')
+
+  return sections.join('\n\n')
+}

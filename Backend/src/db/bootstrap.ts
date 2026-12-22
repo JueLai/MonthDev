@@ -156,6 +156,7 @@ const STATEMENTS = [
   `create table if not exists ai_chat_sessions (
     id text primary key,
     project_id text not null references projects(id) on delete cascade,
+    scope text not null default 'code',
     title text not null default '',
     model_id text not null default '',
     mode text not null default 'agent',
@@ -345,6 +346,9 @@ function ensureAiChatSessionColumns(): void {
   const has = (name: string) => columns.some((column) => column.name === name)
   if (!has('pinned')) {
     sqlite.exec('alter table ai_chat_sessions add column pinned integer not null default 0')
+  }
+  if (!has('scope')) {
+    sqlite.exec("alter table ai_chat_sessions add column scope text not null default 'code'")
   }
   if (!has('context_summary')) {
     sqlite.exec("alter table ai_chat_sessions add column context_summary text not null default ''")

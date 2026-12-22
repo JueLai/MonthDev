@@ -31,6 +31,8 @@ type MessageRow = typeof aiChatMessages.$inferSelect
 export interface ChatSessionDto {
   id: string
   project_id: string
+  /** 会话归属：code = 代码页，docs = 文档页 */
+  scope: string
   title: string
   model_id: string
   mode: string
@@ -187,6 +189,7 @@ function sessionToDto(row: SessionRow): ChatSessionDto {
   return {
     id: row.id,
     project_id: row.projectId,
+    scope: row.scope,
     title: row.title,
     model_id: row.modelId,
     mode: row.mode,
@@ -248,6 +251,7 @@ export interface CreateSessionInput {
   model_id?: string
   mode?: string
   approval_mode?: string
+  scope?: string
 }
 
 export function createSession(
@@ -259,6 +263,7 @@ export function createSession(
   const row: SessionRow = {
     id: newSessionId(),
     projectId,
+    scope: input.scope === 'docs' ? 'docs' : 'code',
     title: String(input.title ?? '').trim().slice(0, 120),
     modelId: String(input.model_id ?? ''),
     mode: input.mode === 'chat' ? 'chat' : 'agent',
@@ -277,15 +282,22 @@ export function createSession(
   return sessionToDto(row)
 }
 
-export function listSessions(projectId: string): ChatSessionDto[] {
+export function listSessions(projectId: string, scope = 'code'): ChatSessionDto[] {
   ensureProject(projectId)
+  const target = scope === 'docs' ? 'docs' : 'code'
   return db
     .select()
     .from(aiChatSessions)
-    .where(eq(aiChatSessions.projectId, projectId))
+    .where(and(eq(aiChatSessions.projectId, projectId), eq(aiChatSessions.scope, target)))
     .orderBy(desc(aiChatSessions.pinned), desc(aiChatSessions.updatedAt))
     .all()
     .map(sessionToDto)
+}
+
+/** 会话归属：历史数据默认归到代码页。 */
+export function getSessionScope(sessionId: string): 'code' | 'docs' {
+  const row = findSessionRow(sessionId)
+  return row?.scope === 'docs' ? 'docs' : 'code'
 }
 
 export function getSessionDetail(sessionId: string): ChatSessionDetail {
@@ -345,6 +357,8 @@ export async function deleteSession(sessionId: string): Promise<void> {
 export interface PrepareTurnInput {
   sessionId: string
   projectId: string
+  /** 新会话的归属：code = 代码页，docs = 文档页（已有会话以库里的值为准） */
+  scope?: string
   message: string
   /** 本轮用户消息实际发送给模型的文本，落库后供后续轮次原样重建前缀 */
   modelContent?: string
@@ -413,6 +427,7 @@ export async function prepareTurn(input: PrepareTurnInput): Promise<TurnHandle> 
         .values({
           id: input.sessionId,
           projectId: input.projectId,
+          scope: input.scope === 'docs' ? 'docs' : 'code',
           title: autoTitle(titleHint, refs.length > 0),
           modelId: input.modelId,
           mode: input.mode,
@@ -734,6 +749,7 @@ export function forkSession(sessionId: string, messageId = ''): ChatSessionDto {
   const nextSession: SessionRow = {
     id: newId,
     projectId: source.projectId,
+    scope: source.scope,
     title: sessionTitle,
     modelId: source.modelId,
     mode: source.mode,

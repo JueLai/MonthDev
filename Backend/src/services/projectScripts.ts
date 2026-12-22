@@ -32,7 +32,9 @@ export interface ScriptInput {
   command?: string
 }
 
-const CONFIG_RELATIVE = '.monthdev/scripts.json'
+/** 脚本配置的项目内相对路径（控制面板写入的就是这个文件）。 */
+export const SCRIPTS_CONFIG_RELATIVE = '.monthdev/scripts.json'
+const CONFIG_RELATIVE = SCRIPTS_CONFIG_RELATIVE
 const MAX_SCRIPTS = 60
 const MAX_CONFIG_BYTES = 512 * 1024
 

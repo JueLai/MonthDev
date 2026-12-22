@@ -9,9 +9,15 @@ import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileS
 import path from 'node:path'
 
 import { settings } from '../../config.js'
+import { HttpError } from '../../lib/errors.js'
 import { clipOutput, stripShellNoise, summarizeOutput } from '../../lib/output.js'
 import type { CommandResult, ProcessRunner } from '../execution/index.js'
 import { isSelfProject, SELF_IGNORED_DIRS } from '../projects.js'
+import {
+  createProjectScript,
+  SCRIPTS_CONFIG_RELATIVE,
+  type ProjectScriptList,
+} from '../projectScripts.js'
 import { runSelfCheck, type SelfCheckScope } from '../selfcheck.js'
 import {
   isSupervisedSelfDev,
@@ -26,6 +32,7 @@ import { webFetch, webSearch } from './web.js'
 import { checkCommandPolicy } from './commandPolicy.js'
 import { checkFileWrite } from './fileGuard.js'
 import { toolOutcome, type Dict, type ToolOutcome } from './types.js'
+import type { AgentPermissions } from './registry.js'
 import { TOOL_DEFS, TOOL_META } from './toolDefs.js'
 import { ToolError } from './toolError.js'
 import {
@@ -259,6 +266,79 @@ function assertFileWritable(ctx: ToolContext, target: string, action: '写入' |
   )
 }
 
+/** 需要执行命令 / 管理终端的工具：Agent 权限为只读或禁止命令时统一拒绝 */
+const COMMAND_TOOLS = new Set([
+  'run_command',
+  'create_terminal',
+  'run_in_terminal',
+  'send_terminal_input',
+  'read_terminal',
+  'list_terminals',
+  'close_terminal',
+])
+/** 联网工具 */
+const NETWORK_TOOLS = new Set(['web_search', 'web_fetch'])
+
+/**
+ * Agent 权限执行：命令与联网工具按配置收口（写路径在写工具里单独校验）。
+ * 属于权限策略而不是审批，命中时直接报错让模型放弃重试。
+ */
+function permissionDenied(name: string, ctx: ToolContext): string {
+  const permissions = ctx.permissions
+  if (!permissions) return ''
+  if (COMMAND_TOOLS.has(name) && (permissions.readonly || permissions.commands === 'deny')) {
+    return `当前 Agent 不允许执行命令（${name} 已禁用）`
+  }
+  if (NETWORK_TOOLS.has(name) && !permissions.network) {
+    return `当前 Agent 不允许联网（${name} 已禁用）`
+  }
+  return ''
+}
+
+/** 把权限里的可写路径前缀（相对项目根的目录）规范化成可比较的形式。 */
+function normalizeWriteRoot(raw: string): string {
+  return String(raw ?? '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/^\/+|\/+$/g, '')
+}
+
+/** 可写路径的展示文案：目录补 '/'，单个文件（带扩展名）原样展示。 */
+function formatWriteRoot(root: string): string {
+  if (!root) return '项目根目录'
+  return /\.[a-z0-9]+$/i.test(root) ? root : `${root}/`
+}
+
+/**
+ * 按 Agent 权限校验写 / 删：只读一律禁止；限制了可写路径时，
+ * 目标文件必须落在其中一个目录内，或是被单独授权的文件（空路径表示整个项目）。
+ */
+function assertAgentWritable(ctx: ToolContext, target: string, action: '写入' | '删除'): void {
+  const permissions = ctx.permissions
+  if (!permissions) return
+  if (permissions.readonly) {
+    throw new ToolError(`当前 Agent 为只读，禁止${action}文件。这是权限策略，请勿重试`)
+  }
+  const roots = permissions.write_paths.map(normalizeWriteRoot)
+  if (roots.length === 0 || roots.includes('')) return
+  const relative = relativePath(ctx.root, target).replace(/\\/g, '/')
+  if (relative.startsWith('..')) {
+    throw new ToolError(`只能${action}工作区内的文件`)
+  }
+  const allowed = roots.some(
+    (root) =>
+      relative === root ||
+      relative.startsWith(`${root}/`) ||
+      // 单个文件的写权限（如 README.md）：文件名大小写不敏感匹配
+      relative.toLowerCase() === root.toLowerCase()
+  )
+  if (allowed) return
+  throw new ToolError(
+    `${action}被 Agent 权限拒绝：只能修改 ${roots.map(formatWriteRoot).join('、')}，${relative} 只读。` +
+      '这是权限策略，请勿重试；如确需修改该文件，请告知用户到代码页的 Coding Agent 中处理'
+  )
+}
+
 export interface ToolContext {
   run_id: string
   project_id: string
@@ -267,6 +347,8 @@ export interface ToolContext {
   runner: ProcessRunner
   /** 外部停止信号：用于中止正在执行的命令 */
   signal?: AbortSignal
+  /** 当前 Agent 的权限（只读 / 可写路径 / 命令 / 联网），不传表示不受限 */
+  permissions?: AgentPermissions
   /** 代码页对话的文件检查点归属（会话 + 本轮用户消息） */
   checkpoint?: { sessionId: string; messageId: string }
   /** 代码页对话：一次性命令要登记成终端面板可见的只读条目 */
@@ -290,6 +372,7 @@ export function createToolContext(init: {
   task?: Dict
   runner: ProcessRunner
   signal?: AbortSignal
+  permissions?: AgentPermissions
   checkpoint?: { sessionId: string; messageId: string }
   readonly_terminal?: boolean
   turn_payload?: Record<string, string>
@@ -304,6 +387,7 @@ export function createToolContext(init: {
     task: init.task ?? {},
     runner: init.runner,
     signal: init.signal,
+    permissions: init.permissions,
     checkpoint: init.checkpoint,
     readonly_terminal: init.readonly_terminal,
     turn_payload: init.turn_payload,
@@ -360,6 +444,9 @@ export async function executeTool(
   const [tool, title] = TOOL_META[name] ?? ['read', name]
 
   try {
+    const denied = permissionDenied(name, ctx)
+    if (denied) throw new ToolError(denied)
+
     if (name === 'list_files') {
       const target = resolvePath(ctx.root, String(args.path ?? '.') || '.')
       if (!statSync(target, { throwIfNoEntry: false })?.isDirectory()) {
@@ -564,6 +651,7 @@ export async function executeTool(
       if (target === path.resolve(ctx.root)) throw new ToolError('不能写入工作区根目录')
       if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止写入')
       assertFileWritable(ctx, target, '写入')
+      assertAgentWritable(ctx, target, '写入')
       const content = String(args.content ?? '')
       if (Buffer.byteLength(content, 'utf8') > settings.agentMaxFileBytes) {
         throw new ToolError('写入内容过大')
@@ -588,6 +676,7 @@ export async function executeTool(
       const target = resolvePath(ctx.root, String(args.path ?? ''))
       if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止写入')
       assertFileWritable(ctx, target, '写入')
+      assertAgentWritable(ctx, target, '写入')
       const many = Array.isArray(args.edits) && args.edits.length > 0
       if (many && (args.edits as unknown[]).length > 20) throw new ToolError('edits 最多 20 处')
       const rawHunk = (item: unknown): Dict => (item ?? {}) as Dict
@@ -667,6 +756,7 @@ export async function executeTool(
       }
       if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止删除')
       assertFileWritable(ctx, target, '删除')
+      assertAgentWritable(ctx, target, '删除')
       const old = readText(target)
       const relative = relativePath(ctx.root, target)
       checkpointBeforeWrite(ctx, target)
@@ -679,6 +769,57 @@ export async function executeTool(
         title,
         summary: `${relative} 已删除`,
         detail: { path: relative, diff, additions, deletions },
+      })
+    }
+
+    if (name === 'create_project_script') {
+      const rawKind = String(args.kind ?? '').trim().toLowerCase()
+      const kind = rawKind === 'file' ? 'file' : rawKind === 'custom' ? 'custom' : ''
+      if (!kind) throw new ToolError("kind 必须是 file（本地脚本文件）或 custom（自定义命令）")
+      const scriptName = String(args.name ?? '').trim()
+      if (!scriptName) throw new ToolError('name 不能为空（脚本名称）')
+      const filePath = kind === 'file' ? String(args.path ?? '').trim() : ''
+      const command = kind === 'custom' ? String(args.command ?? '').trim() : ''
+      if (kind === 'file' && !filePath) {
+        throw new ToolError('引用本地脚本文件时需要 path（项目内相对路径，例如 scripts/start.ps1）')
+      }
+      if (kind === 'custom' && !command) throw new ToolError('自定义命令需要 command')
+
+      // 写入的是项目配置，文件保护与 Agent 写权限照样生效
+      const configPath = path.join(ctx.root, SCRIPTS_CONFIG_RELATIVE)
+      assertFileWritable(ctx, configPath, '写入')
+      assertAgentWritable(ctx, configPath, '写入')
+      checkpointBeforeWrite(ctx, configPath)
+      let list: ProjectScriptList
+      try {
+        list = createProjectScript(ctx.project_id, { name: scriptName, kind, path: filePath, command })
+      } catch (error) {
+        if (error instanceof HttpError) throw new ToolError(error.message)
+        throw error
+      }
+      ctx.changed_files.add(SCRIPTS_CONFIG_RELATIVE)
+      const created = list.scripts[list.scripts.length - 1]
+      return toolOutcome({
+        result: {
+          ok: true,
+          script: created ?? null,
+          scripts: list.scripts.map((item) => ({
+            name: item.name,
+            kind: item.kind,
+            detail: item.detail,
+          })),
+        },
+        tool,
+        title,
+        summary: `${created?.name ?? scriptName} · ${created?.detail ?? ''}`,
+        detail: {
+          output: [
+            `已在控制面板创建脚本「${created?.name ?? scriptName}」`,
+            `类型：${kind === 'file' ? '本地脚本文件' : '自定义命令'}`,
+            `实际命令：${created?.command ?? command}`,
+            `配置已写入 ${SCRIPTS_CONFIG_RELATIVE}，当前共 ${list.scripts.length} 个脚本`,
+          ],
+        },
       })
     }
 
