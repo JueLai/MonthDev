@@ -69,6 +69,58 @@ If you agree with the direction of "integrated tools + local data sovereignty + 
 - **Web search**: `web_search` / `web_fetch` (Bing + 360 HTML results, no API key needed) so agents can look things up outside the project
 - **Self-hosting development**: a built-in self project, `self_check` isolated validation (typecheck / isolated build / shadow-instance smoke test / frontend build) and supervised backend restart (`start-self.bat` + "restart backend" in the top bar); see the [self-hosting guide](dev/MonthDev自举开发指南.md) (Chinese)
 
+## Feature highlights
+
+A walkthrough of the parts you actually reach for every day.
+
+### Navigation page: search, shortcuts and wallpaper
+
+![Navigation page](images/导航页.jpg)
+
+The first screen is a clean start page: the search box switches between Bing / Baidu / Google, and sites or projects can be pinned as shortcuts, then dragged into order or grouped into folders. The wallpaper accepts remote URLs or local originals (4K is stored uncompressed) with adjustable dim and blur, and a built-in default that can be restored in one click. All of it lives in your browser — nothing goes through the backend.
+
+### Terminal: local / SSH with an AI assistant
+
+![Terminal](images/终端页展示.jpg)
+
+Open local shells and SSH remote hosts in the same page; sessions stay in the list and can be taken over at any time. The AI assistant sits next to the terminal and can see its output, so it can explain errors, assemble commands and help debug the environment without copy-paste round trips.
+
+### Version control: status, branches, commits and history
+
+![Built-in Git](images/内置Git展示.jpg)
+
+Everyday Git work without leaving MonthDev: review changes, stage, write a commit message, switch and create branches, commit and push, with a branch graph and patch details in the history — and the AI assistant can draft commit messages from the diff. It works for the self-hosting project too, where you confirm the merge after committing.
+
+### API testing: requests, variables, assertions and reports
+
+![API testing](images/测试页面展示.jpg)
+
+HTTP debugging, variables and secrets, assertions, SSE and WebSocket sessions, run reports and history in one workspace, with collections saved per project. Requests and responses can be handed straight to the AI for analysis.
+
+### Docs library: categories, Markdown preview and docs AI
+
+![Docs](images/文档功能展示.jpg)
+
+Project docs are organised by category; Markdown supports heading anchors, Mermaid diagrams and relative-path images. File tree, preview and docs AI sit side by side, relative links jump inside the app, and a README renders right where it lives.
+
+### Database workbench: connections, schema and SQL console
+
+![Database workbench](images/数据库展示.jpg)
+
+PostgreSQL / MySQL / SQLite in one place: browse schema and data, inspect the relation graph, and query from a read-only-protected SQL console. Credentials are encrypted locally, and the AI can read the schema to help you write SQL.
+
+### Gitea integration: repositories, issues, PRs and commits
+
+![Gitea integration](images/Gitea展.jpg)
+
+Repositories, issues, pull requests, members and commits from your own Gitea land in the same interface, so you are not hopping between browser tabs — and the AI can pitch in while you triage issues or review PRs.
+
+### Self-hosting development: develop MonthDev inside MonthDev
+
+![Self-hosting development](images/自举开发展示.jpg)
+
+MonthDev registers its own project: open it and let the AI change MonthDev's source. Frontend changes hot-reload through Vite; backend changes go through `self_check` (typecheck / isolated build / shadow-instance smoke test / frontend build) and are applied by a supervised restart that never cuts off the current conversation. See the [self-hosting guide](dev/MonthDev自举开发指南.md) (Chinese).
+
 ## Tech stack
 
 | Layer | Technology |
