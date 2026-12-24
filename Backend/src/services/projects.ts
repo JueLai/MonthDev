@@ -6,6 +6,7 @@ import path from 'node:path'
 import { desc, eq } from 'drizzle-orm'
 
 import { settings } from '../config.js'
+import { copyFilter } from '../lib/copyFilter.js'
 import { db } from '../db/client.js'
 import { aiChatSessions, dbConnections, projects } from '../db/schema.js'
 import { HttpError } from '../lib/errors.js'
@@ -305,30 +306,86 @@ export async function createEmpty(rawName: string): Promise<ProjectDto> {
   return register(name, 'empty', '')
 }
 
-export async function importLocal(rawSource: string): Promise<ProjectDto> {
-  const origin = path.resolve(rawSource.replace(/^~(?=$|[\\/])/, process.env.USERPROFILE ?? '~'))
-  const exists = statSync(origin, { throwIfNoEntry: false })
+export interface LocalImportProbe {
+  /** 解析后的绝对路径 */
+  path: string
+  /** 目录是否存在（用户还在输入时不提示） */
+  exists: boolean
+  /** 目录自身带 .git（仓库目录，或 submodule / worktree 的 .git 文件） */
+  has_git: boolean
+  /** 仓库当前分支，非仓库或探测失败时为空串 */
+  branch: string
+  /** 不能导入的原因，可导入时为空串 */
+  blocked: string
+}
 
-  if (!exists) throw new HttpError(400, '路径不存在')
-  if (!exists.isDirectory()) throw new HttpError(400, '请提供目录路径')
+/** 展开 ~ 并转绝对路径。 */
+function resolveLocalPath(rawSource: string): string {
+  return path.resolve(rawSource.replace(/^~(?=$|[\\/])/, process.env.USERPROFILE ?? '~'))
+}
+
+/** 解析并校验本地导入路径：存在、是目录、不包含工作区也不在工作区内。 */
+function resolveLocalSource(rawSource: string): string {
+  const origin = resolveLocalPath(rawSource)
+  const stats = statSync(origin, { throwIfNoEntry: false })
+
+  if (!stats) throw new HttpError(400, '路径不存在')
+  if (!stats.isDirectory()) throw new HttpError(400, '请提供目录路径')
 
   const root = path.resolve(settings.workspaceRoot)
-  const resolved = path.resolve(origin)
-
-  if (resolved === root || root.startsWith(resolved + path.sep)) {
+  if (origin === root || root.startsWith(origin + path.sep)) {
     throw new HttpError(400, '不能导入包含工作区目录的上级路径')
   }
-  if (resolved.startsWith(root + path.sep)) {
+  if (origin.startsWith(root + path.sep)) {
     throw new HttpError(400, '不能导入工作区目录内的路径')
   }
 
+  return origin
+}
+
+/**
+ * 探测本地路径：是否存在、是否带自己的 .git、当前分支、能否导入。
+ * 用户在弹窗里填路径时调用，再由用户决定要不要把 .git 一并拷过来。
+ */
+export async function probeLocalImport(rawSource: string): Promise<LocalImportProbe> {
+  const origin = resolveLocalPath(rawSource)
+  const stats = statSync(origin, { throwIfNoEntry: false })
+  if (!stats?.isDirectory()) {
+    return { path: origin, exists: false, has_git: false, branch: '', blocked: '' }
+  }
+
+  let blocked = ''
+  try {
+    resolveLocalSource(rawSource)
+  } catch (error) {
+    blocked = (error as Error).message
+  }
+
+  const hasGit = existsSync(path.join(origin, '.git'))
+  let branch = ''
+  if (hasGit) {
+    const head = await git(origin, ['symbolic-ref', '--short', '-q', 'HEAD'], { timeoutMs: 10_000 })
+    branch = head.code === 0 ? head.stdout.trim() : ''
+  }
+
+  return { path: origin, exists: true, has_git: hasGit, branch, blocked }
+}
+
+export async function importLocal(
+  rawSource: string,
+  options: { keepGit?: boolean } = {}
+): Promise<ProjectDto> {
+  const resolved = resolveLocalSource(rawSource)
+
   const name = uniqueName(sanitizeName(path.basename(resolved)))
+  const root = path.resolve(settings.workspaceRoot)
   const destination = path.join(root, name)
 
   try {
     await cp(resolved, destination, {
       recursive: true,
-      filter: (sourcePath) => !settings.ignoredDirs.includes(path.basename(sourcePath)),
+      // 是否保留 .git 交给用户决定，默认保留
+      filter: copyFilter(resolved, { keepGit: options.keepGit }),
     })
   } catch (error) {
     await rm(destination, { recursive: true, force: true })

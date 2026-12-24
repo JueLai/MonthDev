@@ -12,6 +12,7 @@ import {
 import path from 'node:path'
 
 import { settings } from '../config.js'
+import { copyFilter } from '../lib/copyFilter.js'
 import { HttpError } from '../lib/errors.js'
 import { relativeTo, resolveWithin, validateName } from '../lib/paths.js'
 import { isSelfProject, projectPath, refreshProject, SELF_IGNORED_DIRS } from './projects.js'
@@ -397,7 +398,8 @@ export async function transferEntry(
     if (isDirectory) {
       await cp(src, destination, {
         recursive: true,
-        filter: (item) => !settings.ignoredDirs.includes(path.basename(item)),
+        // 保留 .git，否则复制出来的文件夹不再是一个仓库（详见 copyFilter）
+        filter: copyFilter(src),
       })
     } else {
       await cp(src, destination)
