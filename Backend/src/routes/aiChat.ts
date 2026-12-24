@@ -56,6 +56,7 @@ const ModelEnabledSchema = z.object({
 })
 
 const ApprovalSchema = z.object({ approved: z.boolean() })
+const TurnApprovalSchema = z.object({ approval_mode: z.enum(['auto', 'ask']) })
 
 const QuestionAnswersSchema = z.object({
   answers: z.array(z.array(z.string().max(2000)).max(10)).max(8).default([]),
@@ -388,6 +389,13 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     const { sessionId } = request.params as { sessionId: string }
     chatService.stopTurn(sessionId)
     return reply.code(204).send()
+  })
+
+  /** 运行中切换本轮审批方式：等待审批时也能改成自动审批，后续工具调用立即生效。 */
+  app.post('/chat/sessions/:sessionId/approval-mode', async (request) => {
+    const { sessionId } = request.params as { sessionId: string }
+    const body = parseBody(TurnApprovalSchema, request.body ?? {})
+    return { approval_mode: chatService.setTurnApprovalMode(sessionId, body.approval_mode) }
   })
 
   app.post('/projects/:projectId/chat/retry', async (request, reply) => {

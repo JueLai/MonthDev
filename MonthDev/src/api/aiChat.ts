@@ -581,6 +581,17 @@ export function stopAiChatTurn(sessionId: string): Promise<void> {
   return api.post<void>(`/chat/sessions/${encodeURIComponent(sessionId)}/stop`, {})
 }
 
+/** 运行中切换本轮审批方式：等待审批时也能改成自动审批，后续工具调用立即生效。 */
+export function setAiTurnApprovalMode(
+  sessionId: string,
+  approvalMode: 'auto' | 'ask'
+): Promise<{ approval_mode: 'auto' | 'ask' }> {
+  return api.post<{ approval_mode: 'auto' | 'ask' }>(
+    `/chat/sessions/${encodeURIComponent(sessionId)}/approval-mode`,
+    { approval_mode: approvalMode }
+  )
+}
+
 export function resolveAiApproval(approvalId: string, approved: boolean): Promise<void> {
   return api.post<void>(`/chat/approvals/${encodeURIComponent(approvalId)}`, { approved })
 }
