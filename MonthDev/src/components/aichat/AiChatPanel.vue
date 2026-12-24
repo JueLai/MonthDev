@@ -118,6 +118,8 @@ const scroller = ref<HTMLElement | null>(null)
 const modelDialog = ref(false)
 const settingsDialog = ref(false)
 const composer = ref<HTMLFormElement | null>(null)
+/** 面板根节点，用于判断快捷键是不是在对话面板里按的 */
+const panelRoot = ref<HTMLElement | null>(null)
 const input = ref<HTMLTextAreaElement | null>(null)
 const brandRef = ref<InstanceType<typeof AiBrandWordmark> | null>(null)
 
@@ -566,6 +568,47 @@ async function submitPendingQuestion(answers: string[][]) {
 
 /** 新对话空状态下输入框垂直居中显示 */
 const composerCentered = computed(() => messages.value.length === 0)
+
+// ------------------------------------------------------------ 对话区字号缩放
+const FONT_SIZE_KEY = 'monthdev.ai.chatFontSize'
+const FONT_SIZE_DEFAULT = 13
+const FONT_SIZE_MIN = 11
+const FONT_SIZE_MAX = 18
+
+function readFontSize(): number {
+  const raw = Number(window.localStorage.getItem(FONT_SIZE_KEY))
+  if (!Number.isFinite(raw) || raw <= 0) return FONT_SIZE_DEFAULT
+  return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, raw))
+}
+
+const chatFontSize = ref(readFontSize())
+/** 消息区按比例缩放，代码块、工具块一起跟着变 */
+const chatFontScale = computed(() => chatFontSize.value / FONT_SIZE_DEFAULT)
+
+function applyFontSize(next: number, notify = true): void {
+  const clamped = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(next)))
+  if (clamped === chatFontSize.value) return
+  chatFontSize.value = clamped
+  window.localStorage.setItem(FONT_SIZE_KEY, String(clamped))
+  if (notify) toast.info(`对话字号 ${clamped}px`)
+}
+
+/** Ctrl + / - / 0 缩放对话区字号，只在对话面板内响应，不影响编辑器与终端 */
+function handleFontKeydown(event: KeyboardEvent): void {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+  const active = document.activeElement as HTMLElement | null
+  if (!active || !panelRoot.value?.contains(active)) return
+  if (event.key === '=' || event.key === '+') applyFontSize(chatFontSize.value + 1)
+  else if (event.key === '-' || event.key === '_') applyFontSize(chatFontSize.value - 1)
+  else if (event.key === '0') applyFontSize(FONT_SIZE_DEFAULT)
+  else return
+  event.preventDefault()
+}
+
+const panelStyle = computed(() => ({
+  ...(props.expanded ? {} : { width: `${width.value}px` }),
+  '--ai-chat-font-scale': String(chatFontScale.value),
+}))
 const currentMode = computed(() => store.mode(props.projectId))
 const currentApproval = computed(() => store.approvalMode(props.projectId))
 
@@ -1504,6 +1547,7 @@ watch(
 onBeforeUnmount(() => {
   if (elapsedTimer !== undefined) window.clearInterval(elapsedTimer)
   window.removeEventListener('resize', handleViewportResize)
+  window.removeEventListener('keydown', handleFontKeydown)
   // 正在拖拽时卸载组件，清理全局事件监听和拖拽状态类
   stopInputResize?.()
   stopPanelResize?.()
@@ -1684,6 +1728,7 @@ watch(
 
 onMounted(async () => {
   window.addEventListener('resize', handleViewportResize)
+  window.addEventListener('keydown', handleFontKeydown)
   store.setPanelOpen(true)
   void nextTick(syncInputHeight)
   try {
@@ -1708,9 +1753,10 @@ onBeforeUnmount(() => {
 <template>
   <div class="ai-chat-shell" :class="{ 'is-expanded': expanded }">
     <aside
+      ref="panelRoot"
       class="ai-chat"
       :class="{ 'is-wide-content': contentWide, 'is-composer-centered': composerCentered }"
-      :style="expanded ? undefined : { width: `${width}px` }"
+      :style="panelStyle"
     >
       <div
         v-if="!expanded"
@@ -2192,6 +2238,26 @@ onBeforeUnmount(() => {
                 :options="modelOptions"
                 placeholder="默认模型"
               />
+              <button
+                type="button"
+                class="ai-chat__tool-btn ai-chat__font-btn"
+                title="缩小对话字号（Ctrl -）"
+                :disabled="chatFontSize <= FONT_SIZE_MIN"
+                @mousedown.prevent
+                @click="applyFontSize(chatFontSize - 1)"
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                class="ai-chat__tool-btn ai-chat__font-btn"
+                title="放大对话字号（Ctrl +），Ctrl 0 恢复默认"
+                :disabled="chatFontSize >= FONT_SIZE_MAX"
+                @mousedown.prevent
+                @click="applyFontSize(chatFontSize + 1)"
+              >
+                A+
+              </button>
             </div>
 
             <UiButton
@@ -2862,6 +2928,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+  /* 字号缩放：整块消息区按比例缩放，代码块与工具块一起变 */
+  zoom: var(--ai-chat-font-scale, 1);
   /*
    * 底部多留 100px：输入框上沿有一只桌宠，最后一条消息滚到底时
    * 会被它挡住，留出这段空白刚好避开。
@@ -3592,6 +3660,15 @@ onBeforeUnmount(() => {
 .ai-chat__tool-btn:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* 字号缩放按钮：用字母当图标，比其他图标按钮窄一点 */
+.ai-chat__font-btn {
+  width: auto;
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 
 /* 工具栏下拉框：沿用 UiSelect，但压缩成无边框的紧凑样式 */
