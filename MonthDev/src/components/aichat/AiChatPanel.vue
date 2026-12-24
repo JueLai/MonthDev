@@ -278,6 +278,10 @@ function readWidth() {
 const width = ref(readWidth())
 const viewportWidth = ref(window.innerWidth)
 
+/** 距离「切到全宽（vibe）模式」的吸附阈值：拖进阈值后宽度吸到边界并给出提示 */
+const SNAP_DISTANCE = 48
+const snapReady = ref(false)
+
 /** 分栏模式下对话面板可拖到的最大宽度（超过后左侧区域收起） */
 function splitLimit() {
   const sessions = sessionsOpen.value ? sessionsWidth.value : 0
@@ -326,17 +330,22 @@ function startResize(event: PointerEvent) {
     const next = startWidth + startX - moveEvent.clientX
     // 拖到左侧区域无法保留最小宽度时，切换为仅保留对话面板
     if (next > splitLimit()) {
+      snapReady.value = false
       stopResize()
       emit('expand')
       return
     }
     // 拖到最小宽度以下时自动收起面板
     if (next < MIN_WIDTH) {
+      snapReady.value = false
       stopResize()
       emit('close')
       return
     }
-    setWidth(next)
+    // 接近边界时宽度吸附到极限位置并亮出提示，松手才真正切全宽
+    const nearEdge = splitLimit() - next <= SNAP_DISTANCE
+    snapReady.value = nearEdge
+    setWidth(nearEdge ? splitLimit() : next)
   }
 
   function stopResize() {
@@ -345,6 +354,10 @@ function startResize(event: PointerEvent) {
     document.body.classList.remove('is-resizing')
     stopPanelResize = null
     persistWidth()
+    if (snapReady.value) {
+      snapReady.value = false
+      emit('expand')
+    }
   }
 
   stopPanelResize = stopResize
@@ -352,15 +365,33 @@ function startResize(event: PointerEvent) {
   window.addEventListener('pointerup', stopResize)
 }
 
+/** 键盘往左越过边界时的提示计时，避免“按一下面板直接跳走” */
+let snapTimer: number | undefined
+
+function clearSnapTimer() {
+  if (snapTimer === undefined) return
+  window.clearTimeout(snapTimer)
+  snapTimer = undefined
+}
+
 function handleResizeKey(event: KeyboardEvent) {
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
 
   event.preventDefault()
+  clearSnapTimer()
   const next = width.value + (event.key === 'ArrowLeft' ? 16 : -16)
   if (next > splitLimit()) {
-    emit('expand')
+    // 先吸到边界并亮出提示，短暂停留后切全宽
+    snapReady.value = true
+    setWidth(splitLimit())
+    snapTimer = window.setTimeout(() => {
+      snapTimer = undefined
+      snapReady.value = false
+      emit('expand')
+    }, 400)
     return
   }
+  snapReady.value = false
   if (next < MIN_WIDTH) {
     emit('close')
     return
@@ -1552,6 +1583,8 @@ onBeforeUnmount(() => {
   stopInputResize?.()
   stopPanelResize?.()
   stopSessionsResize?.()
+  clearSnapTimer()
+  snapReady.value = false
 })
 
 /** 本轮执行耗时：结束后取记录值，流式过程中按当前时间实时计算 */
@@ -1761,6 +1794,7 @@ onBeforeUnmount(() => {
       <div
         v-if="!expanded"
         class="ai-chat__splitter"
+        :class="{ 'is-snap': snapReady }"
         role="separator"
         aria-orientation="vertical"
         :aria-valuemin="MIN_WIDTH"
@@ -1770,6 +1804,9 @@ onBeforeUnmount(() => {
         @pointerdown.prevent="startResize"
         @keydown="handleResizeKey"
       />
+      <div v-if="snapReady" class="ai-chat__snap-hint" role="status">
+        松手进入 vibe 模式（只保留对话）
+      </div>
       <header class="ai-chat__head">
         <div class="ai-chat__top">
           <span class="ai-chat__badge">
@@ -2515,12 +2552,51 @@ onBeforeUnmount(() => {
   left: 3px;
   width: 1px;
   background: transparent;
-  transition: background-color 150ms ease;
+  transition:
+    background-color 150ms ease,
+    left 150ms ease,
+    width 150ms ease;
 }
 
 .ai-chat__splitter:hover::after,
 .ai-chat__splitter:focus-visible::after {
   background: var(--accent);
+}
+
+/* 进入吸附阈值：分割线加粗加亮，配合提示条表达“松手就切过去” */
+.ai-chat__splitter.is-snap::after {
+  left: 2px;
+  width: 4px;
+  background: var(--accent);
+}
+
+.ai-chat__snap-hint {
+  position: absolute;
+  top: 50%;
+  left: 14px;
+  z-index: 6;
+  padding: 4px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateY(-50%);
+  animation: ai-chat-snap-in 160ms ease-out;
+}
+
+@keyframes ai-chat-snap-in {
+  from {
+    opacity: 0;
+    transform: translate(-6px, -50%);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate(0, -50%);
+  }
 }
 
 .ai-chat__splitter:focus-visible {
@@ -3780,7 +3856,8 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .ai-chat__spin,
-  .ai-chat__sessions-panel {
+  .ai-chat__sessions-panel,
+  .ai-chat__snap-hint {
     animation: none;
   }
 
