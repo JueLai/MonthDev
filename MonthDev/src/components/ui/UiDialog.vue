@@ -12,6 +12,8 @@ const props = withDefaults(
     closeOnMask?: boolean
     /** 透明无内边距容器：不渲染默认头部与底部操作区，由内容自行布局 */
     plain?: boolean
+    /** 关闭前的拦截回调：返回 false 则留在弹窗内（例如有未保存的修改） */
+    beforeClose?: () => boolean | Promise<boolean>
   }>(),
   {
     width: 440,
@@ -28,8 +30,12 @@ const panel = ref<HTMLElement | null>(null)
 let previousActive: HTMLElement | null = null
 let maskPressed = false
 
-function close() {
+async function close() {
   if (!props.closeOnMask) return
+  if (props.beforeClose) {
+    const allowed = await props.beforeClose()
+    if (!allowed) return
+  }
   emit('update:visible', false)
 }
 
