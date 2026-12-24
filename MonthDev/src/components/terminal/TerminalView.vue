@@ -290,7 +290,8 @@ onMounted(() => {
     fontSize: props.fontSize,
     lineHeight: 1.35,
     cursorBlink: !props.readonly,
-    scrollback: 5000,
+    // 行数给得宽一些：跑一次 git log 这类长输出时，前面的历史不被挤出自己的缓冲
+    scrollback: 20000,
     theme: theme.value,
   })
 
