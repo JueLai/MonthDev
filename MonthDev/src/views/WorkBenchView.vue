@@ -522,13 +522,34 @@ function handleResizeKey(event: KeyboardEvent) {
 /** 点击文件树空白区域时清空多选 */
 function handleTreeBackgroundClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null
-  if (target?.closest('.file-tree__item, .file-tree__inline, input')) return
+  if (target?.closest('.file-tree__item, .file-tree__delete, .file-tree__inline, input')) return
   store.clearSelection()
 }
 
-/** Esc 清空文件树多选 */
+/** 焦点在输入框里时不响应文件树快捷键 */
+function isTypingTarget(target: EventTarget | null) {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
+}
+
+/** Esc 清空文件树多选；Delete 删除选中的节点（与右键菜单同一条动作） */
 function handleTreeKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && activeSection.value === 'code') store.clearSelection()
+  if (activeSection.value !== 'code') return
+
+  if (event.key === 'Escape') {
+    store.clearSelection()
+    return
+  }
+
+  if (event.key !== 'Delete' || event.ctrlKey || event.metaKey || event.altKey) return
+  if (isTypingTarget(event.target)) return
+
+  const paths = store.orderedSelection(store.selectedPaths)
+  if (!paths.length) return
+
+  event.preventDefault()
+  store.requestDeletePaths(paths)
 }
 
 onMounted(async () => {
