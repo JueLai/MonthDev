@@ -15,6 +15,7 @@ import {
   History,
   ListTree,
   LoaderCircle,
+  MessageCircleQuestionMark,
   MessageSquare,
   Minimize2,
   NotebookPen,
@@ -500,6 +501,47 @@ const pendingQuestion = computed(() => {
   }
   return null
 })
+
+/** 当前等待用户审批的工具块（同一时间只有一个） */
+const pendingApproval = computed(() => {
+  for (const message of messages.value) {
+    for (const block of message.blocks) {
+      if (block.type === 'tool' && block.approval?.state === 'pending') return block.approval
+    }
+  }
+  return null
+})
+
+/** 等待状态：审批 > 回答 > 模型运行中；固定显示在输入框上方，不受滚动位置影响 */
+const waitingState = computed<'approval' | 'question' | 'running' | null>(() => {
+  if (pendingApproval.value) return 'approval'
+  if (pendingQuestion.value) return 'question'
+  if (busy.value) return 'running'
+  return null
+})
+
+const waitingText = computed(() => {
+  if (waitingState.value === 'approval') return '等待你的审批'
+  if (waitingState.value === 'question') return '等待你的回答'
+  return currentMode.value === 'agent' ? 'Agent 正在处理…' : '正在回答…'
+})
+
+/** 点状态条定位到待审批的工具块，并闪烁一次提醒 */
+function revealPendingApproval() {
+  const el = scroller.value?.querySelector<HTMLElement>('.ai-chat__tool.is-awaiting-approval')
+  if (!el) return
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' })
+  if (reduce) return
+  el.animate(
+    [
+      { boxShadow: '0 0 0 0 var(--accent-line)' },
+      { boxShadow: '0 0 0 5px var(--accent-line)' },
+      { boxShadow: '0 0 0 0 var(--accent-line)' },
+    ],
+    { duration: 800, iterations: 2 },
+  )
+}
 
 /** 桌宠用：最后一轮助手消息的最后一个内容块类型，用来区分“思考”和“干活” */
 const petLastBlock = computed<'text' | 'think' | 'tool' | 'compaction' | null>(() => {
@@ -1892,11 +1934,25 @@ onBeforeUnmount(() => {
             />
           </div>
         </template>
+      </div>
 
-        <div v-if="busy" class="ai-chat__typing">
-          <LoaderCircle :size="12" class="ai-chat__spin" />
-          {{ pendingQuestion ? '等待你的回答…' : currentMode === 'agent' ? 'Agent 正在处理…' : '正在回答…' }}
-        </div>
+      <div v-if="waitingState" class="ai-chat__waiting" :class="`is-${waitingState}`">
+        <button
+          v-if="waitingState === 'approval'"
+          type="button"
+          class="ai-chat__waiting-main"
+          title="点击定位到待审批的工具"
+          @click="revealPendingApproval"
+        >
+          <ShieldAlert :size="12" />
+          <span>{{ waitingText }}</span>
+          <span class="ai-chat__waiting-hint">点击定位</span>
+        </button>
+        <span v-else class="ai-chat__waiting-main">
+          <MessageCircleQuestionMark v-if="waitingState === 'question'" :size="12" />
+          <LoaderCircle v-else :size="12" class="ai-chat__spin" />
+          <span>{{ waitingText }}</span>
+        </span>
       </div>
 
       <footer class="ai-chat__foot">
@@ -3037,12 +3093,61 @@ onBeforeUnmount(() => {
   line-height: 1.6;
 }
 
-.ai-chat__typing {
+/* 等待状态条：固定在输入框上方，不随消息列表滚动 */
+.ai-chat__waiting {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  padding: 5px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--text-subtle);
+  font-size: 12px;
+}
+
+.ai-chat__waiting.is-approval {
+  border-top-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.ai-chat__waiting.is-question {
+  border-top-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.ai-chat__waiting-main {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.ai-chat__waiting.is-approval .ai-chat__waiting-main {
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ai-chat__waiting.is-approval .ai-chat__waiting-main:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.ai-chat__waiting-hint {
   color: var(--text-subtle);
-  font-size: 12px;
+  font-weight: 400;
+  font-size: 11px;
+}
+
+.ai-chat__waiting.is-approval .ai-chat__waiting-main:hover .ai-chat__waiting-hint {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .ai-chat__spin {
