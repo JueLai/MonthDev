@@ -6,6 +6,7 @@ import {
   Bot,
   ChevronDown,
   ChevronRight,
+  ChevronsLeft,
   Copy,
   Download,
   FileText,
@@ -278,9 +279,18 @@ function readWidth() {
 const width = ref(readWidth())
 const viewportWidth = ref(window.innerWidth)
 
-/** 距离「切到全宽（vibe）模式」的吸附阈值：拖进阈值后宽度吸到边界并给出提示 */
+/** 距离「切到全宽（vibe）模式」的引导区：进入后左侧探出预告动画，松手才切全宽 */
 const SNAP_DISTANCE = 48
-const snapReady = ref(false)
+/**
+ * 引导进度：0 = 没进引导区，1 = 已到/越过全宽边界。
+ * 宽度不再一下跳到边界，而是继续跟着指针走，进度只用来驱动左侧探出的引导动画。
+ */
+const snapProgress = ref(0)
+const snapReady = computed(() => snapProgress.value > 0)
+
+function setSnapProgress(value: number) {
+  snapProgress.value = Math.min(1, Math.max(0, value))
+}
 
 /** 分栏模式下对话面板可拖到的最大宽度（超过后左侧区域收起） */
 function splitLimit() {
@@ -328,24 +338,18 @@ function startResize(event: PointerEvent) {
 
   function handleMove(moveEvent: PointerEvent) {
     const next = startWidth + startX - moveEvent.clientX
-    // 拖到左侧区域无法保留最小宽度时，切换为仅保留对话面板
-    if (next > splitLimit()) {
-      snapReady.value = false
-      stopResize()
-      emit('expand')
-      return
-    }
     // 拖到最小宽度以下时自动收起面板
     if (next < MIN_WIDTH) {
-      snapReady.value = false
+      snapProgress.value = 0
       stopResize()
       emit('close')
       return
     }
-    // 接近边界时宽度吸附到极限位置并亮出提示，松手才真正切全宽
-    const nearEdge = splitLimit() - next <= SNAP_DISTANCE
-    snapReady.value = nearEdge
-    setWidth(nearEdge ? splitLimit() : next)
+    // 宽度始终跟着指针走，不做瞬间吸附；靠近全宽边界时左侧探出引导动画，
+    // 越过边界后宽度停在极限位置，等松手再切全宽
+    const limit = splitLimit()
+    setWidth(Math.min(next, limit))
+    setSnapProgress(1 - (limit - next) / SNAP_DISTANCE)
   }
 
   function stopResize() {
@@ -355,7 +359,7 @@ function startResize(event: PointerEvent) {
     stopPanelResize = null
     persistWidth()
     if (snapReady.value) {
-      snapReady.value = false
+      snapProgress.value = 0
       emit('expand')
     }
   }
@@ -381,17 +385,17 @@ function handleResizeKey(event: KeyboardEvent) {
   clearSnapTimer()
   const next = width.value + (event.key === 'ArrowLeft' ? 16 : -16)
   if (next > splitLimit()) {
-    // 先吸到边界并亮出提示，短暂停留后切全宽
-    snapReady.value = true
+    // 先亮出引导动画（宽度按步长走，不一下跳到边界），短暂停留后切全宽
+    setSnapProgress(1)
     setWidth(splitLimit())
     snapTimer = window.setTimeout(() => {
       snapTimer = undefined
-      snapReady.value = false
+      snapProgress.value = 0
       emit('expand')
     }, 400)
     return
   }
-  snapReady.value = false
+  snapProgress.value = 0
   if (next < MIN_WIDTH) {
     emit('close')
     return
@@ -639,6 +643,8 @@ function handleFontKeydown(event: KeyboardEvent): void {
 const panelStyle = computed(() => ({
   ...(props.expanded ? {} : { width: `${width.value}px` }),
   '--ai-chat-font-scale': String(chatFontScale.value),
+  /* 引导动画的拖动进度（0~1），驱动左侧预告条的宽度与透明度 */
+  '--ai-chat-snap': String(snapProgress.value),
 }))
 const currentMode = computed(() => store.mode(props.projectId))
 const currentApproval = computed(() => store.approvalMode(props.projectId))
@@ -1584,7 +1590,7 @@ onBeforeUnmount(() => {
   stopPanelResize?.()
   stopSessionsResize?.()
   clearSnapTimer()
-  snapReady.value = false
+  snapProgress.value = 0
 })
 
 /** 本轮执行耗时：结束后取记录值，流式过程中按当前时间实时计算 */
@@ -1804,6 +1810,9 @@ onBeforeUnmount(() => {
         @pointerdown.prevent="startResize"
         @keydown="handleResizeKey"
       />
+      <div v-if="!expanded && snapReady" class="ai-chat__peek" aria-hidden="true">
+        <ChevronsLeft class="ai-chat__peek-icon" :size="16" />
+      </div>
       <div v-if="snapReady" class="ai-chat__snap-hint" role="status">
         松手进入 vibe 模式（只保留对话）
       </div>
@@ -2563,17 +2572,61 @@ onBeforeUnmount(() => {
   background: var(--accent);
 }
 
-/* 进入吸附阈值：分割线加粗加亮，配合提示条表达“松手就切过去” */
+/* 进入引导区：分割线加粗加亮，配合探出的预告条表达“再往左还有东西” */
 .ai-chat__splitter.is-snap::after {
   left: 2px;
   width: 4px;
   background: var(--accent);
 }
 
+/*
+ * 引导动画：靠近全宽边界时，左侧探出一条“再往左还有东西”的预告条。
+ * 宽度与透明度跟着拖动进度走，而不是把面板宽度一下吸到边界。
+ */
+.ai-chat__peek {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: calc(var(--ai-chat-snap, 0) * 40px);
+  padding-right: 6px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 26%, transparent) 100%
+  );
+  opacity: var(--ai-chat-snap, 0);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ai-chat__peek-icon {
+  flex: none;
+  color: var(--accent);
+  animation: ai-chat-peek-nudge 1s ease-in-out infinite;
+}
+
+@keyframes ai-chat-peek-nudge {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: translateX(0);
+  }
+
+  50% {
+    opacity: 1;
+    transform: translateX(-4px);
+  }
+}
+
 .ai-chat__snap-hint {
   position: absolute;
   top: 50%;
-  left: 14px;
+  left: calc(10px + var(--ai-chat-snap, 0) * 40px);
   z-index: 6;
   padding: 4px 8px;
   border: 1px solid var(--accent);
@@ -3857,6 +3910,7 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .ai-chat__spin,
   .ai-chat__sessions-panel,
+  .ai-chat__peek-icon,
   .ai-chat__snap-hint {
     animation: none;
   }
