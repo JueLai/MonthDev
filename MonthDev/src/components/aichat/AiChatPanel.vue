@@ -261,7 +261,7 @@ function startInputResize(event: PointerEvent) {
 
 const MIN_WIDTH = 300
 /** 分栏模式下左侧保留的最小宽度，继续拖宽则切换为仅显示对话面板 */
-const MIN_LEFT_WIDTH = 420
+const MIN_LEFT_WIDTH = 520
 const WIDTH_KEY = prefKey('monthdev.ai.width')
 
 function readWidth() {
