@@ -37,7 +37,7 @@ const docAnchor = ref('')
 
 /** 文档侧栏宽度：与代码页文件树一致，可拖动调整，拖到阈值以下自动收起 */
 const MIN_SIDEBAR_WIDTH = 200
-const MAX_SIDEBAR_WIDTH = 480
+const MAX_SIDEBAR_WIDTH = 380
 const SIDEBAR_COLLAPSE_THRESHOLD = 200
 const sidebarWidth = ref(240)
 const sidebarCollapsed = ref(false)

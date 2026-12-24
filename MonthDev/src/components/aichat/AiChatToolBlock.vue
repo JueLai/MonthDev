@@ -8,6 +8,7 @@ import {
   LoaderCircle,
   MessageCircleQuestionMark,
   Search,
+  ShieldAlert,
   Square,
   SquarePen,
   Terminal,
@@ -35,8 +36,16 @@ const emit = defineEmits<{
   (e: 'open-terminal', sessionId: string): void
 }>()
 
-/** 块内折叠状态默认收起，点击 header 展开/收起 */
-const expanded = ref(false)
+/** 写入 / 删除类工具会真的改动文件，默认展开让人直接看到改了什么；读取、搜索等其余工具默认收起 */
+const DEFAULT_EXPANDED_TOOLS = new Set(['write', 'delete'])
+
+const defaultExpanded = computed(() => DEFAULT_EXPANDED_TOOLS.has(props.block.tool))
+
+/** 块内折叠状态：写入类默认展开，其余默认收起，点击 header 切换 */
+const expanded = ref(defaultExpanded.value)
+
+/** 用户手动点过折叠开关后，不再被流式输出的自动展开/收起覆盖 */
+const userToggled = ref(false)
 
 function toolIcon(tool: string) {
   if (tool === 'command') return Terminal
@@ -121,6 +130,7 @@ function openToolPath() {
 
 function toggleTool() {
   if (!hasDetail.value) return
+  userToggled.value = true
   expanded.value = !expanded.value
 }
 
@@ -142,19 +152,26 @@ function approvalLabel(block: ToolBlock) {
   return '已拒绝'
 }
 
-/** 当前正在执行/输出的块自动展开，执行完或输出结束后自动收起 */
+/** 正在等用户审批：卡片整体高亮并在标题行带徽标，折叠或滚远时也能一眼看到 */
+const awaitingApproval = computed(() => props.block.approval?.state === 'pending')
+
+/** 当前正在执行/输出的块自动展开，结束后回到各自的默认状态（写入类保持展开） */
 watch(
   () => props.streaming && hasDetail.value,
   (active, wasActive) => {
+    if (userToggled.value) return
     if (active) expanded.value = true
-    else if (wasActive) expanded.value = false
+    else if (wasActive) expanded.value = defaultExpanded.value
   },
   { immediate: true },
 )
 </script>
 
 <template>
-  <div class="ai-chat__tool" :class="{ 'is-error': block.state === 'error' }">
+  <div
+    class="ai-chat__tool"
+    :class="{ 'is-error': block.state === 'error', 'is-awaiting-approval': awaitingApproval }"
+  >
     <div
       class="ai-chat__tool-head"
       :class="{ 'is-toggle': hasDetail }"
@@ -196,6 +213,10 @@ watch(
       >
         打开终端
       </button>
+      <span v-if="awaitingApproval" class="ai-chat__approval-badge">
+        <ShieldAlert :size="11" />
+        待审批
+      </span>
       <LoaderCircle v-if="block.state === 'running'" :size="12" class="ai-chat__spin" />
       <Check v-else-if="block.state === 'done'" :size="12" class="ai-chat__ok" />
       <Square v-else-if="block.state === 'stopped'" :size="10" class="ai-chat__stopped" />
@@ -209,7 +230,11 @@ watch(
       />
     </div>
 
-    <div v-if="block.approval" class="ai-chat__approval">
+    <div
+      v-if="block.approval"
+      class="ai-chat__approval"
+      :class="{ 'is-pending': awaitingApproval }"
+    >
       <span class="ai-chat__approval-label">{{ approvalLabel(block) }}</span>
       <div v-if="block.approval.state === 'pending'" class="ai-chat__approval-actions">
         <button
@@ -444,6 +469,29 @@ watch(
   visibility: hidden;
 }
 
+/* 待审批卡片高亮：浅强调底色 + 强调色边框，与普通工具行拉开差距 */
+.ai-chat__tool.is-awaiting-approval {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+/* 待审批徽标：沿用页面标签的「浅底 + 强调色文字」（对齐 ai-chat__qa-tag / question-tag），
+   只是窄一号并加浅描边，保证在 accent-soft 卡片底色上仍能看清 */
+.ai-chat__approval-badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 14px;
+}
+
 .ai-chat__approval {
   display: flex;
   align-items: center;
@@ -456,6 +504,17 @@ watch(
 .ai-chat__approval-label {
   color: var(--text-muted);
   font-size: 11.5px;
+}
+
+/* 待审批时审批条与卡片同为浅强调底，不再往下叠一层白底 */
+.ai-chat__approval.is-pending {
+  border-top-color: var(--accent-line);
+  background: transparent;
+}
+
+.ai-chat__approval.is-pending .ai-chat__approval-label {
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .ai-chat__approval-actions {
@@ -490,6 +549,23 @@ watch(
 
 .ai-chat__reject:hover {
   background: var(--danger-soft);
+}
+
+/* 待审批时主操作（允许）沿用页面主按钮的深色实心（UiButton primary / ai-chat__qa-submit），
+   拒绝保持危险色描边；两个按钮的尺寸与其余状态一致，避免待审批时整块跳一格 */
+.ai-chat__approval.is-pending .ai-chat__approve {
+  border-color: var(--solid-bg);
+  background: var(--solid-bg);
+  color: var(--solid-text);
+}
+
+.ai-chat__approval.is-pending .ai-chat__approve:hover {
+  border-color: var(--solid-bg-hover);
+  background: var(--solid-bg-hover);
+}
+
+.ai-chat__approval.is-pending .ai-chat__reject {
+  border-color: var(--danger-line);
 }
 
 /* ask_user 问答结果：交互弹窗位于输入框上方，这里只展示已提交的回答 */

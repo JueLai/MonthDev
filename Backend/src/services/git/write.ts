@@ -1,8 +1,9 @@
-import { statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { HttpError } from '../../lib/errors.js'
+import { defaultBranch, git } from '../../lib/git.js'
 import { lockKey, withLock } from '../../lib/lock.js'
 import { normalizeRelative, resolveWithin } from '../../lib/paths.js'
 import { readFile } from '../files.js'
@@ -28,6 +29,24 @@ function validatePaths(paths: string[]): string[] {
     }
     return clean
   })
+}
+
+/**
+ * 在项目根目录初始化 Git 仓库（前端「初始化 Git 仓库」按钮，用于没有自身 .git 的项目）。
+ *
+ * 以项目根有没有 .git 判断是否已初始化：项目目录就在月台仓库的 WorkSpace/ 下，
+ * 用「是否位于仓库内」判断会一路向上找到月台仓库，误以为已经是仓库。
+ */
+export async function initRepo(projectId: string): Promise<{ branch: string; output: string }> {
+  const cwd = requireRepo(projectId, '')
+  if (existsSync(path.join(cwd, '.git'))) throw new HttpError(400, '该项目已经是 Git 仓库')
+
+  const branch = await defaultBranch(cwd)
+  const result = await git(cwd, ['init', '-b', branch], { timeoutMs: 30_000 })
+  if (result.code !== 0) throw new HttpError(400, errorDetail(result))
+
+  const lines = (result.stdout || result.stderr).split(/\r?\n/).filter((line) => line.trim())
+  return { branch, output: lines.slice(-3).join('\n') }
 }
 
 export async function stage(projectId: string, paths: string[], repo = ''): Promise<void> {

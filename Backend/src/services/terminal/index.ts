@@ -16,6 +16,7 @@ import {
   MAX_TAIL_LINES,
   REAP_INTERVAL,
   TerminalSession,
+  isAwaitingInput,
   resolveCwd,
   type SshTarget,
 } from './session.js'
@@ -235,6 +236,70 @@ export function closeSession(projectId: string, sessionId: string): void {
 
 export function stopSession(projectId: string, sessionId: string): void {
   requireSession(projectId, sessionId).terminate()
+}
+
+/**
+ * 某个对话会话当前名下的 Agent 终端 id 集合。
+ * 轮次开始时拍一份快照，收尾时拿它对比就能知道「本轮新建了哪些」。
+ */
+export function agentSessionIds(projectId: string, agentSessionId: string): Set<string> {
+  return new Set(
+    [...sessions.values()]
+      .filter(
+        (session) =>
+          session.projectId === projectId &&
+          session.owner === 'agent' &&
+          session.agentSessionId === agentSessionId
+      )
+      .map((session) => session.id)
+  )
+}
+
+/**
+ * 轮次收尾：关掉本轮新建的 Agent 终端，避免标签一路堆积。
+ * 保留例外（不由本函数处理）：
+ * - 本轮之前就存在的终端（上一轮留下的常驻服务）；
+ * - 用户已接管、亲自输入过的终端；
+ * - 进程正停在交互提示上等待输入（等用户或下一轮回答）；
+ * - kind='command' 的只读命令条目（由 MAX_COMMAND_SESSIONS 自己回收）。
+ */
+export function closeTurnAgentSessions(
+  projectId: string,
+  agentSessionId: string,
+  before: Set<string>
+): string[] {
+  const closed: string[] = []
+  for (const session of [...sessions.values()]) {
+    if (session.projectId !== projectId) continue
+    if (session.owner !== 'agent' || session.agentSessionId !== agentSessionId) continue
+    if (session.kind === 'command') continue
+    if (before.has(session.id)) continue
+    if (session.touchedByUser) continue
+    if (isAwaitingInput(session)) continue
+    disposeSession(session)
+    closed.push(session.id)
+  }
+  return closed
+}
+
+/** 对话会话被删除时，关掉它名下的全部 Agent 终端（不再区分是否被接管）。 */
+export function closeAgentSessionsOf(agentSessionId: string): string[] {
+  const closed: string[] = []
+  for (const session of [...sessions.values()]) {
+    if (session.owner !== 'agent' || session.agentSessionId !== agentSessionId) continue
+    if (session.kind === 'command') continue
+    disposeSession(session)
+    closed.push(session.id)
+  }
+  return closed
+}
+
+/** 从登记表里摘掉并终止会话，顺手清掉它外挂的 SSH 文件与 Agent 占用状态。 */
+function disposeSession(session: TerminalSession): void {
+  sessions.delete(session.id)
+  session.terminate()
+  closeSshFiles(session.id)
+  agent.forget(session.id)
 }
 
 export function tailSession(

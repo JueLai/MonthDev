@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 /**
  * 输入框上沿的桌宠：角色表情图（public/pet）+ CSS 分层动画。
@@ -80,6 +80,7 @@ watch(
 
 // ------------------------------------------------------------ 台词
 
+/** 闲聊台词：点一下鲸鱼娘时随机冒一句 */
 const POKE_LINES = [
   'token 来，token 来～',
   '白米饭~',
@@ -89,10 +90,87 @@ const POKE_LINES = [
   '摸鱼中，请勿打扰',
   '再戳就要收费了哦',
   '思考很费白米饭的',
+  '咕噜咕噜…冒泡中',
+  '一口一个 bug',
+  '今天也要好好写代码呀',
+  '鲸鱼也是要午休的',
+  '要不要一起摸会儿鱼',
+  '被你发现了',
+  '戳我干嘛，去写代码',
+  '这条需求有点重，容我想想',
+  '我在吐泡泡，不在发呆',
+  '水逆退散，编译一次过',
+  '我又没说累',
+  '摸头可以，摸鱼不行',
+  '一鲸落，万 bug 生',
+  '记得喝水，别像我一样泡在水里还渴',
+  '让我看看这次又写了什么 bug',
+  '我泡在代码海里，味道还行',
+  '本鲸今天心情不错',
+  '叫我就叫，别拍水',
+  '再点一下，就叫你起床',
+  '长夜将至，先把构建跑起来',
 ]
 
-/** 每次开始工作时的开场白 */
-const WORK_GREETING = '你好！我是claude！'
+/**
+ * 使用小提示：右键菜单、点击、空闲时都可能冒一句。
+ * 每一条都对应 MonthDev 里的真实功能，改功能时记得同步改这里。
+ */
+const TIP_LINES = [
+  '我可以拖着走，按 Escape 就回到原位',
+  '右键我可以调大小、关台词',
+  '终端里 Ctrl+Shift+C 复制、Ctrl+Shift+V 粘贴，Ctrl+C 还是中断',
+  '对话区按 Ctrl 加号 / 减号调字号，Ctrl+0 复原',
+  '文件树里按 Delete 能删掉选中的文件',
+  '按住 Ctrl 点文件名能多选，Shift 点是连选一段',
+  '输入框上沿那条缝能拖动，调输入框高度',
+  '输入 / 叫出技能和命令，输入 @ 引用文件',
+  '新建文件名填好以后，点别处也会照样建出来',
+  '文档页里仓库根的 README 和 docs 是分开显示的',
+  '一轮回答结束，本轮新开的终端我会自动收掉',
+  '鼠标停在文件树上能看到删除按钮，不用右键',
+  '把图片拖进输入框就能当附件',
+  '等审批时状态会挂在输入框上方，点一下跳到那条工具',
+  '终端高度可以用 ↑ ↓ 键调，不用非得拖分隔线',
+  '版本页右侧面板宽度能用 ← → 键微调',
+  '接口测试里 Ctrl+Enter 直接发请求',
+  '按 Escape 能收掉菜单和弹层',
+]
+
+/** 每次开始工作时的开场白，随机挑一句 */
+const WORK_GREETINGS = [
+  '你好！我是claude！',
+  '开工啦，白米饭给我留一份',
+  '来活了来活了',
+  '交给我，你歇着',
+  '这段活我熟，放这',
+  '坐好，要开工了',
+]
+
+/**
+ * 干活时的提示：开始一轮回答时有机会冒一句。
+ * 这些是干活时更用得上的操作，包括怎么把面板拉成只留对话的 vibe 模式。
+ */
+const WORK_TIP_LINES = [
+  '对话面板往左拖到底，能换成只留对话的 vibe 模式',
+  '嫌屏幕挤就把面板往左拉，拉到头还藏着另一个模式',
+  '输入框上沿那条缝能往上拖，写长需求更舒服',
+  '要我停就按停止，别急着重开一轮',
+  '审批弹出来时我会停下来等，点确认就好',
+  '长任务可以放着跑，好了我会叫你',
+  '跑偏了就打断我，重新说一遍比猜快',
+]
+
+/** 开始干活时冒工作提示的概率：其余时候说开场白 */
+const WORK_TIP_CHANCE = 0.4
+
+/** 点击时冒提示的概率：其余时候是闲聊台词 */
+const TIP_CHANCE = 0.25
+/** 空闲多久后主动冒一句提示 */
+const IDLE_TIP_DELAY = 16000
+
+/** 当前气泡里说的是闲聊（line）还是提示（tip），决定气泡样式 */
+const speechKind = ref<'line' | 'tip'>('line')
 
 const speech = ref('')
 let speechTimer: number | undefined
@@ -108,13 +186,46 @@ function pick(lines: string[]): string {
   return line
 }
 
-function say(text: string, duration = 2600) {
+function say(text: string, duration = 2600, kind: 'line' | 'tip' = 'line') {
   if (!text || !prefs.value.speech) return
+  speechKind.value = kind
   speech.value = text
   if (speechTimer !== undefined) window.clearTimeout(speechTimer)
   speechTimer = window.setTimeout(() => {
     speech.value = ''
   }, duration)
+}
+
+/** 冒一句使用小提示（比闲聊停留久一点，给足阅读时间） */
+function showTip(duration = 5200) {
+  say(pick(TIP_LINES), duration, 'tip')
+}
+
+/** 右键菜单里的「说句小提示」：没开台词气泡时顺手打开 */
+function tipFromMenu() {
+  closeMenu()
+  if (!prefs.value.speech) prefs.value = { ...prefs.value, speech: true }
+  showTip()
+}
+
+/** 空闲提示的计时器：干活时不打扰，卸掉时清理 */
+let idleTipTimer: number | undefined
+
+function clearIdleTip() {
+  if (idleTipTimer === undefined) return
+  window.clearTimeout(idleTipTimer)
+  idleTipTimer = undefined
+}
+
+function scheduleIdleTip() {
+  clearIdleTip()
+  if (!prefs.value.speech || prefs.value.hidden) return
+  idleTipTimer = window.setTimeout(() => {
+    idleTipTimer = undefined
+    // 到点时正好在干活 / 已经在说话，就不插嘴了
+    if (state.value !== 'idle' || speech.value) return
+    showTip()
+  }, IDLE_TIP_DELAY)
 }
 
 // ------------------------------------------------------------ 状态机
@@ -163,11 +274,18 @@ watch(
   },
 )
 
-/** 开始干活时冒一句开场白 */
+/** 开始干活时冒一句：开场白或一条干活时的小提示 */
 watch(state, (now) => {
   if (now !== 'work' || greetedThisTurn) return
   greetedThisTurn = true
-  say(WORK_GREETING, 3200)
+  if (Math.random() < WORK_TIP_CHANCE) say(pick(WORK_TIP_LINES), 5200, 'tip')
+  else say(pick(WORK_GREETINGS), 3200)
+})
+
+/** 空闲下来就安排一句小提示；干活、收起或关掉台词气泡都不安排 */
+watch([state, () => prefs.value.speech, () => prefs.value.hidden], () => {
+  if (state.value === 'idle' && prefs.value.speech && !prefs.value.hidden) scheduleIdleTip()
+  else clearIdleTip()
 })
 
 // ------------------------------------------------------------ 互动
@@ -184,7 +302,9 @@ function poke() {
   pokeTimer = window.setTimeout(() => {
     poking.value = false
   }, 520)
-  say(pick(POKE_LINES))
+  // 偶尔不说闲聊，换成一句小提示
+  if (Math.random() < TIP_CHANCE) showTip()
+  else say(pick(POKE_LINES))
 }
 
 const menuOpen = ref(false)
@@ -214,6 +334,175 @@ function recallPet() {
   prefs.value = { ...prefs.value, hidden: false }
 }
 
+// ------------------------------------------------------------ 拖拽
+
+/** 拖拽位移（px）：相对默认贴靠位置，算好后会夹在视口内 */
+interface PetOffset {
+  x: number
+  y: number
+}
+
+const POSITION_KEY = 'monthdev.ai.pet.position'
+/** 位移超过这个距离才算拖拽，否则当作点击互动 */
+const DRAG_THRESHOLD = 4
+
+function loadOffset(): PetOffset {
+  try {
+    const raw = localStorage.getItem(POSITION_KEY)
+    if (!raw) return { x: 0, y: 0 }
+    const data = JSON.parse(raw) as Partial<PetOffset>
+    return {
+      x: Number.isFinite(data.x) ? Number(data.x) : 0,
+      y: Number.isFinite(data.y) ? Number(data.y) : 0,
+    }
+  } catch {
+    return { x: 0, y: 0 }
+  }
+}
+
+const stageEl = ref<HTMLElement | null>(null)
+/** 容器根节点，用来指向它的锚点（输入框）做尺寸观察 */
+const rootEl = ref<HTMLElement | null>(null)
+const offset = ref<PetOffset>(loadOffset())
+const dragging = ref(false)
+
+let dragState: {
+  pointerId: number
+  startX: number
+  startY: number
+  originX: number
+  originY: number
+} | null = null
+/** 拖拽结束后的那次 click 不算点击互动 */
+let suppressClick = false
+
+function clampNumber(value: number, lo: number, hi: number) {
+  return value < lo ? lo : value > hi ? hi : value
+}
+
+/**
+ * 当前真正看得见的视口矩形。
+ * 浏览器页面缩放（Ctrl +/-、捏合）时视觉视口可能比布局视口小（还能被平移），
+ * 只按 window.innerWidth / innerHeight 算会把鲸鱼留在看不见的区域，所以优先用
+ * visualViewport，拿不到时再退回布局视口。
+ */
+function viewportBox() {
+  const vv = window.visualViewport
+  if (!vv) return { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
+  return { left: vv.offsetLeft, top: vv.offsetTop, width: vv.width, height: vv.height }
+}
+
+/**
+ * 把位移夹在可见视口内。舞台的 getBoundingClientRect 已经包含当前位移，
+ * 减掉它才是未位移时的自然位置，据此算出可移动范围。
+ */
+function clampOffset(next: PetOffset): PetOffset {
+  const stage = stageEl.value
+  if (!stage) return next
+  const view = viewportBox()
+  const rect = stage.getBoundingClientRect()
+  const left = rect.left - offset.value.x
+  const top = rect.top - offset.value.y
+  const minX = view.left - left
+  const maxX = view.left + view.width - (left + rect.width)
+  const minY = view.top - top
+  const maxY = view.top + view.height - (top + rect.height)
+  return {
+    x: clampNumber(next.x, Math.min(minX, maxX), Math.max(minX, maxX)),
+    y: clampNumber(next.y, Math.min(minY, maxY), Math.max(minY, maxY)),
+  }
+}
+
+function saveOffset() {
+  try {
+    localStorage.setItem(POSITION_KEY, JSON.stringify(offset.value))
+  } catch {
+    // 隐私模式下 localStorage 不可写，忽略即可
+  }
+}
+
+function resetOffset() {
+  offset.value = { x: 0, y: 0 }
+  saveOffset()
+}
+
+function startDrag(event: PointerEvent) {
+  const stage = stageEl.value
+  if (!stage) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  dragState = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    originX: offset.value.x,
+    originY: offset.value.y,
+  }
+  dragging.value = false
+  stage.setPointerCapture(event.pointerId)
+}
+
+function moveDrag(event: PointerEvent) {
+  if (!dragState || event.pointerId !== dragState.pointerId) return
+  const dx = event.clientX - dragState.startX
+  const dy = event.clientY - dragState.startY
+  if (!dragging.value && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
+  dragging.value = true
+  offset.value = clampOffset({ x: dragState.originX + dx, y: dragState.originY + dy })
+}
+
+function endDrag(event: PointerEvent) {
+  if (!dragState || event.pointerId !== dragState.pointerId) return
+  const stage = stageEl.value
+  if (stage?.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId)
+  if (dragging.value) {
+    suppressClick = true
+    saveOffset()
+  }
+  dragging.value = false
+  dragState = null
+}
+
+function handleStageClick() {
+  if (suppressClick) {
+    suppressClick = false
+    return
+  }
+  poke()
+}
+
+/** 视口变小或换了尺寸档位后，重新夹一次，别把鲸鱼留在窗外 */
+function reclampOffset() {
+  offset.value = clampOffset(offset.value)
+}
+
+let reclampFrame: number | undefined
+/** 还要连着夹几帧 */
+let reclampPasses = 0
+
+/**
+ * 需要重新夹取的各种时机都走这里。
+ * 页面缩放的新布局有时在 resize 事件的下一帧才落定，所以连着夹两帧，第二帧校正。
+ */
+function scheduleReclamp() {
+  reclampPasses = 2
+  if (reclampFrame !== undefined) return
+  const step = () => {
+    reclampOffset()
+    reclampPasses -= 1
+    reclampFrame = reclampPasses > 0 ? window.requestAnimationFrame(step) : undefined
+  }
+  reclampFrame = window.requestAnimationFrame(step)
+}
+
+/** 锚点（输入框）被挪动时也要重新夹：拖面板宽度、拖输入框高度、切 vibe 都会动它 */
+let anchorObserver: ResizeObserver | undefined
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (offset.value.x === 0 && offset.value.y === 0) return
+  resetOffset()
+}
+
 /** 点空白处收起右键菜单 */
 function handleGlobalPointerDown(event: PointerEvent) {
   if (!menuOpen.value) return
@@ -223,23 +512,65 @@ function handleGlobalPointerDown(event: PointerEvent) {
 
 onMounted(() => {
   window.addEventListener('pointerdown', handleGlobalPointerDown)
+  // 窗口缩放 / 浏览器页面缩放
+  window.addEventListener('resize', scheduleReclamp)
+  // 捏合缩放与缩放手势平移：布局视口不变，但看得见的区域变了
+  window.visualViewport?.addEventListener('resize', scheduleReclamp)
+  window.visualViewport?.addEventListener('scroll', scheduleReclamp)
+  window.addEventListener('keydown', handleKeydown)
+  const anchor = rootEl.value?.parentElement
+  if (anchor && typeof ResizeObserver !== 'undefined') {
+    anchorObserver = new ResizeObserver(scheduleReclamp)
+    anchorObserver.observe(anchor)
+  }
+  reclampOffset()
+  // 刚打开页面就空闲时，也安排一句小提示
+  if (state.value === 'idle' && prefs.value.speech && !prefs.value.hidden) scheduleIdleTip()
 })
+
+watch(
+  () => prefs.value.size,
+  () => nextTick(reclampOffset),
+)
+
+watch(
+  () => prefs.value.hidden,
+  (hidden) => {
+    // 重新叫回鲸鱼时舞台刚挂上，等 DOM 更新后再夹
+    if (!hidden) nextTick(reclampOffset)
+  },
+)
 
 onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', handleGlobalPointerDown)
+  window.removeEventListener('resize', scheduleReclamp)
+  window.visualViewport?.removeEventListener('resize', scheduleReclamp)
+  window.visualViewport?.removeEventListener('scroll', scheduleReclamp)
+  window.removeEventListener('keydown', handleKeydown)
+  anchorObserver?.disconnect()
+  anchorObserver = undefined
+  if (reclampFrame !== undefined) window.cancelAnimationFrame(reclampFrame)
+  reclampFrame = undefined
   if (speechTimer !== undefined) window.clearTimeout(speechTimer)
   if (pokeTimer !== undefined) window.clearTimeout(pokeTimer)
+  clearIdleTip()
 })
 </script>
 
 <template>
   <div
+    ref="rootEl"
     class="ai-pet"
-    :class="[`is-${state}`, { 'is-poking': poking, 'is-hidden': prefs.hidden }]"
+    :class="[
+      `is-${state}`,
+      { 'is-poking': poking, 'is-dragging': dragging, 'is-hidden': prefs.hidden },
+    ]"
     :style="{
       '--ai-pet-size': `${SIZE_PX[prefs.size]}px`,
       '--ai-pet-sink': `${SINK_PX[prefs.size]}px`,
       '--ai-pet-headroom': `${headroom}px`,
+      '--ai-pet-dx': `${offset.x}px`,
+      '--ai-pet-dy': `${offset.y}px`,
     }"
   >
     <template v-if="prefs.hidden">
@@ -262,15 +593,27 @@ onBeforeUnmount(() => {
 
     <template v-else>
       <Transition name="ai-pet-bubble">
-        <div v-if="speech" class="ai-pet__speech" role="status">{{ speech }}</div>
+        <div
+          v-if="speech"
+          class="ai-pet__speech"
+          :class="{ 'is-tip': speechKind === 'tip' }"
+          role="status"
+        >
+          <span v-if="speechKind === 'tip'" class="ai-pet__speech-tag">提示</span>{{ speech }}
+        </div>
       </Transition>
 
       <!-- 舞台：底部按输入框上沿裁掉，形成“趴在框后面探头”的观感 -->
       <button
+        ref="stageEl"
         type="button"
         class="ai-pet__stage"
         :aria-label="`桌宠鲸鱼娘，当前状态：${state}`"
-        @click="poke"
+        @pointerdown="startDrag"
+        @pointermove="moveDrag"
+        @pointerup="endDrag"
+        @pointercancel="endDrag"
+        @click="handleStageClick"
         @contextmenu.prevent="menuOpen = !menuOpen"
       >
         <span class="ai-pet__sprite">
@@ -323,6 +666,7 @@ onBeforeUnmount(() => {
         <button type="button" class="ai-pet__menu-item" @click="toggleSpeech">
           {{ prefs.speech ? '关闭台词气泡' : '开启台词气泡' }}
         </button>
+        <button type="button" class="ai-pet__menu-item" @click="tipFromMenu">说句小提示</button>
         <button type="button" class="ai-pet__menu-item" @click="hidePet">收起成小鲸鱼</button>
 
         <!-- 调试区：手动锁状态，方便看各个形态；刷新页面后失效 -->
@@ -381,6 +725,12 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   /* 容器本身不接收事件，避免挡住消息操作条的点击 */
   pointer-events: none;
+  /* 拖拽位移：默认贴在输入框右上角，偏移量由脚本里的 offset 给出 */
+  transform: translate3d(var(--ai-pet-dx, 0px), var(--ai-pet-dy, 0px), 0);
+}
+
+.ai-pet.is-dragging {
+  user-select: none;
 }
 
 .ai-pet__stage {
@@ -391,9 +741,15 @@ onBeforeUnmount(() => {
   padding: 0;
   border: 0;
   background: transparent;
-  cursor: pointer;
+  cursor: grab;
+  /* 拖拽时不让浏览器把手势当成滚动 */
+  touch-action: none;
   pointer-events: auto;
   animation: ai-pet-enter 320ms cubic-bezier(0.34, 1.4, 0.64, 1) both;
+}
+
+.ai-pet.is-dragging .ai-pet__stage {
+  cursor: grabbing;
 }
 
 .ai-pet__sprite {
@@ -662,6 +1018,37 @@ onBeforeUnmount(() => {
   border-radius: 2px;
   background: var(--accent);
   transform: rotate(45deg);
+}
+
+/* 提示气泡：白底描边 + 自动换行，和闲聊的蓝色气泡区分开 */
+.ai-pet__speech.is-tip {
+  padding: 6px 9px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 4px 14px -6px rgb(15 17 21 / 26%);
+  color: var(--text);
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.ai-pet__speech.is-tip::after {
+  border-right: 1px solid var(--accent);
+  border-bottom: 1px solid var(--accent);
+  background: var(--surface);
+}
+
+.ai-pet__speech-tag {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
 }
 
 .ai-pet-bubble-enter-active,

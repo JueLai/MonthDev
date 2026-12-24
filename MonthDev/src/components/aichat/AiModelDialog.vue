@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ChevronDown, Cpu, Plus, SlidersHorizontal, Trash2, X } from 'lucide-vue-next'
 import UiButton from '../ui/UiButton.vue'
+import UiConfirmDialog from '../ui/UiConfirmDialog.vue'
 import UiDialog from '../ui/UiDialog.vue'
 import UiInput from '../ui/UiInput.vue'
 import UiSelect from '../ui/UiSelect.vue'
@@ -51,6 +52,10 @@ const showAdvanced = ref(false)
 const saving = ref(false)
 const testing = ref(false)
 const removing = ref('')
+/** 关闭前发现未保存的修改时的二次确认 */
+const confirmClose = ref(false)
+/** 表单上一次「已保存 / 刚读取」的快照，用来判断有没有未保存的修改 */
+const snapshot = ref('')
 
 const isNew = computed(() => selectedId.value === NEW_ID)
 const current = computed(() => store.models.find((item) => item.id === selectedId.value) ?? null)
@@ -96,7 +101,28 @@ function fillForm(item: AiModelConfig | null) {
         item.thinking ||
         item.reasoning_effort),
   )
+  snapshot.value = formState()
 }
+
+/** 表单当前内容的指纹，用于与快照对比判断是否有未保存的修改 */
+function formState(): string {
+  return JSON.stringify([
+    name.value,
+    baseUrl.value,
+    model.value,
+    apiKey.value,
+    temperature.value,
+    topP.value,
+    maxTokens.value,
+    contextWindow.value,
+    compactRatio.value,
+    compactTokens.value,
+    thinking.value,
+    reasoningEffort.value,
+  ])
+}
+
+const dirty = computed(() => formState() !== snapshot.value)
 
 function selectModel(id: string) {
   selectedId.value = id
@@ -109,6 +135,19 @@ function startCreate() {
 }
 
 function close() {
+  if (!guardClose()) return
+  emit('update:visible', false)
+}
+
+/** 有未保存的修改时拦一下，让用户确认后再丢 */
+function guardClose(): boolean {
+  if (!dirty.value) return true
+  confirmClose.value = true
+  return false
+}
+
+function discardAndClose() {
+  confirmClose.value = false
   emit('update:visible', false)
 }
 
@@ -224,6 +263,7 @@ watch(
   () => props.visible,
   (visible) => {
     if (visible) void init()
+    else confirmClose.value = false
   },
 )
 </script>
@@ -235,6 +275,7 @@ watch(
     :icon="Cpu"
     :width="780"
     plain
+    :before-close="guardClose"
     @update:visible="emit('update:visible', $event)"
   >
     <div class="model-panel">
@@ -399,6 +440,17 @@ watch(
       </section>
     </div>
   </UiDialog>
+
+  <UiConfirmDialog
+    v-model:visible="confirmClose"
+    title="放弃未保存的修改？"
+    confirm-text="放弃并关闭"
+    cancel-text="继续编辑"
+    danger
+    @confirm="discardAndClose"
+  >
+    模型设置里有还没保存的修改，关闭后会丢失。
+  </UiConfirmDialog>
 </template>
 
 <style scoped>

@@ -6,6 +6,7 @@ import {
   Bot,
   ChevronDown,
   ChevronRight,
+  ChevronsLeft,
   Copy,
   Download,
   FileText,
@@ -15,6 +16,7 @@ import {
   History,
   ListTree,
   LoaderCircle,
+  MessageCircleQuestionMark,
   MessageSquare,
   Minimize2,
   NotebookPen,
@@ -47,7 +49,7 @@ import AiChatQuestionPanel from './AiChatQuestionPanel.vue'
 import AiChatSettingsDialog from './AiChatSettingsDialog.vue'
 import FileTypeIcon from '../editor/FileTypeIcon.vue'
 import { getErrorMessage } from '../../api/client'
-import { getAiChatSession, previewAiChatRewind } from '../../api/aiChat'
+import { getAiChatSession, previewAiChatRewind, setAiTurnApprovalMode } from '../../api/aiChat'
 import type {
   AiChatReference,
   AiChatRewindPreview,
@@ -117,6 +119,8 @@ const scroller = ref<HTMLElement | null>(null)
 const modelDialog = ref(false)
 const settingsDialog = ref(false)
 const composer = ref<HTMLFormElement | null>(null)
+/** 面板根节点，用于判断快捷键是不是在对话面板里按的 */
+const panelRoot = ref<HTMLElement | null>(null)
 const input = ref<HTMLTextAreaElement | null>(null)
 const brandRef = ref<InstanceType<typeof AiBrandWordmark> | null>(null)
 
@@ -257,7 +261,7 @@ function startInputResize(event: PointerEvent) {
 
 const MIN_WIDTH = 300
 /** 分栏模式下左侧保留的最小宽度，继续拖宽则切换为仅显示对话面板 */
-const MIN_LEFT_WIDTH = 420
+const MIN_LEFT_WIDTH = 520
 const WIDTH_KEY = prefKey('monthdev.ai.width')
 
 function readWidth() {
@@ -274,6 +278,19 @@ function readWidth() {
 
 const width = ref(readWidth())
 const viewportWidth = ref(window.innerWidth)
+
+/** 距离「切到全宽（vibe）模式」的引导区：进入后左侧探出预告动画，松手才切全宽 */
+const SNAP_DISTANCE = 48
+/**
+ * 引导进度：0 = 没进引导区，1 = 已到/越过全宽边界。
+ * 宽度不再一下跳到边界，而是继续跟着指针走，进度只用来驱动左侧探出的引导动画。
+ */
+const snapProgress = ref(0)
+const snapReady = computed(() => snapProgress.value > 0)
+
+function setSnapProgress(value: number) {
+  snapProgress.value = Math.min(1, Math.max(0, value))
+}
 
 /** 分栏模式下对话面板可拖到的最大宽度（超过后左侧区域收起） */
 function splitLimit() {
@@ -321,19 +338,18 @@ function startResize(event: PointerEvent) {
 
   function handleMove(moveEvent: PointerEvent) {
     const next = startWidth + startX - moveEvent.clientX
-    // 拖到左侧区域无法保留最小宽度时，切换为仅保留对话面板
-    if (next > splitLimit()) {
-      stopResize()
-      emit('expand')
-      return
-    }
     // 拖到最小宽度以下时自动收起面板
     if (next < MIN_WIDTH) {
+      snapProgress.value = 0
       stopResize()
       emit('close')
       return
     }
-    setWidth(next)
+    // 宽度始终跟着指针走，不做瞬间吸附；靠近全宽边界时左侧探出引导动画，
+    // 越过边界后宽度停在极限位置，等松手再切全宽
+    const limit = splitLimit()
+    setWidth(Math.min(next, limit))
+    setSnapProgress(1 - (limit - next) / SNAP_DISTANCE)
   }
 
   function stopResize() {
@@ -342,6 +358,10 @@ function startResize(event: PointerEvent) {
     document.body.classList.remove('is-resizing')
     stopPanelResize = null
     persistWidth()
+    if (snapReady.value) {
+      snapProgress.value = 0
+      emit('expand')
+    }
   }
 
   stopPanelResize = stopResize
@@ -349,15 +369,33 @@ function startResize(event: PointerEvent) {
   window.addEventListener('pointerup', stopResize)
 }
 
+/** 键盘往左越过边界时的提示计时，避免“按一下面板直接跳走” */
+let snapTimer: number | undefined
+
+function clearSnapTimer() {
+  if (snapTimer === undefined) return
+  window.clearTimeout(snapTimer)
+  snapTimer = undefined
+}
+
 function handleResizeKey(event: KeyboardEvent) {
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
 
   event.preventDefault()
+  clearSnapTimer()
   const next = width.value + (event.key === 'ArrowLeft' ? 16 : -16)
   if (next > splitLimit()) {
-    emit('expand')
+    // 先亮出引导动画（宽度按步长走，不一下跳到边界），短暂停留后切全宽
+    setSnapProgress(1)
+    setWidth(splitLimit())
+    snapTimer = window.setTimeout(() => {
+      snapTimer = undefined
+      snapProgress.value = 0
+      emit('expand')
+    }, 400)
     return
   }
+  snapProgress.value = 0
   if (next < MIN_WIDTH) {
     emit('close')
     return
@@ -501,6 +539,47 @@ const pendingQuestion = computed(() => {
   return null
 })
 
+/** 当前等待用户审批的工具块（同一时间只有一个） */
+const pendingApproval = computed(() => {
+  for (const message of messages.value) {
+    for (const block of message.blocks) {
+      if (block.type === 'tool' && block.approval?.state === 'pending') return block.approval
+    }
+  }
+  return null
+})
+
+/** 等待状态：审批 > 回答 > 模型运行中；固定显示在输入框上方，不受滚动位置影响 */
+const waitingState = computed<'approval' | 'question' | 'running' | null>(() => {
+  if (pendingApproval.value) return 'approval'
+  if (pendingQuestion.value) return 'question'
+  if (busy.value) return 'running'
+  return null
+})
+
+const waitingText = computed(() => {
+  if (waitingState.value === 'approval') return '等待你的审批'
+  if (waitingState.value === 'question') return '等待你的回答'
+  return currentMode.value === 'agent' ? 'Agent 正在处理…' : '正在回答…'
+})
+
+/** 点状态条定位到待审批的工具块，并闪烁一次提醒 */
+function revealPendingApproval() {
+  const el = scroller.value?.querySelector<HTMLElement>('.ai-chat__tool.is-awaiting-approval')
+  if (!el) return
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' })
+  if (reduce) return
+  el.animate(
+    [
+      { boxShadow: '0 0 0 0 var(--accent-line)' },
+      { boxShadow: '0 0 0 5px var(--accent-line)' },
+      { boxShadow: '0 0 0 0 var(--accent-line)' },
+    ],
+    { duration: 800, iterations: 2 },
+  )
+}
+
 /** 桌宠用：最后一轮助手消息的最后一个内容块类型，用来区分“思考”和“干活” */
 const petLastBlock = computed<'text' | 'think' | 'tool' | 'compaction' | null>(() => {
   for (let index = messages.value.length - 1; index >= 0; index -= 1) {
@@ -524,6 +603,49 @@ async function submitPendingQuestion(answers: string[][]) {
 
 /** 新对话空状态下输入框垂直居中显示 */
 const composerCentered = computed(() => messages.value.length === 0)
+
+// ------------------------------------------------------------ 对话区字号缩放
+const FONT_SIZE_KEY = 'monthdev.ai.chatFontSize'
+const FONT_SIZE_DEFAULT = 13
+const FONT_SIZE_MIN = 11
+const FONT_SIZE_MAX = 18
+
+function readFontSize(): number {
+  const raw = Number(window.localStorage.getItem(FONT_SIZE_KEY))
+  if (!Number.isFinite(raw) || raw <= 0) return FONT_SIZE_DEFAULT
+  return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, raw))
+}
+
+const chatFontSize = ref(readFontSize())
+/** 消息区按比例缩放，代码块、工具块一起跟着变 */
+const chatFontScale = computed(() => chatFontSize.value / FONT_SIZE_DEFAULT)
+
+function applyFontSize(next: number, notify = true): void {
+  const clamped = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(next)))
+  if (clamped === chatFontSize.value) return
+  chatFontSize.value = clamped
+  window.localStorage.setItem(FONT_SIZE_KEY, String(clamped))
+  if (notify) toast.info(`对话字号 ${clamped}px`)
+}
+
+/** Ctrl + / - / 0 缩放对话区字号，只在对话面板内响应，不影响编辑器与终端 */
+function handleFontKeydown(event: KeyboardEvent): void {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+  const active = document.activeElement as HTMLElement | null
+  if (!active || !panelRoot.value?.contains(active)) return
+  if (event.key === '=' || event.key === '+') applyFontSize(chatFontSize.value + 1)
+  else if (event.key === '-' || event.key === '_') applyFontSize(chatFontSize.value - 1)
+  else if (event.key === '0') applyFontSize(FONT_SIZE_DEFAULT)
+  else return
+  event.preventDefault()
+}
+
+const panelStyle = computed(() => ({
+  ...(props.expanded ? {} : { width: `${width.value}px` }),
+  '--ai-chat-font-scale': String(chatFontScale.value),
+  /* 引导动画的拖动进度（0~1），驱动左侧预告条的宽度与透明度 */
+  '--ai-chat-snap': String(snapProgress.value),
+}))
 const currentMode = computed(() => store.mode(props.projectId))
 const currentApproval = computed(() => store.approvalMode(props.projectId))
 
@@ -548,14 +670,34 @@ const modelValue = computed({
 
 const approvalValue = computed({
   get: () => currentApproval.value,
-  set: (value: string) => store.setApprovalMode(props.projectId, value as 'auto' | 'ask'),
+  set: (value: string) => void applyApprovalMode(value as 'auto' | 'ask'),
 })
+
+/** 审批方式：本地立即生效；运行中还要告知后端，让本轮后续的工具调用按新方式走 */
+async function applyApprovalMode(value: 'auto' | 'ask') {
+  const previous = currentApproval.value
+  store.setApprovalMode(props.projectId, value)
+  const sessionId = activeSessionId.value
+  if (!busy.value || !sessionId) return
+  try {
+    await setAiTurnApprovalMode(sessionId, value)
+    toast.info(
+      value === 'auto'
+        ? '已切为自动审批，本轮后续操作不再逐条询问'
+        : '已切为手动审批，本轮后续需要审批的操作会再次询问'
+    )
+  } catch (error) {
+    store.setApprovalMode(props.projectId, previous)
+    toast.error(getErrorMessage(error))
+  }
+}
 
 const modeValue = computed({
   get: () => currentMode.value,
   set: (value: string) => {
-    if (busy.value) return
     store.setMode(props.projectId, value as 'agent' | 'chat')
+    // 模式决定的是本轮请求怎么发，已发出的这一轮改不了，下一轮才生效
+    if (busy.value) toast.info('对话模式已切换，下一轮对话生效')
   },
 })
 
@@ -1442,10 +1584,13 @@ watch(
 onBeforeUnmount(() => {
   if (elapsedTimer !== undefined) window.clearInterval(elapsedTimer)
   window.removeEventListener('resize', handleViewportResize)
+  window.removeEventListener('keydown', handleFontKeydown)
   // 正在拖拽时卸载组件，清理全局事件监听和拖拽状态类
   stopInputResize?.()
   stopPanelResize?.()
   stopSessionsResize?.()
+  clearSnapTimer()
+  snapProgress.value = 0
 })
 
 /** 本轮执行耗时：结束后取记录值，流式过程中按当前时间实时计算 */
@@ -1622,6 +1767,7 @@ watch(
 
 onMounted(async () => {
   window.addEventListener('resize', handleViewportResize)
+  window.addEventListener('keydown', handleFontKeydown)
   store.setPanelOpen(true)
   void nextTick(syncInputHeight)
   try {
@@ -1646,13 +1792,15 @@ onBeforeUnmount(() => {
 <template>
   <div class="ai-chat-shell" :class="{ 'is-expanded': expanded }">
     <aside
+      ref="panelRoot"
       class="ai-chat"
       :class="{ 'is-wide-content': contentWide, 'is-composer-centered': composerCentered }"
-      :style="expanded ? undefined : { width: `${width}px` }"
+      :style="panelStyle"
     >
       <div
         v-if="!expanded"
         class="ai-chat__splitter"
+        :class="{ 'is-snap': snapReady }"
         role="separator"
         aria-orientation="vertical"
         :aria-valuemin="MIN_WIDTH"
@@ -1662,6 +1810,9 @@ onBeforeUnmount(() => {
         @pointerdown.prevent="startResize"
         @keydown="handleResizeKey"
       />
+      <div v-if="!expanded && snapReady" class="ai-chat__peek" aria-hidden="true">
+        <ChevronsLeft class="ai-chat__peek-icon" :size="16" />
+      </div>
       <header class="ai-chat__head">
         <div class="ai-chat__top">
           <span class="ai-chat__badge">
@@ -1892,11 +2043,25 @@ onBeforeUnmount(() => {
             />
           </div>
         </template>
+      </div>
 
-        <div v-if="busy" class="ai-chat__typing">
-          <LoaderCircle :size="12" class="ai-chat__spin" />
-          {{ pendingQuestion ? '等待你的回答…' : currentMode === 'agent' ? 'Agent 正在处理…' : '正在回答…' }}
-        </div>
+      <div v-if="waitingState" class="ai-chat__waiting" :class="`is-${waitingState}`">
+        <button
+          v-if="waitingState === 'approval'"
+          type="button"
+          class="ai-chat__waiting-main"
+          title="点击定位到待审批的工具"
+          @click="revealPendingApproval"
+        >
+          <ShieldAlert :size="12" />
+          <span>{{ waitingText }}</span>
+          <span class="ai-chat__waiting-hint">点击定位</span>
+        </button>
+        <span v-else class="ai-chat__waiting-main">
+          <MessageCircleQuestionMark v-if="waitingState === 'question'" :size="12" />
+          <LoaderCircle v-else :size="12" class="ai-chat__spin" />
+          <span>{{ waitingText }}</span>
+        </span>
       </div>
 
       <footer class="ai-chat__foot">
@@ -2102,14 +2267,12 @@ onBeforeUnmount(() => {
                 class="ai-chat__tool-select"
                 menu-class="ai-chat__tool-menu"
                 :options="[...APPROVAL_OPTIONS]"
-                :disabled="busy"
               />
               <UiSelect
                 v-model="modeValue"
                 class="ai-chat__tool-select"
                 menu-class="ai-chat__tool-menu"
                 :options="[...MODE_OPTIONS]"
-                :disabled="busy"
               />
               <UiSelect
                 v-model="modelValue"
@@ -2118,6 +2281,26 @@ onBeforeUnmount(() => {
                 :options="modelOptions"
                 placeholder="默认模型"
               />
+              <button
+                type="button"
+                class="ai-chat__tool-btn ai-chat__font-btn"
+                title="缩小对话字号（Ctrl -）"
+                :disabled="chatFontSize <= FONT_SIZE_MIN"
+                @mousedown.prevent
+                @click="applyFontSize(chatFontSize - 1)"
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                class="ai-chat__tool-btn ai-chat__font-btn"
+                title="放大对话字号（Ctrl +），Ctrl 0 恢复默认"
+                :disabled="chatFontSize >= FONT_SIZE_MAX"
+                @mousedown.prevent
+                @click="applyFontSize(chatFontSize + 1)"
+              >
+                A+
+              </button>
             </div>
 
             <UiButton
@@ -2375,12 +2558,67 @@ onBeforeUnmount(() => {
   left: 3px;
   width: 1px;
   background: transparent;
-  transition: background-color 150ms ease;
+  transition:
+    background-color 150ms ease,
+    left 150ms ease,
+    width 150ms ease;
 }
 
 .ai-chat__splitter:hover::after,
 .ai-chat__splitter:focus-visible::after {
   background: var(--accent);
+}
+
+/* 进入引导区：分割线加粗加亮，配合探出的预告条表达“再往左还有东西” */
+.ai-chat__splitter.is-snap::after {
+  left: 2px;
+  width: 4px;
+  background: var(--accent);
+}
+
+/*
+ * 引导动画：靠近全宽边界时，左侧探出一条“再往左还有东西”的预告条。
+ * 宽度与透明度跟着拖动进度走，而不是把面板宽度一下吸到边界。
+ * 这里只给动画、不写文案：松手后会发生什么，留给用户自己发现。
+ */
+.ai-chat__peek {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: calc(var(--ai-chat-snap, 0) * 40px);
+  padding-right: 6px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 26%, transparent) 100%
+  );
+  opacity: var(--ai-chat-snap, 0);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ai-chat__peek-icon {
+  flex: none;
+  color: var(--accent);
+  animation: ai-chat-peek-nudge 1s ease-in-out infinite;
+}
+
+@keyframes ai-chat-peek-nudge {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: translateX(0);
+  }
+
+  50% {
+    opacity: 1;
+    transform: translateX(-4px);
+  }
 }
 
 .ai-chat__splitter:focus-visible {
@@ -2788,6 +3026,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+  /* 字号缩放：整块消息区按比例缩放，代码块与工具块一起变 */
+  zoom: var(--ai-chat-font-scale, 1);
   /*
    * 底部多留 100px：输入框上沿有一只桌宠，最后一条消息滚到底时
    * 会被它挡住，留出这段空白刚好避开。
@@ -3037,12 +3277,61 @@ onBeforeUnmount(() => {
   line-height: 1.6;
 }
 
-.ai-chat__typing {
+/* 等待状态条：固定在输入框上方，不随消息列表滚动 */
+.ai-chat__waiting {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  padding: 5px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--text-subtle);
+  font-size: 12px;
+}
+
+.ai-chat__waiting.is-approval {
+  border-top-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.ai-chat__waiting.is-question {
+  border-top-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.ai-chat__waiting-main {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.ai-chat__waiting.is-approval .ai-chat__waiting-main {
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ai-chat__waiting.is-approval .ai-chat__waiting-main:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.ai-chat__waiting-hint {
   color: var(--text-subtle);
-  font-size: 12px;
+  font-weight: 400;
+  font-size: 11px;
+}
+
+.ai-chat__waiting.is-approval .ai-chat__waiting-main:hover .ai-chat__waiting-hint {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .ai-chat__spin {
@@ -3471,6 +3760,15 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 
+/* 字号缩放按钮：用字母当图标，比其他图标按钮窄一点 */
+.ai-chat__font-btn {
+  width: auto;
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
 /* 工具栏下拉框：沿用 UiSelect，但压缩成无边框的紧凑样式 */
 .ai-chat__composer :deep(.ai-chat__tool-select.ui-select) {
   flex-shrink: 0;
@@ -3580,7 +3878,8 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .ai-chat__spin,
-  .ai-chat__sessions-panel {
+  .ai-chat__sessions-panel,
+  .ai-chat__peek-icon {
     animation: none;
   }
 

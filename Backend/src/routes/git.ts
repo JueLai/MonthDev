@@ -179,6 +179,12 @@ export async function gitRoutes(app: FastifyInstance): Promise<void> {
   })
 
   // ------------------------------------------------------------ 写操作
+  app.post('/projects/:projectId/git/init', async (request, reply) => {
+    const { projectId } = request.params as { projectId: string }
+    const result = await write.initRepo(projectId)
+    return reply.code(201).send(result)
+  })
+
   app.post('/projects/:projectId/git/stage', async (request, reply) => {
     const { projectId } = request.params as { projectId: string }
     const body = parseBody(PathsSchema, request.body)

@@ -8,6 +8,7 @@ import * as aiModels from '../aiModels.js'
 import { resolveAgentConfig } from '../agentConfig.js'
 import { createExecution, type ProcessRunner } from '../execution/index.js'
 import { getProject, isSelfProject, projectPath } from '../projects.js'
+import * as terminalService from '../terminal/index.js'
 import type { PendingResume } from '../selfRestart.js'
 import * as chatSessions from './chatSessions.js'
 import {
@@ -243,6 +244,10 @@ const _pending = new Map<string, PendingApproval>()
 const _questions = new Map<string, PendingQuestion>()
 /** 正在回复中的会话，避免同一会话并发写入消息。 */
 const _busySessions = new Set<string>()
+/** 进行中轮次热切换后的审批方式：sessionId → approval_mode，优先于发起时的取值 */
+const _turnApprovalModes = new Map<string, string>()
+/** 会话当前挂起的审批单：切到自动审批时直接放行 */
+const _sessionApprovals = new Map<string, Set<string>>()
 /** 会话摘要失败后的冷却截止时间，仅用于自动压缩。 */
 const _summaryFailures = new Map<string, number>()
 const _runner: ProcessRunner = createExecution().runner
@@ -251,6 +256,35 @@ export function resolveApproval(approvalId: string, approved: boolean): void {
   const item = _pending.get(approvalId)
   if (!item) throw new HttpError(404, '审批请求不存在或已结束')
   item.resolve(approved)
+}
+
+/** 切换正在进行的这一轮的审批方式：只改本轮，会话默认值由会话接口维护。 */
+export function setTurnApprovalMode(sessionId: string, approvalMode: string): 'auto' | 'ask' {
+  if (approvalMode !== 'auto' && approvalMode !== 'ask') {
+    throw new HttpError(400, '不支持的审批模式')
+  }
+  if (!_busySessions.has(sessionId)) throw new HttpError(409, '该会话当前没有正在进行的回答')
+  _turnApprovalModes.set(sessionId, approvalMode)
+  // 已经挂起的审批在切到自动审批时直接放行，免得用户还得再点一次
+  if (approvalMode === 'auto') {
+    for (const approvalId of _sessionApprovals.get(sessionId) ?? []) {
+      _pending.get(approvalId)?.resolve(true)
+    }
+  }
+  return approvalMode
+}
+
+function trackSessionApproval(sessionId: string, approvalId: string): void {
+  const items = _sessionApprovals.get(sessionId) ?? new Set<string>()
+  items.add(approvalId)
+  _sessionApprovals.set(sessionId, items)
+}
+
+function untrackSessionApproval(sessionId: string, approvalId: string): void {
+  const items = _sessionApprovals.get(sessionId)
+  if (!items) return
+  items.delete(approvalId)
+  if (items.size === 0) _sessionApprovals.delete(sessionId)
 }
 
 function waitApproval(approvalId: string, signal: AbortSignal): Promise<boolean> {
@@ -705,7 +739,8 @@ async function askApproval(
   tool: string,
   title: string,
   emit: (event: Dict) => void,
-  signal: AbortSignal
+  signal: AbortSignal,
+  sessionId: string
 ): Promise<boolean> {
   const approvalId = randomUUID().replace(/-/g, '').slice(0, 12)
   emit({
@@ -717,7 +752,9 @@ async function askApproval(
     summary: toolSummary(call),
     detail: approvalDetail(call.name, call.arguments ?? {}),
   })
+  trackSessionApproval(sessionId, approvalId)
   const approved = await waitApproval(approvalId, signal)
+  untrackSessionApproval(sessionId, approvalId)
   _pending.delete(approvalId)
   if (!signal.aborted) emit({ type: 'approval_result', approval_id: approvalId, approved })
   return approved
@@ -753,6 +790,8 @@ async function runChat(options: TurnOptions): Promise<Dict> {
 
   const requestedMode = String(payload.mode ?? 'agent')
   const approvalMode = String(payload.approval_mode ?? 'ask')
+  /** 本次工具调用实际适用的审批方式：等待期间用户可以切，每次调用前现读 */
+  const currentApprovalMode = (): string => _turnApprovalModes.get(sessionId) ?? approvalMode
   const modelId = String(payload.model_id ?? '')
   const model = resolveModel(modelId, projectId)
   const budget = resolveBudget(model)
@@ -1081,7 +1120,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
           readonly_terminal: true,
           turn_payload: {
             mode,
-            approval_mode: approvalMode,
+            approval_mode: currentApprovalMode(),
             model_id: modelId,
             skill_id: skillId,
             active_file: activeFile,
@@ -1172,11 +1211,11 @@ async function runChat(options: TurnOptions): Promise<Dict> {
             approved = false
           } else if (
             mode === 'agent' &&
-            approvalMode === 'ask' &&
+            currentApprovalMode() === 'ask' &&
             APPROVAL_TOOLS.has(call.name) &&
             policy?.decision !== 'allow'
           ) {
-            approved = await askApproval(call, tool, title, emitEvent, signal)
+            approved = await askApproval(call, tool, title, emitEvent, signal, sessionId)
             if (!approved && signal.aborted) {
               canceled = true
               break
@@ -1399,12 +1438,14 @@ export function startTurn(
   }
   const sessionId = requested || chatSessions.newSessionId()
   _busySessions.add(sessionId)
+  // 拍一份终端快照：收尾时关掉本轮新建的 Agent 终端，上一轮留下的常驻终端不受影响
+  const terminalBaseline = terminalService.agentSessionIds(projectId, sessionId)
 
   const turn = createTurn(sessionId)
 
   // 先用全部校验，再让调用方做数据变更，最后才真正开跑，避免重试失败时丢失原对话
   options.beforeRun?.()
-  void executeTurn(turn, projectId, message, images, references, payload)
+  void executeTurn(turn, projectId, message, images, references, payload, terminalBaseline)
 
   return { turn_id: turn.id, session_id: sessionId }
 }
@@ -1428,7 +1469,8 @@ async function executeTurn(
   message: string,
   images: string[],
   references: chatSessions.ChatReference[],
-  payload: Dict
+  payload: Dict,
+  terminalBaseline: Set<string>
 ): Promise<void> {
   const emit = (event: Dict): void => recordTurnEvent(turn, event)
   try {
@@ -1448,6 +1490,14 @@ async function executeTurn(
     else emit({ type: 'error', message: `AI 调用失败：${(error as Error).message}` })
   } finally {
     _busySessions.delete(turn.sessionId)
+    _turnApprovalModes.delete(turn.sessionId)
+    _sessionApprovals.delete(turn.sessionId)
+    // 末尾与开头对称：本轮新建的 Agent 终端在回答结束后自动关闭，避免标签堆积
+    try {
+      terminalService.closeTurnAgentSessions(projectId, turn.sessionId, terminalBaseline)
+    } catch {
+      /* 终端回收失败不影响轮次结束 */
+    }
     finishTurn(turn)
   }
 }

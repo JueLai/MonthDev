@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Terminal, type ILink } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { RotateCcw } from 'lucide-vue-next'
+import { ClipboardPaste, Copy, RotateCcw } from 'lucide-vue-next'
 import '@xterm/xterm/css/xterm.css'
 import { terminalStreamUrl } from '../../api/terminal'
 import { isDark } from '../../utils/theme'
@@ -39,6 +39,9 @@ const exitCode = ref<number | null>(null)
 /** 后端推送的 AI 占用状态：Agent 终端执行命令期间锁定输入 */
 const remoteLocked = ref(false)
 const aiLocked = computed(() => props.locked || props.readonly || remoteLocked.value)
+
+/** 终端里是否有选中内容：决定顶部「复制」按钮是否可用 */
+const hasSelection = ref(false)
 
 /** 已结束（正常退出或连接断开）：底部状态条代替整屏遮罩，保证输出可读 */
 const finished = computed(() => status.value === 'exited' || status.value === 'closed')
@@ -134,6 +137,52 @@ function scheduleFit() {
     frame = 0
     fit()
   })
+}
+
+/** 写剪贴板：非安全上下文下 navigator.clipboard 不可用时退回临时 textarea */
+async function writeClipboard(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.cssText = 'position:fixed;top:-1000px;opacity:0'
+    document.body.appendChild(area)
+    area.select()
+    document.execCommand('copy')
+    document.body.removeChild(area)
+  }
+}
+
+/** 复制当前选中的输出；Ctrl+Shift+C 与面板顶部按钮共用 */
+async function copySelection() {
+  const text = term?.getSelection() ?? ''
+  if (!text) return
+  await writeClipboard(text)
+}
+
+/** 粘贴剪贴板内容：换行与 bracketed paste 由 xterm 的 paste 处理，再经 onData 送入 PTY */
+async function pasteFromClipboard() {
+  const instance = term
+  if (!instance || aiLocked.value || instance.options.disableStdin) return
+  try {
+    const text = await navigator.clipboard.readText()
+    if (text) instance.paste(text)
+  } catch {
+    // 剪贴板不可读（未授权或非安全上下文）时忽略
+  }
+}
+
+/** Ctrl+Shift+C / Ctrl+Shift+V 负责复制粘贴，Ctrl+C 仍保持中断语义 */
+function handleTerminalKey(event: KeyboardEvent): boolean {
+  if (event.type !== 'keydown') return true
+  if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) return true
+  const key = event.key.toLowerCase()
+  if (key !== 'c' && key !== 'v') return true
+  event.preventDefault()
+  void (key === 'c' ? copySelection() : pasteFromClipboard())
+  return false
 }
 
 const URL_RE = /https?:\/\/[^\s"'`<>]+/g
@@ -241,7 +290,8 @@ onMounted(() => {
     fontSize: props.fontSize,
     lineHeight: 1.35,
     cursorBlink: !props.readonly,
-    scrollback: 5000,
+    // 行数给得宽一些：跑一次 git log 这类长输出时，前面的历史不被挤出自己的缓冲
+    scrollback: 20000,
     theme: theme.value,
   })
 
@@ -249,6 +299,10 @@ onMounted(() => {
   instance.loadAddon(addon)
   instance.open(element)
   instance.onData((data) => send({ type: 'input', data }))
+  instance.attachCustomKeyEventHandler(handleTerminalKey)
+  instance.onSelectionChange(() => {
+    hasSelection.value = Boolean(instance.getSelection())
+  })
   registerLinks(instance)
 
   term = instance
@@ -311,6 +365,28 @@ onBeforeUnmount(() => {
     :style="{ background: theme.background }"
   >
     <div ref="host" class="terminal-pane__host" />
+    <div class="terminal-pane__tools">
+      <button
+        type="button"
+        class="terminal-pane__tool"
+        :disabled="!hasSelection"
+        title="复制选中内容（Ctrl+Shift+C）"
+        @click="copySelection"
+      >
+        <Copy :size="12" />
+        复制
+      </button>
+      <button
+        type="button"
+        class="terminal-pane__tool"
+        :disabled="aiLocked"
+        title="粘贴（Ctrl+Shift+V）"
+        @click="pasteFromClipboard"
+      >
+        <ClipboardPaste :size="12" />
+        粘贴
+      </button>
+    </div>
     <div v-if="aiLocked" class="terminal-pane__lock">
       {{ readonly ? '只读 · Agent 命令记录' : 'AI 执行中 · 终端只读' }}
     </div>
@@ -347,6 +423,49 @@ onBeforeUnmount(() => {
 /* 底部状态条占位后给输出留出空间，避免遮住最后几行 */
 .terminal-pane.has-status .terminal-pane__host {
   bottom: 44px;
+}
+
+/* 右上角的复制 / 粘贴入口：平时隐藏，鼠标移入或键盘聚焦时出现 */
+.terminal-pane__tools {
+  position: absolute;
+  top: 34px;
+  right: 14px;
+  z-index: 5;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.terminal-pane:hover .terminal-pane__tools,
+.terminal-pane__tools:focus-within {
+  opacity: 1;
+}
+
+.terminal-pane__tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.terminal-pane__tool:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.terminal-pane__tool:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .terminal-pane__lock {

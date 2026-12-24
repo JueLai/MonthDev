@@ -356,3 +356,75 @@ export function diffPreview(diff: Dict[], limit = 60): string[] {
   if (lines.length <= limit) return lines
   return [...lines.slice(0, limit), `...[还有 ${lines.length - limit} 行未显示]`]
 }
+
+// ---------------------------------------------------------------- apply_patch
+
+export interface PatchHunk {
+  old_text: string
+  new_text: string
+}
+
+export interface PatchApplyResult {
+  /** 全部 hunk 都通过时的最终内容；有失败时等于原文 */
+  content: string
+  /** 逐个 hunk 的失败原因；非空表示整体未应用（all-or-nothing） */
+  failures: string[]
+}
+
+/**
+ * 把多处改动依次作用在同一份内容上，全部通过才算成功。
+ *
+ * edits 是按顺序依次作用于同一份中间内容的，所以前后两处改动不能重叠：
+ * 某一处的 old_text 在原文里存在、却已被前面某处改掉时，
+ * 报「被第 N 处改动覆盖」而不是「未找到」，否则只看到相似的中间内容，
+ * 会被当成文件内容问题反复重试。
+ */
+export function applyPatchHunks(text: string, hunks: PatchHunk[], many: boolean): PatchApplyResult {
+  let content = text
+  const failures: string[] = []
+  // 原文里的匹配位置，用来区分「文件里没有这段」与「有，但被前面几处改掉了」
+  const originals = hunks.map((hunk) => findPatchMatches(text, hunk.old_text, 8))
+  const applied: Array<{ index: number; start: number; end: number }> = []
+
+  for (const [index, hunk] of hunks.entries()) {
+    const label = many ? `第 ${index + 1} 处：` : ''
+    const matches = findPatchMatches(content, hunk.old_text, 8)
+    if (matches.length === 0) {
+      const inOriginal = originals[index] ?? []
+      const owner = applied.find((span) =>
+        inOriginal.some((match) => match.start < span.end && span.start < match.end)
+      )
+      if (owner) {
+        failures.push(
+          [
+            `${label}old_text 在原文里存在（第 ${inOriginal[0]?.line ?? 0} 行起），但该位置已被第 ${owner.index + 1} 处改动覆盖。`,
+            'edits 按顺序依次作用在同一份内容上，前后两处改动不能重叠：同一区域的改动请合并成一处 edit，或拆成多次 apply_patch 调用。',
+          ].join('\n')
+        )
+        continue
+      }
+      const hint = buildPatchMissHint(content, hunk.old_text)
+      const note = index > 0 && hint ? '（提示：下面的内容与行号来自应用了前面几处改动之后的结果）' : ''
+      failures.push(
+        [
+          `${label}old_text 未在文件中找到。`,
+          ...(hint ? [[note, hint].filter(Boolean).join('\n')] : []),
+        ].join('\n')
+      )
+      continue
+    }
+    if (matches.length > 1) {
+      const lines = matches.map((match) => match.line)
+      failures.push(
+        `${label}old_text 出现 ${matches.length}${matches.length >= 8 ? ' 次以上' : ' 次'}（行：${lines.join('、')}），必须唯一匹配，请补充上下文行使其唯一。`
+      )
+      continue
+    }
+    content = applyPatchMatch(content, matches[0] as PatchOccurrence, hunk.new_text)
+    const original = originals[index]?.[0]
+    if (original) applied.push({ index, start: original.start, end: original.end })
+  }
+
+  return { content: failures.length ? text : content, failures }
+}
+

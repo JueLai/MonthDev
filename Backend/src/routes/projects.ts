@@ -7,7 +7,11 @@ import { HttpError } from '../lib/errors.js'
 import { parseBody } from '../lib/validate.js'
 import * as service from '../services/projects.js'
 
-const LocalImportSchema = z.object({ path: z.string().min(1) })
+const LocalImportSchema = z.object({
+  path: z.string().min(1),
+  /** 是否保留源目录的 .git（不传则保留） */
+  keep_git: z.boolean().optional(),
+})
 const GitImportSchema = z.object({
   url: z.string().min(1),
   name: z.string().nullable().optional(),
@@ -38,9 +42,14 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
     return service.updateProject(projectId, body)
   })
 
+  app.post('/projects/import/local/probe', async (request) => {
+    const body = parseBody(LocalImportSchema, request.body)
+    return service.probeLocalImport(body.path)
+  })
+
   app.post('/projects/import/local', async (request, reply) => {
     const body = parseBody(LocalImportSchema, request.body)
-    const project = await service.importLocal(body.path)
+    const project = await service.importLocal(body.path, { keepGit: body.keep_git })
     return reply.code(201).send(project)
   })
 

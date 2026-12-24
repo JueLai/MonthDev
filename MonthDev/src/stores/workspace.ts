@@ -8,11 +8,12 @@ import {
   fetchProjects,
   importGitProject,
   importLocalProject,
+  probeLocalProject,
   removeProjectLogo,
   updateProject as updateProjectApi,
   uploadProjectLogo,
 } from '../api/projects'
-import type { ProjectUpdate } from '../api/projects'
+import type { LocalImportProbe, ProjectUpdate } from '../api/projects'
 import type { Project } from '../api/types'
 
 export const useWorkspaceStore = defineStore('workspace', () => {
@@ -75,12 +76,21 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
-  async function importLocal(path: string) {
+  /** 探测本地目录（是否带自己的 .git 等）；失败时返回 null，不弹错误。 */
+  async function probeLocal(path: string): Promise<LocalImportProbe | null> {
+    try {
+      return await probeLocalProject(path)
+    } catch {
+      return null
+    }
+  }
+
+  async function importLocal(path: string, keepGit = true) {
     importing.value = true
     error.value = ''
 
     try {
-      const project = await importLocalProject(path)
+      const project = await importLocalProject(path, keepGit)
       projects.value = [project, ...projects.value]
       return project
     } catch (err) {
@@ -188,6 +198,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     loadProjects,
     ensureProject,
     createProject,
+    probeLocal,
     importLocal,
     importGit,
     uploadLogo,

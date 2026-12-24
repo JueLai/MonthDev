@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ChevronRight, Folder, FolderOpen } from 'lucide-vue-next'
+import { ChevronRight, Folder, FolderOpen, Trash2 } from 'lucide-vue-next'
 import { useEditorStore } from '../../stores/editor'
 import FileTypeIcon from './FileTypeIcon.vue'
 import TreeInlineInput from './TreeInlineInput.vue'
@@ -57,6 +57,12 @@ function handleDirectoryClick(event: MouseEvent, path: string) {
   }
   store.resetSelectionAnchor(path)
   store.toggleExpanded(path)
+}
+
+/** 行内删除入口：与右键菜单走同一条删除动作（含未保存修改与不可撤销提示） */
+function requestDelete(node: FileNode) {
+  store.closeTreeMenu()
+  store.requestDelete(node.path)
 }
 
 const entry = computed(() => store.entryDialog)
@@ -122,46 +128,66 @@ function rowStyle(depth: number) {
         @submit="store.submitEntryDialog"
         @cancel="store.closeEntryDialog"
       />
-      <button
-        v-else-if="node.type === 'directory'"
-        type="button"
-        class="file-tree__item"
-        :class="{
-          'is-drop-target': dropTarget === node.path,
-          'is-selected': store.selectedPaths.has(node.path),
-        }"
-        :style="rowStyle(depth)"
-        @click="handleDirectoryClick($event, node.path)"
-        @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
-        @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
-      >
-        <ChevronRight class="file-tree__chevron" :class="{ 'is-open': store.expandedPaths.has(node.path) }" :size="13" />
-        <FolderOpen
-          v-if="store.expandedPaths.has(node.path)"
-          class="file-tree__folder"
-          :size="15"
-        />
-        <Folder v-else class="file-tree__folder" :size="15" />
-        <span class="file-tree__name">{{ node.name }}</span>
-      </button>
+      <div v-else-if="node.type === 'directory'" class="file-tree__row">
+        <button
+          type="button"
+          class="file-tree__item"
+          :class="{
+            'is-drop-target': dropTarget === node.path,
+            'is-selected': store.selectedPaths.has(node.path),
+          }"
+          :style="rowStyle(depth)"
+          @click="handleDirectoryClick($event, node.path)"
+          @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
+          @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
+        >
+          <ChevronRight class="file-tree__chevron" :class="{ 'is-open': store.expandedPaths.has(node.path) }" :size="13" />
+          <FolderOpen
+            v-if="store.expandedPaths.has(node.path)"
+            class="file-tree__folder"
+            :size="15"
+          />
+          <Folder v-else class="file-tree__folder" :size="15" />
+          <span class="file-tree__name">{{ node.name }}</span>
+        </button>
+        <button
+          type="button"
+          class="file-tree__delete"
+          :title="`删除 ${node.name}`"
+          :aria-label="`删除 ${node.name}`"
+          @click.stop="requestDelete(node)"
+        >
+          <Trash2 :size="12" />
+        </button>
+      </div>
 
-      <button
-        v-else
-        type="button"
-        class="file-tree__item"
-        :class="{
-          'is-active': store.activePath === node.path,
-          'is-selected': store.selectedPaths.has(node.path),
-        }"
-        :style="rowStyle(depth)"
-        @click="handleFileClick($event, node.path)"
-        @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
-        @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
-      >
-        <span class="file-tree__dot-slot" aria-hidden="true" />
-        <FileTypeIcon :name="node.name" />
-        <span class="file-tree__name">{{ node.name }}</span>
-      </button>
+      <div v-else class="file-tree__row">
+        <button
+          type="button"
+          class="file-tree__item"
+          :class="{
+            'is-active': store.activePath === node.path,
+            'is-selected': store.selectedPaths.has(node.path),
+          }"
+          :style="rowStyle(depth)"
+          @click="handleFileClick($event, node.path)"
+          @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
+          @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
+        >
+          <span class="file-tree__dot-slot" aria-hidden="true" />
+          <FileTypeIcon :name="node.name" />
+          <span class="file-tree__name">{{ node.name }}</span>
+        </button>
+        <button
+          type="button"
+          class="file-tree__delete"
+          :title="`删除 ${node.name}`"
+          :aria-label="`删除 ${node.name}`"
+          @click.stop="requestDelete(node)"
+        >
+          <Trash2 :size="12" />
+        </button>
+      </div>
 
       <FileTree
         v-if="node.type === 'directory' && store.expandedPaths.has(node.path) && node.children"
@@ -182,12 +208,18 @@ function rowStyle(depth: number) {
   padding: 0;
 }
 
+.file-tree__row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
 .file-tree__item {
   display: flex;
   align-items: center;
   gap: 5px;
   width: 100%;
-  padding: 4px 8px;
+  padding: 4px 26px 4px 8px;
   border: none;
   border-radius: 0;
   background: transparent;
@@ -246,6 +278,45 @@ function rowStyle(depth: number) {
   color: var(--accent-text);
 }
 
+/* 行内删除按钮：悬停、选中或键盘聚焦时浮现，点击走与右键菜单相同的删除动作 */
+.file-tree__delete {
+  position: absolute;
+  right: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.file-tree__row:hover .file-tree__delete,
+.file-tree__row:focus-within .file-tree__delete,
+.file-tree__row:has(.is-selected) .file-tree__delete {
+  opacity: 1;
+}
+
+.file-tree__delete:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.file-tree__delete:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  opacity: 1;
+}
+
 .file-tree__dot-slot {
   display: flex;
   flex-shrink: 0;
@@ -276,7 +347,8 @@ function rowStyle(depth: number) {
 
 @media (prefers-reduced-motion: reduce) {
   .file-tree__item,
-  .file-tree__chevron {
+  .file-tree__chevron,
+  .file-tree__delete {
     transition: none;
   }
 }

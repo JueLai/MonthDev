@@ -201,7 +201,7 @@ function attachStream(socket: WebSocket, session: TerminalSession | null): void 
 
   socket.on('message', (raw: Buffer, isBinary: boolean) => {
     if (isBinary) {
-      session.write(raw.toString('utf8'))
+      session.writeUser(raw.toString('utf8'))
       return
     }
 
@@ -213,7 +213,7 @@ function attachStream(socket: WebSocket, session: TerminalSession | null): void 
     }
 
     if (payload.type === 'input' && typeof payload.data === 'string' && payload.data) {
-      session.write(payload.data)
+      session.writeUser(payload.data)
     } else if (payload.type === 'resize') {
       session.resize(Number(payload.rows ?? 24), Number(payload.cols ?? 80))
     }
