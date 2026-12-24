@@ -33,10 +33,17 @@ const icon = computed(() => {
   return null
 })
 
-function focusInput() {
+let closedByEscape = false
+
+function focusInput(select = true) {
   const input = inputRef.value
   if (!input) return
   input.focus()
+  if (!select) {
+    const end = name.value.length
+    input.setSelectionRange(end, end)
+    return
+  }
   if (props.mode === 'rename') {
     const dot = name.value.lastIndexOf('.')
     if (dot > 0) input.setSelectionRange(0, dot)
@@ -67,24 +74,25 @@ watch(
 
 onMounted(() => nextTick(focusInput))
 
-function submit() {
-  if (submitting.value || props.busy) return
+function submit(): boolean {
+  if (submitting.value || props.busy) return false
   const value = name.value.trim()
   if (!value) {
     error.value = '名称不能为空'
-    return
+    return false
   }
   if (value === '.' || value === '..') {
     error.value = '名称无效'
-    return
+    return false
   }
   if (/[\\/:*?"<>|]/.test(value)) {
     error.value = '名称不能包含 \\ / : * ? " < > |'
-    return
+    return false
   }
   error.value = ''
   submitting.value = true
   emit('submit', value)
+  return true
 }
 
 function cancel() {
@@ -102,12 +110,26 @@ function onEnter(event: KeyboardEvent) {
 function onEscape(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return
   event.preventDefault()
+  closedByEscape = true
   cancel()
 }
 
 function onBlur() {
-  if (props.busy || submitting.value) return
-  cancel()
+  if (props.busy || submitting.value || closedByEscape) return
+  // 重命名失焦仍是取消；新建（文件 / 文件夹）失焦按当前输入直接创建，
+  // 名字已经改好了却因为点到旁边而丢文件，是最恼人的一点
+  if (props.mode === 'rename') {
+    cancel()
+    return
+  }
+  if (!name.value.trim()) {
+    emit('cancel')
+    return
+  }
+  if (!submit()) {
+    // 名称不合法：错误提示已经显示在输入框下方，把焦点拿回来让用户接着改
+    void nextTick(() => focusInput(false))
+  }
 }
 </script>
 
