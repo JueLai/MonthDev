@@ -12,7 +12,11 @@ const require = createRequire(import.meta.url)
 const pty = require('node-pty') as typeof import('node-pty')
 
 export const MAX_SCROLLBACK = 256 * 1024
-export const REPLAY_LIMIT = 64 * 1024
+/**
+ * 回放上限等于滚动缓冲上限：重新连接的终端（切换页面、组件重建、断线重连）
+ * 要把还留着的历史全部拿回来，而不是只看到最后一小段
+ */
+export const REPLAY_LIMIT = MAX_SCROLLBACK
 export const MAX_TAIL_LINES = 500
 export const MAX_SESSIONS_PER_PROJECT = 8
 export const IDLE_TIMEOUT = 30 * 60 * 1000
@@ -77,10 +81,14 @@ export class TerminalSession {
   attached = false
   detachedAt = 0
   agentBusy = false
+  /** 用户是否在这个终端里亲自输入过：接管过的终端不由轮次收尾自动关闭 */
+  touchedByUser = false
 
   private readonly sshArgs: string[]
   private proc: ReturnType<typeof pty.spawn> | null = null
   private scrollback = ''
+  /** 自会话开始以来写入过的字符总数：滚出缓冲的旧输出也算，输出标记据此保持有效 */
+  private totalWritten = 0
   private listeners = new Set<SessionListener>()
   private exitListeners = new Set<SessionExitListener>()
   private busyListeners = new Set<SessionBusyListener>()
@@ -153,8 +161,12 @@ export class TerminalSession {
 
   private pushScrollback(chunk: string): void {
     this.scrollback += chunk
+    this.totalWritten += chunk.length
     const overflow = this.scrollback.length - MAX_SCROLLBACK
-    if (overflow > 0) this.scrollback = this.scrollback.slice(overflow)
+    if (overflow > 0) {
+      // 裁掉旧输出时不能把转义序列截成两半，否则回放会从半个序列开始
+      this.scrollback = this.scrollback.slice(safeSliceStart(this.scrollback, overflow))
+    }
   }
 
   /** 识别到 SSH 密码提示时自动填入预置密码，只尝试一次。 */
@@ -301,7 +313,8 @@ export class TerminalSession {
   }
 
   private replay(): string {
-    return this.scrollback.slice(-REPLAY_LIMIT)
+    const desired = this.scrollback.length - REPLAY_LIMIT
+    return this.scrollback.slice(safeSliceStart(this.scrollback, desired))
   }
 
   // ------------------------------------------------------------ 输入输出
@@ -313,6 +326,12 @@ export class TerminalSession {
     } catch {
       /* 进程可能已退出 */
     }
+  }
+
+  /** 用户在终端里手动输入：先标记为已接管，再写入。 */
+  writeUser(data: string): void {
+    this.touchedByUser = true
+    this.write(data)
   }
 
   resize(rows: number, cols: number): void {
@@ -336,12 +355,16 @@ export class TerminalSession {
   }
 
   readAfter(offset: number): string {
-    const start = Math.max(0, Math.min(offset, this.scrollback.length))
+    // offset 是「自会话开始以来写入的字符数」里的绝对位置，
+    // 滚动缓冲裁掉旧输出后要换算回当前缓冲的下标，否则标记会指向错误的内容
+    const base = this.totalWritten - this.scrollback.length
+    const start = Math.max(0, Math.min(offset - base, this.scrollback.length))
     return stripAnsi(this.scrollback.slice(start)).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   }
 
+  /** 自会话开始以来写入的字符总数（单调递增，不会因裁剪而回退）。 */
   get scrollbackSize(): number {
-    return this.scrollback.length
+    return this.totalWritten
   }
 
   private commandLine(): string {
@@ -385,6 +408,27 @@ export class TerminalSession {
 
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_RE, '').replace(CONTROL_RE, '')
+}
+
+/** 开头的完整转义序列（用于判断切入位置是否落在某个序列中间）。 */
+const ANSI_HEAD_RE = /^\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*?(?:\x07|\x1B\\)|[@-Z\\-_])/
+
+/**
+ * 计算安全的切入位置：不能落在转义序列中间。
+ * 从半个 CSI / OSC 开始回放时，新终端会把后面的输出当成序列参数吞掉，
+ * 表现就是「历史突然没了」。
+ */
+export function safeSliceStart(text: string, desired: number): number {
+  if (desired <= 0) return 0
+  const limit = Math.min(desired, text.length)
+  const esc = text.lastIndexOf('\x1b', limit - 1)
+  if (esc === -1) return limit
+  // 只看 ESC 后面的一小段：序列都很短，超长说明不是合法序列
+  const head = text.slice(esc, Math.min(text.length, esc + 8192))
+  const match = ANSI_HEAD_RE.exec(head)
+  if (!match) return limit
+  const end = esc + match[0].length
+  return end > limit ? Math.min(end, text.length) : limit
 }
 
 export function killTree(pid: number | undefined): void {
