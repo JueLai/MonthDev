@@ -460,7 +460,7 @@ async function revealInExplorerAt(path: string) {
 }
 
 const MIN_SIDEBAR_WIDTH = 200
-const MAX_SIDEBAR_WIDTH = 400
+const MAX_SIDEBAR_WIDTH = 380
 /** 拖动缩窄到该宽度以下时自动收起文件树 */
 const SIDEBAR_COLLAPSE_THRESHOLD = 200
 /** vibe 模式下往右推过最大宽度的引导区：进入后右侧探出预告动画，松手才退出 vibe */
