@@ -48,7 +48,7 @@ import AiChatQuestionPanel from './AiChatQuestionPanel.vue'
 import AiChatSettingsDialog from './AiChatSettingsDialog.vue'
 import FileTypeIcon from '../editor/FileTypeIcon.vue'
 import { getErrorMessage } from '../../api/client'
-import { getAiChatSession, previewAiChatRewind } from '../../api/aiChat'
+import { getAiChatSession, previewAiChatRewind, setAiTurnApprovalMode } from '../../api/aiChat'
 import type {
   AiChatReference,
   AiChatRewindPreview,
@@ -590,14 +590,34 @@ const modelValue = computed({
 
 const approvalValue = computed({
   get: () => currentApproval.value,
-  set: (value: string) => store.setApprovalMode(props.projectId, value as 'auto' | 'ask'),
+  set: (value: string) => void applyApprovalMode(value as 'auto' | 'ask'),
 })
+
+/** 审批方式：本地立即生效；运行中还要告知后端，让本轮后续的工具调用按新方式走 */
+async function applyApprovalMode(value: 'auto' | 'ask') {
+  const previous = currentApproval.value
+  store.setApprovalMode(props.projectId, value)
+  const sessionId = activeSessionId.value
+  if (!busy.value || !sessionId) return
+  try {
+    await setAiTurnApprovalMode(sessionId, value)
+    toast.info(
+      value === 'auto'
+        ? '已切为自动审批，本轮后续操作不再逐条询问'
+        : '已切为手动审批，本轮后续需要审批的操作会再次询问'
+    )
+  } catch (error) {
+    store.setApprovalMode(props.projectId, previous)
+    toast.error(getErrorMessage(error))
+  }
+}
 
 const modeValue = computed({
   get: () => currentMode.value,
   set: (value: string) => {
-    if (busy.value) return
     store.setMode(props.projectId, value as 'agent' | 'chat')
+    // 模式决定的是本轮请求怎么发，已发出的这一轮改不了，下一轮才生效
+    if (busy.value) toast.info('对话模式已切换，下一轮对话生效')
   },
 })
 
@@ -2158,14 +2178,12 @@ onBeforeUnmount(() => {
                 class="ai-chat__tool-select"
                 menu-class="ai-chat__tool-menu"
                 :options="[...APPROVAL_OPTIONS]"
-                :disabled="busy"
               />
               <UiSelect
                 v-model="modeValue"
                 class="ai-chat__tool-select"
                 menu-class="ai-chat__tool-menu"
                 :options="[...MODE_OPTIONS]"
-                :disabled="busy"
               />
               <UiSelect
                 v-model="modelValue"
