@@ -252,6 +252,19 @@ export const useTerminalStore = defineStore('terminal', () => {
     }
   }
 
+  /** 关闭当前项目名下的全部 Agent 终端（兜底：自动回收漏掉的标签可以手动清） */
+  async function closeAgentSessions(id: string) {
+    const targets = sessions.value.filter((item) => item.owner === 'agent')
+    for (const target of targets) {
+      try {
+        await close(id, target.id)
+      } catch {
+        // 已退出或被后端回收的会话照常从本地列表移除
+      }
+    }
+    return targets.length
+  }
+
   function setActive(sessionId: string) {
     if (sessions.value.some((item) => item.id === sessionId)) activeId.value = sessionId
   }
@@ -280,6 +293,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     create,
     splitActive,
     close,
+    closeAgentSessions,
     restart,
     setActive,
     markExited,
