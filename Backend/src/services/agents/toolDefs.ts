@@ -83,7 +83,7 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'apply_patch',
       description:
-        'Replace unique occurrences of old_text with new_text in a file. Either pass old_text/new_text for a single edit, or edits:[{old_text,new_text}] to apply up to 20 edits in one call (all-or-nothing). The result includes a diff preview of what changed.',
+        'Replace unique occurrences of old_text with new_text in a file. Either pass old_text/new_text for a single edit, or edits:[{old_text,new_text}] to apply up to 20 edits in one call (all-or-nothing). With edits, each old_text is matched against the text left by the previous edits, so keep the edits disjoint: merge overlapping changes in the same region into one edit, or split them into separate calls. Keep each old_text short and unique. The result includes a diff preview of what changed.',
       parameters: {
         type: 'object',
         properties: {
@@ -97,7 +97,7 @@ export const TOOL_DEFS: Dict[] = [
             type: 'array',
             maxItems: 20,
             description:
-              'Multiple edits applied in order inside one call; use instead of old_text/new_text',
+              'Multiple edits applied in order inside one call; use instead of old_text/new_text. Each old_text matches the content left by the previous edits, so edits must not overlap each other (merge overlapping ones into a single edit).',
             items: {
               type: 'object',
               properties: {

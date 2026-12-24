@@ -37,14 +37,11 @@ import type { AgentPermissions } from './registry.js'
 import { TOOL_DEFS, TOOL_META } from './toolDefs.js'
 import { ToolError } from './toolError.js'
 import {
-  applyPatchMatch,
+  applyPatchHunks,
   buildDiff,
-  buildPatchMissHint,
   diffPreview,
-  findPatchMatches,
   splitLines,
   textLines,
-  type PatchOccurrence,
 } from './toolsDiff.js'
 import {
   checkpointBeforeWrite,
@@ -743,32 +740,13 @@ export async function executeTool(
         return { old_text: oldText, new_text: newText }
       })
       const old = readText(target)
-      let content = old
-      const failures: string[] = []
-
       // 多处改动逐段匹配，全部通过后才落盘；失败时一次性报出所有有问题的 hunk
-      for (const [index, hunk] of hunks.entries()) {
-        const label = many ? `第 ${index + 1} 处：` : ''
-        const matches = findPatchMatches(content, hunk.old_text, 8)
-        if (matches.length === 0) {
-          const hint = buildPatchMissHint(content, hunk.old_text)
-          failures.push([`${label}old_text 未在文件中找到。`, ...(hint ? [hint] : [])].join('\n'))
-          continue
-        }
-        if (matches.length > 1) {
-          const lines = matches.map((match) => match.line)
-          failures.push(
-            `${label}old_text 出现 ${matches.length}${matches.length >= 8 ? ' 次以上' : ' 次'}（行：${lines.join('、')}），必须唯一匹配，请补充上下文行使其唯一。`
-          )
-          continue
-        }
-        content = applyPatchMatch(content, matches[0] as PatchOccurrence, hunk.new_text)
-      }
+      const { content, failures } = applyPatchHunks(old, hunks, many)
       if (failures.length) {
         throw new ToolError(
           [
             ...failures,
-            '请先 read_file 读取目标行，确认缩进、空行与精确内容后再缩小 old_text 重试；连续两次失败请改用 read_file 的 start_line/end_line 精确读取后小范围修改。',
+            '请先 read_file 读取目标行，确认缩进、空行与精确内容后再缩小 old_text 重试；连续两次失败请改用 read_file 的 start_line/end_line 精确读取后小范围修改；若提示被其它处改动覆盖，请把重叠的改动合并成一处 edit（或拆成多次 apply_patch 调用）。',
           ].join('\n')
         )
       }
