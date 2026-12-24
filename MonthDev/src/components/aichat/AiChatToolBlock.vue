@@ -36,8 +36,16 @@ const emit = defineEmits<{
   (e: 'open-terminal', sessionId: string): void
 }>()
 
-/** 块内折叠状态默认收起，点击 header 展开/收起 */
-const expanded = ref(false)
+/** 写入 / 删除类工具会真的改动文件，默认展开让人直接看到改了什么；读取、搜索等其余工具默认收起 */
+const DEFAULT_EXPANDED_TOOLS = new Set(['write', 'delete'])
+
+const defaultExpanded = computed(() => DEFAULT_EXPANDED_TOOLS.has(props.block.tool))
+
+/** 块内折叠状态：写入类默认展开，其余默认收起，点击 header 切换 */
+const expanded = ref(defaultExpanded.value)
+
+/** 用户手动点过折叠开关后，不再被流式输出的自动展开/收起覆盖 */
+const userToggled = ref(false)
 
 function toolIcon(tool: string) {
   if (tool === 'command') return Terminal
@@ -122,6 +130,7 @@ function openToolPath() {
 
 function toggleTool() {
   if (!hasDetail.value) return
+  userToggled.value = true
   expanded.value = !expanded.value
 }
 
@@ -146,12 +155,13 @@ function approvalLabel(block: ToolBlock) {
 /** 正在等用户审批：卡片整体高亮并在标题行带徽标，折叠或滚远时也能一眼看到 */
 const awaitingApproval = computed(() => props.block.approval?.state === 'pending')
 
-/** 当前正在执行/输出的块自动展开，执行完或输出结束后自动收起 */
+/** 当前正在执行/输出的块自动展开，结束后回到各自的默认状态（写入类保持展开） */
 watch(
   () => props.streaming && hasDetail.value,
   (active, wasActive) => {
+    if (userToggled.value) return
     if (active) expanded.value = true
-    else if (wasActive) expanded.value = false
+    else if (wasActive) expanded.value = defaultExpanded.value
   },
   { immediate: true },
 )
