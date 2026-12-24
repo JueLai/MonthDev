@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 /**
  * 输入框上沿的桌宠：角色表情图（public/pet）+ CSS 分层动画。
@@ -214,6 +214,148 @@ function recallPet() {
   prefs.value = { ...prefs.value, hidden: false }
 }
 
+// ------------------------------------------------------------ 拖拽
+
+/** 拖拽位移（px）：相对默认贴靠位置，算好后会夹在视口内 */
+interface PetOffset {
+  x: number
+  y: number
+}
+
+const POSITION_KEY = 'monthdev.ai.pet.position'
+/** 位移超过这个距离才算拖拽，否则当作点击互动 */
+const DRAG_THRESHOLD = 4
+
+function loadOffset(): PetOffset {
+  try {
+    const raw = localStorage.getItem(POSITION_KEY)
+    if (!raw) return { x: 0, y: 0 }
+    const data = JSON.parse(raw) as Partial<PetOffset>
+    return {
+      x: Number.isFinite(data.x) ? Number(data.x) : 0,
+      y: Number.isFinite(data.y) ? Number(data.y) : 0,
+    }
+  } catch {
+    return { x: 0, y: 0 }
+  }
+}
+
+const stageEl = ref<HTMLElement | null>(null)
+const offset = ref<PetOffset>(loadOffset())
+const dragging = ref(false)
+
+let dragState: {
+  pointerId: number
+  startX: number
+  startY: number
+  originX: number
+  originY: number
+} | null = null
+/** 拖拽结束后的那次 click 不算点击互动 */
+let suppressClick = false
+
+function clampNumber(value: number, lo: number, hi: number) {
+  return value < lo ? lo : value > hi ? hi : value
+}
+
+/**
+ * 把位移夹在视口内。舞台的 getBoundingClientRect 已经包含当前位移，
+ * 减掉它才是未位移时的自然位置，据此算出可移动范围。
+ */
+function clampOffset(next: PetOffset): PetOffset {
+  const stage = stageEl.value
+  if (!stage) return next
+  const rect = stage.getBoundingClientRect()
+  const left = rect.left - offset.value.x
+  const top = rect.top - offset.value.y
+  const minX = -left
+  const maxX = window.innerWidth - (left + rect.width)
+  const minY = -top
+  const maxY = window.innerHeight - (top + rect.height)
+  return {
+    x: clampNumber(next.x, Math.min(minX, maxX), Math.max(minX, maxX)),
+    y: clampNumber(next.y, Math.min(minY, maxY), Math.max(minY, maxY)),
+  }
+}
+
+function saveOffset() {
+  try {
+    localStorage.setItem(POSITION_KEY, JSON.stringify(offset.value))
+  } catch {
+    // 隐私模式下 localStorage 不可写，忽略即可
+  }
+}
+
+function resetOffset() {
+  offset.value = { x: 0, y: 0 }
+  saveOffset()
+}
+
+function startDrag(event: PointerEvent) {
+  const stage = stageEl.value
+  if (!stage) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  dragState = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    originX: offset.value.x,
+    originY: offset.value.y,
+  }
+  dragging.value = false
+  stage.setPointerCapture(event.pointerId)
+}
+
+function moveDrag(event: PointerEvent) {
+  if (!dragState || event.pointerId !== dragState.pointerId) return
+  const dx = event.clientX - dragState.startX
+  const dy = event.clientY - dragState.startY
+  if (!dragging.value && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
+  dragging.value = true
+  offset.value = clampOffset({ x: dragState.originX + dx, y: dragState.originY + dy })
+}
+
+function endDrag(event: PointerEvent) {
+  if (!dragState || event.pointerId !== dragState.pointerId) return
+  const stage = stageEl.value
+  if (stage?.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId)
+  if (dragging.value) {
+    suppressClick = true
+    saveOffset()
+  }
+  dragging.value = false
+  dragState = null
+}
+
+function handleStageClick() {
+  if (suppressClick) {
+    suppressClick = false
+    return
+  }
+  poke()
+}
+
+/** 双击复位：只有真的动过位置才复位，避免快速连点时误触 */
+function handleStageDoubleClick() {
+  if (offset.value.x === 0 && offset.value.y === 0) return
+  resetOffset()
+}
+
+/** 视口变小或换了尺寸档位后，重新夹一次，别把鲸鱼留在窗外 */
+function reclampOffset() {
+  offset.value = clampOffset(offset.value)
+}
+
+function handleResize() {
+  reclampOffset()
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (offset.value.x === 0 && offset.value.y === 0) return
+  resetOffset()
+}
+
 /** 点空白处收起右键菜单 */
 function handleGlobalPointerDown(event: PointerEvent) {
   if (!menuOpen.value) return
@@ -223,10 +365,28 @@ function handleGlobalPointerDown(event: PointerEvent) {
 
 onMounted(() => {
   window.addEventListener('pointerdown', handleGlobalPointerDown)
+  window.addEventListener('resize', handleResize)
+  window.addEventListener('keydown', handleKeydown)
+  reclampOffset()
 })
+
+watch(
+  () => prefs.value.size,
+  () => nextTick(reclampOffset),
+)
+
+watch(
+  () => prefs.value.hidden,
+  (hidden) => {
+    // 重新叫回鲸鱼时舞台刚挂上，等 DOM 更新后再夹
+    if (!hidden) nextTick(reclampOffset)
+  },
+)
 
 onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', handleGlobalPointerDown)
+  window.removeEventListener('resize', handleResize)
+  window.removeEventListener('keydown', handleKeydown)
   if (speechTimer !== undefined) window.clearTimeout(speechTimer)
   if (pokeTimer !== undefined) window.clearTimeout(pokeTimer)
 })
@@ -235,11 +395,16 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="ai-pet"
-    :class="[`is-${state}`, { 'is-poking': poking, 'is-hidden': prefs.hidden }]"
+    :class="[
+      `is-${state}`,
+      { 'is-poking': poking, 'is-dragging': dragging, 'is-hidden': prefs.hidden },
+    ]"
     :style="{
       '--ai-pet-size': `${SIZE_PX[prefs.size]}px`,
       '--ai-pet-sink': `${SINK_PX[prefs.size]}px`,
       '--ai-pet-headroom': `${headroom}px`,
+      '--ai-pet-dx': `${offset.x}px`,
+      '--ai-pet-dy': `${offset.y}px`,
     }"
   >
     <template v-if="prefs.hidden">
@@ -267,10 +432,16 @@ onBeforeUnmount(() => {
 
       <!-- 舞台：底部按输入框上沿裁掉，形成“趴在框后面探头”的观感 -->
       <button
+        ref="stageEl"
         type="button"
         class="ai-pet__stage"
         :aria-label="`桌宠鲸鱼娘，当前状态：${state}`"
-        @click="poke"
+        @pointerdown="startDrag"
+        @pointermove="moveDrag"
+        @pointerup="endDrag"
+        @pointercancel="endDrag"
+        @click="handleStageClick"
+        @dblclick="handleStageDoubleClick"
         @contextmenu.prevent="menuOpen = !menuOpen"
       >
         <span class="ai-pet__sprite">
@@ -381,6 +552,12 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   /* 容器本身不接收事件，避免挡住消息操作条的点击 */
   pointer-events: none;
+  /* 拖拽位移：默认贴在输入框右上角，偏移量由脚本里的 offset 给出 */
+  transform: translate3d(var(--ai-pet-dx, 0px), var(--ai-pet-dy, 0px), 0);
+}
+
+.ai-pet.is-dragging {
+  user-select: none;
 }
 
 .ai-pet__stage {
@@ -391,9 +568,15 @@ onBeforeUnmount(() => {
   padding: 0;
   border: 0;
   background: transparent;
-  cursor: pointer;
+  cursor: grab;
+  /* 拖拽时不让浏览器把手势当成滚动 */
+  touch-action: none;
   pointer-events: auto;
   animation: ai-pet-enter 320ms cubic-bezier(0.34, 1.4, 0.64, 1) both;
+}
+
+.ai-pet.is-dragging .ai-pet__stage {
+  cursor: grabbing;
 }
 
 .ai-pet__sprite {
