@@ -361,6 +361,8 @@ function loadOffset(): PetOffset {
 }
 
 const stageEl = ref<HTMLElement | null>(null)
+/** 容器根节点，用来指向它的锚点（输入框）做尺寸观察 */
+const rootEl = ref<HTMLElement | null>(null)
 const offset = ref<PetOffset>(loadOffset())
 const dragging = ref(false)
 
@@ -379,19 +381,32 @@ function clampNumber(value: number, lo: number, hi: number) {
 }
 
 /**
- * 把位移夹在视口内。舞台的 getBoundingClientRect 已经包含当前位移，
+ * 当前真正看得见的视口矩形。
+ * 浏览器页面缩放（Ctrl +/-、捏合）时视觉视口可能比布局视口小（还能被平移），
+ * 只按 window.innerWidth / innerHeight 算会把鲸鱼留在看不见的区域，所以优先用
+ * visualViewport，拿不到时再退回布局视口。
+ */
+function viewportBox() {
+  const vv = window.visualViewport
+  if (!vv) return { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
+  return { left: vv.offsetLeft, top: vv.offsetTop, width: vv.width, height: vv.height }
+}
+
+/**
+ * 把位移夹在可见视口内。舞台的 getBoundingClientRect 已经包含当前位移，
  * 减掉它才是未位移时的自然位置，据此算出可移动范围。
  */
 function clampOffset(next: PetOffset): PetOffset {
   const stage = stageEl.value
   if (!stage) return next
+  const view = viewportBox()
   const rect = stage.getBoundingClientRect()
   const left = rect.left - offset.value.x
   const top = rect.top - offset.value.y
-  const minX = -left
-  const maxX = window.innerWidth - (left + rect.width)
-  const minY = -top
-  const maxY = window.innerHeight - (top + rect.height)
+  const minX = view.left - left
+  const maxX = view.left + view.width - (left + rect.width)
+  const minY = view.top - top
+  const maxY = view.top + view.height - (top + rect.height)
   return {
     x: clampNumber(next.x, Math.min(minX, maxX), Math.max(minX, maxX)),
     y: clampNumber(next.y, Math.min(minY, maxY), Math.max(minY, maxY)),
@@ -466,9 +481,27 @@ function reclampOffset() {
   offset.value = clampOffset(offset.value)
 }
 
-function handleResize() {
-  reclampOffset()
+let reclampFrame: number | undefined
+/** 还要连着夹几帧 */
+let reclampPasses = 0
+
+/**
+ * 需要重新夹取的各种时机都走这里。
+ * 页面缩放的新布局有时在 resize 事件的下一帧才落定，所以连着夹两帧，第二帧校正。
+ */
+function scheduleReclamp() {
+  reclampPasses = 2
+  if (reclampFrame !== undefined) return
+  const step = () => {
+    reclampOffset()
+    reclampPasses -= 1
+    reclampFrame = reclampPasses > 0 ? window.requestAnimationFrame(step) : undefined
+  }
+  reclampFrame = window.requestAnimationFrame(step)
 }
+
+/** 锚点（输入框）被挪动时也要重新夹：拖面板宽度、拖输入框高度、切 vibe 都会动它 */
+let anchorObserver: ResizeObserver | undefined
 
 function handleKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
@@ -485,8 +518,17 @@ function handleGlobalPointerDown(event: PointerEvent) {
 
 onMounted(() => {
   window.addEventListener('pointerdown', handleGlobalPointerDown)
-  window.addEventListener('resize', handleResize)
+  // 窗口缩放 / 浏览器页面缩放
+  window.addEventListener('resize', scheduleReclamp)
+  // 捏合缩放与缩放手势平移：布局视口不变，但看得见的区域变了
+  window.visualViewport?.addEventListener('resize', scheduleReclamp)
+  window.visualViewport?.addEventListener('scroll', scheduleReclamp)
   window.addEventListener('keydown', handleKeydown)
+  const anchor = rootEl.value?.parentElement
+  if (anchor && typeof ResizeObserver !== 'undefined') {
+    anchorObserver = new ResizeObserver(scheduleReclamp)
+    anchorObserver.observe(anchor)
+  }
   reclampOffset()
   // 刚打开页面就空闲时，也安排一句小提示
   if (state.value === 'idle' && prefs.value.speech && !prefs.value.hidden) scheduleIdleTip()
@@ -507,8 +549,14 @@ watch(
 
 onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', handleGlobalPointerDown)
-  window.removeEventListener('resize', handleResize)
+  window.removeEventListener('resize', scheduleReclamp)
+  window.visualViewport?.removeEventListener('resize', scheduleReclamp)
+  window.visualViewport?.removeEventListener('scroll', scheduleReclamp)
   window.removeEventListener('keydown', handleKeydown)
+  anchorObserver?.disconnect()
+  anchorObserver = undefined
+  if (reclampFrame !== undefined) window.cancelAnimationFrame(reclampFrame)
+  reclampFrame = undefined
   if (speechTimer !== undefined) window.clearTimeout(speechTimer)
   if (pokeTimer !== undefined) window.clearTimeout(pokeTimer)
   clearIdleTip()
@@ -517,6 +565,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div
+    ref="rootEl"
     class="ai-pet"
     :class="[
       `is-${state}`,
