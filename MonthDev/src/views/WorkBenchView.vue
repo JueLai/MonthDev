@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
   ChevronRight,
+  ChevronsRight,
   Code2,
   FileText,
   FlaskConical,
@@ -459,12 +460,24 @@ async function revealInExplorerAt(path: string) {
 }
 
 const MIN_SIDEBAR_WIDTH = 200
-const MAX_SIDEBAR_WIDTH = 480
+const MAX_SIDEBAR_WIDTH = 380
 /** 拖动缩窄到该宽度以下时自动收起文件树 */
 const SIDEBAR_COLLAPSE_THRESHOLD = 200
+/** vibe 模式下往右推过最大宽度的引导区：进入后右侧探出预告动画，松手才退出 vibe */
+const SIDEBAR_PUSH_DISTANCE = 48
 const sidebarWidth = ref(200)
 const sidebarCollapsed = ref(false)
 const isResizing = ref(false)
+/**
+ * 往右推的引导进度：0 = 没进引导区，1 = 已超过最大宽度一个引导区。
+ * 宽度停在最大宽度不动，进度只用来驱动右侧探出的预告动画。
+ */
+const sidebarPush = ref(0)
+const sidebarPushReady = computed(() => sidebarPush.value > 0)
+
+function setSidebarPush(value: number) {
+  sidebarPush.value = Math.min(1, Math.max(0, value))
+}
 
 function collapseSidebar() {
   sidebarCollapsed.value = true
@@ -492,15 +505,28 @@ function startResize(event: PointerEvent) {
     window.removeEventListener('pointerup', stopResize)
     isResizing.value = false
     document.body.classList.remove('is-resizing')
+    // 在引导区里松手：退出 vibe 模式，编辑区（文件预览）重新回来
+    if (sidebarPush.value > 0) {
+      sidebarPush.value = 0
+      chatExpanded.value = false
+    }
   }
 
   function handleMove(moveEvent: PointerEvent) {
     const next = startWidth + moveEvent.clientX - startX
     if (next < SIDEBAR_COLLAPSE_THRESHOLD) {
+      sidebarPush.value = 0
       collapseSidebar()
       stopResize()
       return
     }
+    // vibe 模式：宽度停在极限不动，超出部分驱动右侧引导动画，松手才退出 vibe
+    if (chatExpanded.value && next > MAX_SIDEBAR_WIDTH) {
+      sidebarWidth.value = MAX_SIDEBAR_WIDTH
+      setSidebarPush((next - MAX_SIDEBAR_WIDTH) / SIDEBAR_PUSH_DISTANCE)
+      return
+    }
+    sidebarPush.value = 0
     sidebarWidth.value = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, next))
   }
 
@@ -508,15 +534,35 @@ function startResize(event: PointerEvent) {
   window.addEventListener('pointerup', stopResize)
 }
 
+/** 键盘往右越过最大宽度时的引导计时，避免“按一下就直接退出 vibe” */
+let pushTimer: number | undefined
+
+function clearPushTimer() {
+  if (pushTimer === undefined) return
+  window.clearTimeout(pushTimer)
+  pushTimer = undefined
+}
+
 function handleResizeKey(event: KeyboardEvent) {
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
 
   event.preventDefault()
+  clearPushTimer()
   const delta = event.key === 'ArrowLeft' ? -16 : 16
-  sidebarWidth.value = Math.min(
-    MAX_SIDEBAR_WIDTH,
-    Math.max(MIN_SIDEBAR_WIDTH, sidebarWidth.value + delta),
-  )
+  const next = sidebarWidth.value + delta
+  if (chatExpanded.value && next > MAX_SIDEBAR_WIDTH) {
+    // 先亮出引导动画（宽度按步长走，不一下跳到极限），短暂停留后退出 vibe
+    sidebarWidth.value = MAX_SIDEBAR_WIDTH
+    setSidebarPush(1)
+    pushTimer = window.setTimeout(() => {
+      pushTimer = undefined
+      sidebarPush.value = 0
+      chatExpanded.value = false
+    }, 400)
+    return
+  }
+  sidebarPush.value = 0
+  sidebarWidth.value = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, next))
 }
 
 /** 点击文件树空白区域时清空多选 */
@@ -566,6 +612,7 @@ onBeforeUnmount(() => {
   store.stopTreeWatch()
   window.removeEventListener('keydown', handleTreeKeydown)
   document.body.classList.remove('fullscreen-route')
+  clearPushTimer()
 })
 </script>
 
@@ -671,7 +718,8 @@ onBeforeUnmount(() => {
 
         <div
           class="editor-splitter"
-          :class="{ 'is-collapsed': sidebarCollapsed }"
+          :class="{ 'is-collapsed': sidebarCollapsed, 'is-push': sidebarPushReady }"
+          :style="{ '--editor-sidebar-push': String(sidebarPush) }"
           role="separator"
           aria-orientation="vertical"
           :aria-valuemin="MIN_SIDEBAR_WIDTH"
@@ -681,7 +729,11 @@ onBeforeUnmount(() => {
           :tabindex="sidebarCollapsed ? -1 : 0"
           @pointerdown.prevent="startResize"
           @keydown="handleResizeKey"
-        />
+        >
+          <div v-if="!sidebarCollapsed && sidebarPushReady" class="editor-peek" aria-hidden="true">
+            <ChevronsRight class="editor-peek__icon" :size="16" />
+          </div>
+        </div>
 
         <Transition name="sidebar-capsule">
           <button
@@ -1285,6 +1337,57 @@ onBeforeUnmount(() => {
   background: var(--accent);
 }
 
+/* 进入往右推的引导区：分割线加粗加亮，配合探出的预告条表达“再往右还有东西” */
+.editor-splitter.is-push::after {
+  left: -2px;
+  width: 4px;
+  background: var(--accent);
+}
+
+/*
+ * 引导动画：vibe 模式下把文件树往右推过最大宽度时，右侧探出一条预告条。
+ * 宽度与透明度跟着推进进度走；这里只给动画、不写文案：松手后会发生什么，
+ * 留给用户自己发现。
+ */
+.editor-peek {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  width: calc(var(--editor-sidebar-push, 0) * 40px);
+  padding-left: 6px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 26%, transparent) 0%,
+    transparent 100%
+  );
+  opacity: var(--editor-sidebar-push, 0);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.editor-peek__icon {
+  flex: none;
+  color: var(--accent);
+  animation: editor-peek-nudge 1s ease-in-out infinite;
+}
+
+@keyframes editor-peek-nudge {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: translateX(0);
+  }
+
+  50% {
+    opacity: 1;
+    transform: translateX(4px);
+  }
+}
+
 .editor-splitter:focus-visible {
   outline: none;
 }
@@ -1412,6 +1515,10 @@ onBeforeUnmount(() => {
   .diff-header__close,
   .code-switch__item {
     transition: none;
+  }
+
+  .editor-peek__icon {
+    animation: none;
   }
 }
 </style>
