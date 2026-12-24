@@ -117,7 +117,7 @@ const POKE_LINES = [
  * 每一条都对应 MonthDev 里的真实功能，改功能时记得同步改这里。
  */
 const TIP_LINES = [
-  '我可以拖着走，双击就回到原位',
+  '我可以拖着走，按 Escape 就回到原位',
   '右键我可以调大小、关台词',
   '终端里 Ctrl+Shift+C 复制、Ctrl+Shift+V 粘贴，Ctrl+C 还是中断',
   '对话区按 Ctrl 加号 / 减号调字号，Ctrl+0 复原',
@@ -470,12 +470,6 @@ function handleStageClick() {
   poke()
 }
 
-/** 双击复位：只有真的动过位置才复位，避免快速连点时误触 */
-function handleStageDoubleClick() {
-  if (offset.value.x === 0 && offset.value.y === 0) return
-  resetOffset()
-}
-
 /** 视口变小或换了尺寸档位后，重新夹一次，别把鲸鱼留在窗外 */
 function reclampOffset() {
   offset.value = clampOffset(offset.value)
@@ -620,7 +614,6 @@ onBeforeUnmount(() => {
         @pointerup="endDrag"
         @pointercancel="endDrag"
         @click="handleStageClick"
-        @dblclick="handleStageDoubleClick"
         @contextmenu.prevent="menuOpen = !menuOpen"
       >
         <span class="ai-pet__sprite">
