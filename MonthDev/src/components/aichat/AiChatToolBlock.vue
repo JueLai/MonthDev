@@ -475,25 +475,21 @@ watch(
   background: var(--accent-soft);
 }
 
+/* 待审批徽标：沿用页面标签的「浅底 + 强调色文字」（对齐 ai-chat__qa-tag / question-tag），
+   只是窄一号并加浅描边，保证在 accent-soft 卡片底色上仍能看清 */
 .ai-chat__approval-badge {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
   gap: 3px;
-  padding: 0 6px;
+  padding: 0 5px;
+  border: 1px solid var(--accent-line);
   border-radius: 999px;
-  background: var(--accent);
-  color: #fff;
+  background: var(--surface);
+  color: var(--accent);
   font-size: 10px;
-  font-weight: 600;
-  line-height: 16px;
-  animation: ai-chat-approval-pulse 1600ms ease-in-out infinite;
-}
-
-@keyframes ai-chat-approval-pulse {
-  50% {
-    opacity: 0.6;
-  }
+  font-weight: 500;
+  line-height: 14px;
 }
 
 .ai-chat__approval {
@@ -510,9 +506,10 @@ watch(
   font-size: 11.5px;
 }
 
+/* 待审批时审批条与卡片同为浅强调底，不再往下叠一层白底 */
 .ai-chat__approval.is-pending {
   border-top-color: var(--accent-line);
-  background: var(--bg);
+  background: transparent;
 }
 
 .ai-chat__approval.is-pending .ai-chat__approval-label {
@@ -554,23 +551,17 @@ watch(
   background: var(--danger-soft);
 }
 
-/* 待审批时主操作（允许）用实心强调色，拒绝用危险色描边 */
-.ai-chat__approval.is-pending .ai-chat__approve,
-.ai-chat__approval.is-pending .ai-chat__reject {
-  height: 24px;
-  padding: 0 12px;
-  font-weight: 600;
-}
-
+/* 待审批时主操作（允许）沿用页面主按钮的深色实心（UiButton primary / ai-chat__qa-submit），
+   拒绝保持危险色描边；两个按钮的尺寸与其余状态一致，避免待审批时整块跳一格 */
 .ai-chat__approval.is-pending .ai-chat__approve {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #fff;
+  border-color: var(--solid-bg);
+  background: var(--solid-bg);
+  color: var(--solid-text);
 }
 
 .ai-chat__approval.is-pending .ai-chat__approve:hover {
-  border-color: var(--accent-hover);
-  background: var(--accent-hover);
+  border-color: var(--solid-bg-hover);
+  background: var(--solid-bg-hover);
 }
 
 .ai-chat__approval.is-pending .ai-chat__reject {
@@ -714,10 +705,6 @@ watch(
   .ai-chat__approve,
   .ai-chat__reject {
     transition: none;
-  }
-
-  .ai-chat__approval-badge {
-    animation: none;
   }
 
   .ai-chat__spin {
