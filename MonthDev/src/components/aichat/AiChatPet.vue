@@ -80,6 +80,7 @@ watch(
 
 // ------------------------------------------------------------ 台词
 
+/** 闲聊台词：点一下鲸鱼娘时随机冒一句 */
 const POKE_LINES = [
   'token 来，token 来～',
   '白米饭~',
@@ -89,10 +90,87 @@ const POKE_LINES = [
   '摸鱼中，请勿打扰',
   '再戳就要收费了哦',
   '思考很费白米饭的',
+  '咕噜咕噜…冒泡中',
+  '一口一个 bug',
+  '今天也要好好写代码呀',
+  '鲸鱼也是要午休的',
+  '要不要一起摸会儿鱼',
+  '被你发现了',
+  '戳我干嘛，去写代码',
+  '这条需求有点重，容我想想',
+  '我在吐泡泡，不在发呆',
+  '水逆退散，编译一次过',
+  '我又没说累',
+  '摸头可以，摸鱼不行',
+  '一鲸落，万 bug 生',
+  '记得喝水，别像我一样泡在水里还渴',
+  '让我看看这次又写了什么 bug',
+  '我泡在代码海里，味道还行',
+  '本鲸今天心情不错',
+  '叫我就叫，别拍水',
+  '再点一下，就叫你起床',
+  '长夜将至，先把构建跑起来',
 ]
 
-/** 每次开始工作时的开场白 */
-const WORK_GREETING = '你好！我是claude！'
+/**
+ * 使用小提示：右键菜单、点击、空闲时都可能冒一句。
+ * 每一条都对应 MonthDev 里的真实功能，改功能时记得同步改这里。
+ */
+const TIP_LINES = [
+  '我可以拖着走，双击就回到原位',
+  '右键我可以调大小、关台词',
+  '终端里 Ctrl+Shift+C 复制、Ctrl+Shift+V 粘贴，Ctrl+C 还是中断',
+  '对话区按 Ctrl 加号 / 减号调字号，Ctrl+0 复原',
+  '文件树里按 Delete 能删掉选中的文件',
+  '按住 Ctrl 点文件名能多选，Shift 点是连选一段',
+  '输入框上沿那条缝能拖动，调输入框高度',
+  '输入 / 叫出技能和命令，输入 @ 引用文件',
+  '新建文件名填好以后，点别处也会照样建出来',
+  '文档页里仓库根的 README 和 docs 是分开显示的',
+  '一轮回答结束，本轮新开的终端我会自动收掉',
+  '鼠标停在文件树上能看到删除按钮，不用右键',
+  '把图片拖进输入框就能当附件',
+  '等审批时状态会挂在输入框上方，点一下跳到那条工具',
+  '终端高度可以用 ↑ ↓ 键调，不用非得拖分隔线',
+  '版本页右侧面板宽度能用 ← → 键微调',
+  '接口测试里 Ctrl+Enter 直接发请求',
+  '按 Escape 能收掉菜单和弹层',
+]
+
+/** 每次开始工作时的开场白，随机挑一句 */
+const WORK_GREETINGS = [
+  '你好！我是claude！',
+  '开工啦，白米饭给我留一份',
+  '来活了来活了',
+  '交给我，你歇着',
+  '这段活我熟，放这',
+  '坐好，要开工了',
+]
+
+/**
+ * 干活时的提示：开始一轮回答时有机会冒一句。
+ * 这些是干活时更用得上的操作，包括怎么把面板拉成只留对话的 vibe 模式。
+ */
+const WORK_TIP_LINES = [
+  '对话面板往左拖到底，能换成只留对话的 vibe 模式',
+  '嫌屏幕挤就把面板往左拉，拉到头还藏着另一个模式',
+  '输入框上沿那条缝能往上拖，写长需求更舒服',
+  '要我停就按停止，别急着重开一轮',
+  '审批弹出来时我会停下来等，点确认就好',
+  '长任务可以放着跑，好了我会叫你',
+  '跑偏了就打断我，重新说一遍比猜快',
+]
+
+/** 开始干活时冒工作提示的概率：其余时候说开场白 */
+const WORK_TIP_CHANCE = 0.4
+
+/** 点击时冒提示的概率：其余时候是闲聊台词 */
+const TIP_CHANCE = 0.25
+/** 空闲多久后主动冒一句提示 */
+const IDLE_TIP_DELAY = 16000
+
+/** 当前气泡里说的是闲聊（line）还是提示（tip），决定气泡样式 */
+const speechKind = ref<'line' | 'tip'>('line')
 
 const speech = ref('')
 let speechTimer: number | undefined
@@ -108,13 +186,46 @@ function pick(lines: string[]): string {
   return line
 }
 
-function say(text: string, duration = 2600) {
+function say(text: string, duration = 2600, kind: 'line' | 'tip' = 'line') {
   if (!text || !prefs.value.speech) return
+  speechKind.value = kind
   speech.value = text
   if (speechTimer !== undefined) window.clearTimeout(speechTimer)
   speechTimer = window.setTimeout(() => {
     speech.value = ''
   }, duration)
+}
+
+/** 冒一句使用小提示（比闲聊停留久一点，给足阅读时间） */
+function showTip(duration = 5200) {
+  say(pick(TIP_LINES), duration, 'tip')
+}
+
+/** 右键菜单里的「说句小提示」：没开台词气泡时顺手打开 */
+function tipFromMenu() {
+  closeMenu()
+  if (!prefs.value.speech) prefs.value = { ...prefs.value, speech: true }
+  showTip()
+}
+
+/** 空闲提示的计时器：干活时不打扰，卸掉时清理 */
+let idleTipTimer: number | undefined
+
+function clearIdleTip() {
+  if (idleTipTimer === undefined) return
+  window.clearTimeout(idleTipTimer)
+  idleTipTimer = undefined
+}
+
+function scheduleIdleTip() {
+  clearIdleTip()
+  if (!prefs.value.speech || prefs.value.hidden) return
+  idleTipTimer = window.setTimeout(() => {
+    idleTipTimer = undefined
+    // 到点时正好在干活 / 已经在说话，就不插嘴了
+    if (state.value !== 'idle' || speech.value) return
+    showTip()
+  }, IDLE_TIP_DELAY)
 }
 
 // ------------------------------------------------------------ 状态机
@@ -163,11 +274,18 @@ watch(
   },
 )
 
-/** 开始干活时冒一句开场白 */
+/** 开始干活时冒一句：开场白或一条干活时的小提示 */
 watch(state, (now) => {
   if (now !== 'work' || greetedThisTurn) return
   greetedThisTurn = true
-  say(WORK_GREETING, 3200)
+  if (Math.random() < WORK_TIP_CHANCE) say(pick(WORK_TIP_LINES), 5200, 'tip')
+  else say(pick(WORK_GREETINGS), 3200)
+})
+
+/** 空闲下来就安排一句小提示；干活、收起或关掉台词气泡都不安排 */
+watch([state, () => prefs.value.speech, () => prefs.value.hidden], () => {
+  if (state.value === 'idle' && prefs.value.speech && !prefs.value.hidden) scheduleIdleTip()
+  else clearIdleTip()
 })
 
 // ------------------------------------------------------------ 互动
@@ -184,7 +302,9 @@ function poke() {
   pokeTimer = window.setTimeout(() => {
     poking.value = false
   }, 520)
-  say(pick(POKE_LINES))
+  // 偶尔不说闲聊，换成一句小提示
+  if (Math.random() < TIP_CHANCE) showTip()
+  else say(pick(POKE_LINES))
 }
 
 const menuOpen = ref(false)
@@ -368,6 +488,8 @@ onMounted(() => {
   window.addEventListener('resize', handleResize)
   window.addEventListener('keydown', handleKeydown)
   reclampOffset()
+  // 刚打开页面就空闲时，也安排一句小提示
+  if (state.value === 'idle' && prefs.value.speech && !prefs.value.hidden) scheduleIdleTip()
 })
 
 watch(
@@ -389,6 +511,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
   if (speechTimer !== undefined) window.clearTimeout(speechTimer)
   if (pokeTimer !== undefined) window.clearTimeout(pokeTimer)
+  clearIdleTip()
 })
 </script>
 
@@ -427,7 +550,14 @@ onBeforeUnmount(() => {
 
     <template v-else>
       <Transition name="ai-pet-bubble">
-        <div v-if="speech" class="ai-pet__speech" role="status">{{ speech }}</div>
+        <div
+          v-if="speech"
+          class="ai-pet__speech"
+          :class="{ 'is-tip': speechKind === 'tip' }"
+          role="status"
+        >
+          <span v-if="speechKind === 'tip'" class="ai-pet__speech-tag">提示</span>{{ speech }}
+        </div>
       </Transition>
 
       <!-- 舞台：底部按输入框上沿裁掉，形成“趴在框后面探头”的观感 -->
@@ -494,6 +624,7 @@ onBeforeUnmount(() => {
         <button type="button" class="ai-pet__menu-item" @click="toggleSpeech">
           {{ prefs.speech ? '关闭台词气泡' : '开启台词气泡' }}
         </button>
+        <button type="button" class="ai-pet__menu-item" @click="tipFromMenu">说句小提示</button>
         <button type="button" class="ai-pet__menu-item" @click="hidePet">收起成小鲸鱼</button>
 
         <!-- 调试区：手动锁状态，方便看各个形态；刷新页面后失效 -->
@@ -845,6 +976,37 @@ onBeforeUnmount(() => {
   border-radius: 2px;
   background: var(--accent);
   transform: rotate(45deg);
+}
+
+/* 提示气泡：白底描边 + 自动换行，和闲聊的蓝色气泡区分开 */
+.ai-pet__speech.is-tip {
+  padding: 6px 9px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 4px 14px -6px rgb(15 17 21 / 26%);
+  color: var(--text);
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.ai-pet__speech.is-tip::after {
+  border-right: 1px solid var(--accent);
+  border-bottom: 1px solid var(--accent);
+  background: var(--surface);
+}
+
+.ai-pet__speech-tag {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
 }
 
 .ai-pet-bubble-enter-active,

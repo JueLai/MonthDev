@@ -1813,9 +1813,6 @@ onBeforeUnmount(() => {
       <div v-if="!expanded && snapReady" class="ai-chat__peek" aria-hidden="true">
         <ChevronsLeft class="ai-chat__peek-icon" :size="16" />
       </div>
-      <div v-if="snapReady" class="ai-chat__snap-hint" role="status">
-        松手进入 vibe 模式（只保留对话）
-      </div>
       <header class="ai-chat__head">
         <div class="ai-chat__top">
           <span class="ai-chat__badge">
@@ -2582,6 +2579,7 @@ onBeforeUnmount(() => {
 /*
  * 引导动画：靠近全宽边界时，左侧探出一条“再往左还有东西”的预告条。
  * 宽度与透明度跟着拖动进度走，而不是把面板宽度一下吸到边界。
+ * 这里只给动画、不写文案：松手后会发生什么，留给用户自己发现。
  */
 .ai-chat__peek {
   position: absolute;
@@ -2620,35 +2618,6 @@ onBeforeUnmount(() => {
   50% {
     opacity: 1;
     transform: translateX(-4px);
-  }
-}
-
-.ai-chat__snap-hint {
-  position: absolute;
-  top: 50%;
-  left: calc(10px + var(--ai-chat-snap, 0) * 40px);
-  z-index: 6;
-  padding: 4px 8px;
-  border: 1px solid var(--accent);
-  border-radius: 4px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 11px;
-  white-space: nowrap;
-  pointer-events: none;
-  transform: translateY(-50%);
-  animation: ai-chat-snap-in 160ms ease-out;
-}
-
-@keyframes ai-chat-snap-in {
-  from {
-    opacity: 0;
-    transform: translate(-6px, -50%);
-  }
-
-  to {
-    opacity: 1;
-    transform: translate(0, -50%);
   }
 }
 
@@ -3910,8 +3879,7 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .ai-chat__spin,
   .ai-chat__sessions-panel,
-  .ai-chat__peek-icon,
-  .ai-chat__snap-hint {
+  .ai-chat__peek-icon {
     animation: none;
   }
 
