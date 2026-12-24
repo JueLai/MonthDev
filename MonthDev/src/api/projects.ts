@@ -13,8 +13,21 @@ export function createProject(name: string): Promise<Project> {
   return api.post<Project>('/projects', { name })
 }
 
-export function importLocalProject(path: string): Promise<Project> {
-  return api.post<Project>('/projects/import/local', { path })
+export interface LocalImportProbe {
+  path: string
+  exists: boolean
+  has_git: boolean
+  branch: string
+  blocked: string
+}
+
+/** 探测本地目录：是否存在、是否带自己的 .git、不可导入的原因。 */
+export function probeLocalProject(path: string): Promise<LocalImportProbe> {
+  return api.post<LocalImportProbe>('/projects/import/local/probe', { path })
+}
+
+export function importLocalProject(path: string, keepGit = true): Promise<Project> {
+  return api.post<Project>('/projects/import/local', { path, keep_git: keepGit })
 }
 
 export function importGitProject(url: string, name?: string): Promise<Project> {
