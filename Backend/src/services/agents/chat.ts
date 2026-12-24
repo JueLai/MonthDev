@@ -8,6 +8,7 @@ import * as aiModels from '../aiModels.js'
 import { resolveAgentConfig } from '../agentConfig.js'
 import { createExecution, type ProcessRunner } from '../execution/index.js'
 import { getProject, isSelfProject, projectPath } from '../projects.js'
+import * as terminalService from '../terminal/index.js'
 import type { PendingResume } from '../selfRestart.js'
 import * as chatSessions from './chatSessions.js'
 import {
@@ -1437,12 +1438,14 @@ export function startTurn(
   }
   const sessionId = requested || chatSessions.newSessionId()
   _busySessions.add(sessionId)
+  // 拍一份终端快照：收尾时关掉本轮新建的 Agent 终端，上一轮留下的常驻终端不受影响
+  const terminalBaseline = terminalService.agentSessionIds(projectId, sessionId)
 
   const turn = createTurn(sessionId)
 
   // 先用全部校验，再让调用方做数据变更，最后才真正开跑，避免重试失败时丢失原对话
   options.beforeRun?.()
-  void executeTurn(turn, projectId, message, images, references, payload)
+  void executeTurn(turn, projectId, message, images, references, payload, terminalBaseline)
 
   return { turn_id: turn.id, session_id: sessionId }
 }
@@ -1466,7 +1469,8 @@ async function executeTurn(
   message: string,
   images: string[],
   references: chatSessions.ChatReference[],
-  payload: Dict
+  payload: Dict,
+  terminalBaseline: Set<string>
 ): Promise<void> {
   const emit = (event: Dict): void => recordTurnEvent(turn, event)
   try {
@@ -1488,6 +1492,12 @@ async function executeTurn(
     _busySessions.delete(turn.sessionId)
     _turnApprovalModes.delete(turn.sessionId)
     _sessionApprovals.delete(turn.sessionId)
+    // 末尾与开头对称：本轮新建的 Agent 终端在回答结束后自动关闭，避免标签堆积
+    try {
+      terminalService.closeTurnAgentSessions(projectId, turn.sessionId, terminalBaseline)
+    } catch {
+      /* 终端回收失败不影响轮次结束 */
+    }
     finishTurn(turn)
   }
 }

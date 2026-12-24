@@ -77,6 +77,8 @@ export class TerminalSession {
   attached = false
   detachedAt = 0
   agentBusy = false
+  /** 用户是否在这个终端里亲自输入过：接管过的终端不由轮次收尾自动关闭 */
+  touchedByUser = false
 
   private readonly sshArgs: string[]
   private proc: ReturnType<typeof pty.spawn> | null = null
@@ -313,6 +315,12 @@ export class TerminalSession {
     } catch {
       /* 进程可能已退出 */
     }
+  }
+
+  /** 用户在终端里手动输入：先标记为已接管，再写入。 */
+  writeUser(data: string): void {
+    this.touchedByUser = true
+    this.write(data)
   }
 
   resize(rows: number, cols: number): void {

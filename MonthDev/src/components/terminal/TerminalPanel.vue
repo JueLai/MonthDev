@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ChevronDown,
   Columns2,
+  Eraser,
   Maximize2,
   Plus,
   Rows2,
@@ -80,6 +81,13 @@ async function handleClose(sessionId: string) {
   }
 }
 
+/** 兜底清理：自动回收漏掉的 Agent 终端可以一键关掉 */
+async function handleCloseAgentSessions() {
+  if (!props.projectId) return
+  const closed = await store.closeAgentSessions(props.projectId)
+  if (closed) toast.success(`已关闭 ${closed} 个 Agent 终端`)
+}
+
 function closeSplitMenu() {
   splitMenu.value = null
 }
@@ -101,6 +109,10 @@ async function runSplit(direction: TerminalSplitDirection) {
     toast.error(getErrorMessage(error))
   }
 }
+
+const agentSessionCount = computed(
+  () => store.sessions.filter((item) => item.owner === 'agent').length,
+)
 
 function treePrefix(index: number, total: number) {
   if (total <= 1) return ''
@@ -242,6 +254,16 @@ onBeforeUnmount(() => {
           @click="handleCreate"
         >
           <Plus :size="16" />
+        </button>
+        <button
+          v-if="agentSessionCount"
+          type="button"
+          class="terminal-panel__icon"
+          title="关闭全部 Agent 终端"
+          aria-label="关闭全部 Agent 终端"
+          @click="handleCloseAgentSessions"
+        >
+          <Eraser :size="15" />
         </button>
         <span class="terminal-panel__divider" aria-hidden="true" />
         <button
