@@ -50,6 +50,8 @@ export const useEditorStore = defineStore('editor', () => {
   /** 项目文件变化计数：AI / 终端等外部来源写入后自增，控制面板等外部卡片据此刷新 */
   const treeRevision = ref(0)
   const expandedPaths = ref<Set<string>>(new Set())
+  /** 正在按需加载子条目的目录（懒加载的目录展开后的一瞬间） */
+  const treeDirLoading = ref<Set<string>>(new Set())
   /** 文档页自己的展开状态，与代码页的 expandedPaths 完全独立 */
   const docsExpandedPaths = ref<Set<string>>(new Set())
   const tabs = ref<OpenTab[]>([])
@@ -498,7 +500,10 @@ export const useEditorStore = defineStore('editor', () => {
       startTreeWatch(id)
       const directories = collectDirectoryPaths(tree.value)
       const saved = new Set(readExpandedState(id))
-      expandedPaths.value = new Set([...saved].filter((path) => directories.has(path)))
+      const restored = [...saved].filter((path) => directories.has(path))
+      // 持久化的展开状态里可能有被节点预算截断的目录：逐层补拉它们的子条目
+      await loadExpandedLazyDirs(restored)
+      expandedPaths.value = new Set(restored)
     } catch (err) {
       fail(err)
     } finally {
@@ -516,10 +521,12 @@ export const useEditorStore = defineStore('editor', () => {
     if (!projectId.value) return
 
     try {
+      const previouslyExpanded = [...expandedPaths.value]
       tree.value = await filesApi.fetchTree(projectId.value)
       treeRevision.value += 1
+      await loadExpandedLazyDirs(previouslyExpanded)
       expandedPaths.value = new Set(
-        [...expandedPaths.value].filter((path) => nodeAt(path)?.type === 'directory'),
+        previouslyExpanded.filter((path) => nodeAt(path)?.type === 'directory'),
       )
       selectedPaths.value = new Set([...selectedPaths.value].filter((path) => Boolean(nodeAt(path))))
       if (selectionAnchor.value && !nodeAt(selectionAnchor.value)) selectionAnchor.value = null
@@ -1160,6 +1167,44 @@ export const useEditorStore = defineStore('editor', () => {
     else next.add(path)
     expandedPaths.value = next
     persistExpanded()
+    // 展开子条目没列全的目录（整树节点预算截断，或还没展到这里）时再拉一层
+    if (next.has(path)) void loadTreeDir(path)
+  }
+
+  /**
+   * 懒加载一个目录的直接子条目：整树超出节点预算后，目录节点带 lazy 标记且 children 为空，
+   * 展开时按 path 补拉这一层（孙辈目录继续保持 lazy，展开时再拉）。
+   */
+  async function loadTreeDir(path: string) {
+    const node = nodeAt(path)
+    if (!projectId.value || node?.type !== 'directory' || !node.lazy) return
+    if (treeDirLoading.value.has(path)) return
+
+    treeDirLoading.value = new Set([...treeDirLoading.value, path])
+    try {
+      const children = await filesApi.fetchTreeDir(projectId.value, path)
+      const target = nodeAt(path)
+      if (target?.type !== 'directory') return
+      target.children = children
+      target.lazy = false
+    } catch (err) {
+      fail(err)
+    } finally {
+      const next = new Set(treeDirLoading.value)
+      next.delete(path)
+      treeDirLoading.value = next
+    }
+  }
+
+  /** 按层级从浅到深补齐已展开的懒加载目录：父目录拉完才找得到子目录节点 */
+  async function loadExpandedLazyDirs(paths: Iterable<string>) {
+    const ordered = [...paths].sort(
+      (left, right) => left.split('/').length - right.split('/').length,
+    )
+    for (const path of ordered) {
+      const node = nodeAt(path)
+      if (node?.type === 'directory' && node.lazy) await loadTreeDir(path)
+    }
   }
 
   function toggleDocsExpanded(path: string) {
@@ -1350,6 +1395,7 @@ export const useEditorStore = defineStore('editor', () => {
     tree,
     treeRevision,
     expandedPaths,
+    treeDirLoading,
     docsExpandedPaths,
     contents,
     tabs,

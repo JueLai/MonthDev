@@ -5,6 +5,8 @@ export interface FileNode {
   kind?: 'doc' | 'image' | 'directory' | 'repo'
   count?: number
   children?: FileNode[]
+  /** 目录的子条目还没列全：展开时按 path 单独拉一次（节点预算截断或还没展到） */
+  lazy?: boolean
   repoPath?: string
   docsRoot?: string
   library?: boolean

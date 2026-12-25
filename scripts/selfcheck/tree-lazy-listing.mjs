@@ -3,7 +3,8 @@
  *
  * 1) 编辑器目录树 GET /api/projects/:id/tree：项目节点数超过全局预算（5000）时，
  *    顶层目录仍必须一个不少（原来深度优先 + 全局预算，前面的子树吃满预算后，
- *    字母序靠后的顶层目录会被整块丢掉），更深层按广度优先展开。
+ *    字母序靠后的顶层目录会被整块丢掉），更深层按广度优先展开；没列全的目录带 lazy 标记。
+ * 1b) GET /api/projects/:id/tree?path=<目录>：只返回该目录的直接子条目，供前端展开时懒加载。
  * 2) AI 的 list_files 工具：请求的目录自身一定完整列出，行数上限只限制往更深层的
  *    展开，并在结果里给出 has_more / hint 提示继续按 path 深入。
  */
@@ -92,8 +93,10 @@ try {
     }
   }
   const lastDir = 'zzz-最后的一级目录'
-  mkdirSync(path.join(projectDir, lastDir), { recursive: true })
+  mkdirSync(path.join(projectDir, lastDir, 'deep', 'deeper'), { recursive: true })
   writeFileSync(path.join(projectDir, lastDir, 'keep.txt'), 'x', 'utf8')
+  writeFileSync(path.join(projectDir, lastDir, 'deep', 'mid.txt'), 'x', 'utf8')
+  writeFileSync(path.join(projectDir, lastDir, 'deep', 'deeper', 'leaf.txt'), 'x', 'utf8')
   writeFileSync(path.join(projectDir, 'root.txt'), 'x', 'utf8')
 
   const tree = await ok('GET', `/api/projects/${project.id}/tree`)
@@ -114,6 +117,62 @@ try {
     expanded >= 10,
     `预算内应有至少 10 个一级目录被展开（广度优先逐层铺开），实际 ${expanded} 个`,
   )
+
+  // 预算耗尽后没列全的目录带 lazy 标记，前端展开时按 path 补拉一层
+  const lazyTop = tree.filter((node) => node.type === 'directory' && node.lazy === true)
+  expect(lazyTop.length >= 1, '预算耗尽后未展开的目录应带 lazy 标记')
+  for (const node of lazyTop) {
+    expect(
+      (node.children?.length ?? 0) < 460,
+      `带 lazy 标记的目录 children 不可能是完整的一层：${node.name}`,
+    )
+  }
+  const last = tree.find((node) => node.name === lastDir)
+  expect(last?.lazy === true, `未展开的顶层目录应带 lazy 标记：${JSON.stringify(last)}`)
+  expect(
+    (last?.children?.length ?? 0) === 0,
+    `未展开的目录 children 应为空，等展开时再拉：${JSON.stringify(last)}`,
+  )
+  expect(
+    a00?.lazy !== true,
+    `已完整展开的目录不应带 lazy 标记：${JSON.stringify(a00?.lazy)}`,
+  )
+
+  // ---- 1b) 按 path 懒加载一层：只返回直接子条目，子目录仍是 lazy ----
+  const level1 = await ok(
+    'GET',
+    `/api/projects/${project.id}/tree?path=${encodeURIComponent(lastDir)}`,
+  )
+  const level1Names = level1.map((node) => node.name)
+  expect(
+    level1Names.length === 2 && level1Names.includes('deep') && level1Names.includes('keep.txt'),
+    `?path= 应只返回该目录的直接子条目（deep + keep.txt），实际 ${JSON.stringify(level1Names)}`,
+  )
+  const deepNode = level1.find((node) => node.name === 'deep')
+  expect(
+    deepNode?.path === `${lastDir}/deep` && deepNode?.lazy === true,
+    `返回的子目录路径要对且仍为 lazy（孙辈还没拉）：${JSON.stringify(deepNode)}`,
+  )
+  expect(
+    (deepNode?.children?.length ?? 0) === 0,
+    `懒加载回来的子目录不应带孙辈：${JSON.stringify(deepNode)}`,
+  )
+
+  const level2 = await ok(
+    'GET',
+    `/api/projects/${project.id}/tree?path=${encodeURIComponent(`${lastDir}/deep`)}`,
+  )
+  const level2Names = level2.map((node) => node.name)
+  expect(
+    level2Names.length === 2 && level2Names.includes('deeper') && level2Names.includes('mid.txt'),
+    `第二层 ?path= 应只返回 deeper + mid.txt，实际 ${JSON.stringify(level2Names)}`,
+  )
+
+  const missingDir = await call(
+    'GET',
+    `/api/projects/${project.id}/tree?path=${encodeURIComponent('不存在的目录')}`,
+  )
+  expect(missingDir.status === 404, `?path= 指向不存在的目录应 404，实际 ${missingDir.status}`)
 
   // ---------------- 2) AI 的 list_files 工具 ----------------
   expect(Boolean(distDir), '缺少 MD_DIST_DIR（只能由 self_check 的 checks 调用）')

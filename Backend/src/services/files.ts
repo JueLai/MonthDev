@@ -99,6 +99,8 @@ export interface TreeNode {
   path: string
   type: 'file' | 'directory'
   children?: TreeNode[]
+  /** 目录的子条目还没列全：前端展开时按 ?path= 单独拉一次（节点预算/深度上限截断或尚未展到） */
+  lazy?: boolean
 }
 
 interface TreeEntry {
@@ -143,7 +145,9 @@ export async function buildTree(projectId: string): Promise<TreeNode[]> {
     const relative = parentRelative ? `${parentRelative}/${entry.name}` : entry.name
     return entry.isFile
       ? { name: entry.name, path: relative, type: 'file' }
-      : { name: entry.name, path: relative, type: 'directory', children: [] }
+      : // children 先置空并标 lazy，子条目真的读完了才去掉；预算提前耗尽时保持 lazy，
+        // 前端展开它时再按 path 补拉完整的一层
+        { name: entry.name, path: relative, type: 'directory', children: [], lazy: true }
   }
 
   // 第一层不受节点预算限制：一级目录与文件必须完整，否则目录树看起来「少了目录」
@@ -167,8 +171,12 @@ export async function buildTree(projectId: string): Promise<TreeNode[]> {
     if (item.depth + 1 >= settings.maxTreeDepth) continue
 
     const children = await readTreeEntries(item.directory, item.node.path, self)
+    let exhausted = false
     for (const entry of children) {
-      if (count >= settings.maxTreeNodes) break
+      if (count >= settings.maxTreeNodes) {
+        exhausted = true
+        break
+      }
       count += 1
       const child = toNode(item.node.path, entry)
       item.node.children!.push(child)
@@ -180,9 +188,32 @@ export async function buildTree(projectId: string): Promise<TreeNode[]> {
         })
       }
     }
+    // 这一层只有完全列完才清掉 lazy：中途被预算截断时 children 是不完整的，前端会重新拉
+    if (!exhausted) delete item.node.lazy
   }
 
   return nodes
+}
+
+/**
+ * 列一个目录的直接子条目（不含孙辈）：目录树懒加载时按 path 调用。
+ * 返回的目录节点一律带 lazy，展开时再拉一层。
+ */
+export async function listTreeDir(projectId: string, relative: string): Promise<TreeNode[]> {
+  const root = projectPath(projectId)
+  const self = isSelfProject(projectId)
+  const dirRelative = relative.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  const target = dirRelative ? resolveWithin(root, dirRelative) : root
+  const info = statSync(target, { throwIfNoEntry: false })
+  if (!info?.isDirectory()) throw new HttpError(404, '目录不存在')
+
+  const entries = await readTreeEntries(target, dirRelative, self)
+  return entries.map((entry) => {
+    const entryPath = dirRelative ? `${dirRelative}/${entry.name}` : entry.name
+    return entry.isFile
+      ? { name: entry.name, path: entryPath, type: 'file' }
+      : { name: entry.name, path: entryPath, type: 'directory', children: [], lazy: true }
+  })
 }
 
 export async function readFile(

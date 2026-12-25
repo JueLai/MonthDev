@@ -189,8 +189,19 @@ function rowStyle(depth: number) {
         </button>
       </div>
 
+      <div
+        v-if="
+          node.type === 'directory' &&
+          store.expandedPaths.has(node.path) &&
+          store.treeDirLoading.has(node.path)
+        "
+        class="file-tree__loading"
+        :style="{ paddingLeft: `${20 + (depth + 1) * 13}px` }"
+      >
+        加载中…
+      </div>
       <FileTree
-        v-if="node.type === 'directory' && store.expandedPaths.has(node.path) && node.children"
+        v-else-if="node.type === 'directory' && store.expandedPaths.has(node.path) && node.children"
         :nodes="node.children"
         :depth="depth + 1"
         :parent-path="node.path"
@@ -212,6 +223,15 @@ function rowStyle(depth: number) {
   position: relative;
   display: flex;
   align-items: center;
+}
+
+/* 懒加载目录展开后、子条目还没回来时占位 */
+.file-tree__loading {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .file-tree__item {
