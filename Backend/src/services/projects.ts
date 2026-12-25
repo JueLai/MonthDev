@@ -537,6 +537,13 @@ export async function deleteProject(projectId: string, deleteFiles = true): Prom
     .from(aiChatSessions)
     .where(eq(aiChatSessions.projectId, projectId))
     .all()
+
+  // 先删项目目录再删库：目录被占用（Windows EBUSY）时记录还在，用户可以关掉占用的终端/程序后重试，
+  // 或者改选「移除项目但保留文件」，而不是项目从列表里消失、文件却留在磁盘上
+  if (deleteFiles) {
+    await removeProjectDir(row.name)
+  }
+
   db.delete(projects).where(eq(projects.id, projectId)).run()
   // 项目的数据库连接存在建表里，不随项目目录删除，这里手动清掉
   db.delete(dbConnections).where(eq(dbConnections.projectId, projectId)).run()
@@ -545,9 +552,22 @@ export async function deleteProject(projectId: string, deleteFiles = true): Prom
     await rm(path.join(settings.chatAttachmentDir, session.id), { recursive: true, force: true })
   }
   removeProjectDraftImages(projectId)
+}
 
-  if (deleteFiles) {
-    await rm(path.join(settings.workspaceRoot, row.name), { recursive: true, force: true })
+/** 删除工作区里的项目目录；失败时不吞错，交给上层提示用户，库记录保持不动。 */
+async function removeProjectDir(name: string): Promise<void> {
+  const dir = path.join(settings.workspaceRoot, name)
+  try {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? ''
+    if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+      throw new HttpError(
+        409,
+        `项目目录正被其它程序占用，先关掉占用它的终端或编辑器后重试；也可以改选「移除项目但保留文件」。占用路径：${dir}`,
+      )
+    }
+    throw new HttpError(500, `删除项目目录失败（${code || 'unknown'}）：${dir}`)
   }
 }
 

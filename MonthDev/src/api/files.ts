@@ -26,6 +26,13 @@ export function fetchTree(projectId: string): Promise<FileNode[]> {
   return api.get<FileNode[]>(`/projects/${projectId}/tree`)
 }
 
+/** 列一个目录的直接子条目：整树的节点预算被截断时，展开该目录再按需加载一层。 */
+export function fetchTreeDir(projectId: string, path: string): Promise<FileNode[]> {
+  return api.get<FileNode[]>(
+    `/projects/${encodeURIComponent(projectId)}/tree?path=${encodeURIComponent(path)}`,
+  )
+}
+
 /**
  * 取项目目录变化增量：since 为上次拿到的版本号（0 表示首次）。
  * 用短请求轮询而不是 SSE，避免每个页签常驻一条长连接。

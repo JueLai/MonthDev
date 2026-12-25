@@ -486,9 +486,15 @@ export async function executeTool(
       const depth = Math.max(1, Math.min(Number(args.depth ?? 0) || 2, 4))
       const lines: string[] = []
       const selfProject = isSelfProject(ctx.project_id)
+      // 输出行数上限：只限制「往更深层展开」，请求目录自身这一层用一道高得多的硬上限
+      const LIMIT = 200
+      const FIRST_LEVEL_LIMIT = 600
 
-      const walk = (current: string, level: number): void => {
-        if (level > depth || lines.length >= 200) return
+      let truncated = false
+      const pending: { abs: string; level: number }[] = []
+
+      /** 列出一个目录的条目，超过 limit 行的后面部分会丢（记进 truncated）。 */
+      const listDir = (current: string, level: number, limit: number): void => {
         let entries
         try {
           entries = readdirSync(current, { withFileTypes: true })
@@ -508,27 +514,55 @@ export async function executeTool(
 
         const atProjectRoot = path.resolve(current) === path.resolve(ctx.root)
         for (const entry of entries) {
+          if (lines.length >= limit) {
+            truncated = true
+            return
+          }
           const child = path.join(current, entry.name)
           if (entry.isDirectory()) {
             if (IGNORED_DIRS.has(entry.name)) continue
             if (selfProject && atProjectRoot && SELF_IGNORED_DIRS.includes(entry.name)) continue
             lines.push(`${relativePath(ctx.root, child)}/`)
-            walk(child, level + 1)
+            if (level + 1 <= depth) pending.push({ abs: child, level: level + 1 })
           } else {
             if (isSensitive(child)) continue
             lines.push(relativePath(ctx.root, child))
           }
-          if (lines.length >= 200) return
         }
       }
 
-      walk(target, 0)
+      // 广度优先：请求的目录（第 0 层）一定完整列出，绝不被行数上限截掉
+      // （原来深度优先 + 到 200 行直接返回，字母序靠后的一级目录会被整块丢掉）
+      listDir(target, 0, FIRST_LEVEL_LIMIT)
+      const skipped: string[] = []
+      while (pending.length > 0) {
+        const next = pending.shift()!
+        if (lines.length >= LIMIT) {
+          skipped.push(`${relativePath(ctx.root, next.abs)}/`)
+          continue
+        }
+        listDir(next.abs, next.level, LIMIT)
+      }
+
       const relative = relativePath(ctx.root, target) || '.'
+      const hints: string[] = []
+      if (truncated) hints.push('输出已达行数上限，部分条目未列出，可按 path 逐个目录查看')
+      if (skipped.length) {
+        hints.push(
+          `已展开到第 ${depth} 层，还有 ${skipped.length} 个目录未展开（如 ${skipped
+            .slice(0, 3)
+            .join('、')}），对其中某个目录再调用 list_files 并传 path 即可查看`,
+        )
+      }
       return toolOutcome({
-        result: { path: relative, entries: lines },
+        result: {
+          path: relative,
+          entries: lines,
+          ...(hints.length ? { has_more: true, hint: hints.join('；') } : {}),
+        },
         tool,
         title,
-        summary: `${relative} · ${lines.length} 项`,
+        summary: `${relative} · ${lines.length} 项${truncated ? '（已截断）' : ''}`,
         detail: { path: relative, output: lines },
       })
     }

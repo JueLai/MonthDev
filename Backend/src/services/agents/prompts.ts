@@ -34,6 +34,7 @@ export function buildSelfDevPromptSection(kind: 'chat' | 'task'): string {
     '- 后端可能以 watch 模式运行：改动 Backend/src 会触发重启并中断当前对话/运行，因此不要依赖重启当前实例来验证改动。',
     '- 验证方式：修改源码后调用 self_check 工具，它会依次执行后端 typecheck、隔离构建到 Backend/.selfcheck-dist、用临时数据目录与随机端口启动改后的后端并冒烟 /api/health、/api/projects、/api/agents，最后构建前端。根据返回结果修复问题，直到全部通过。',
     '- 修改后端并自检通过后用 restart_backend 工具让运行中的后端重启生效（仅自举监督模式可用）：重启会先排队，等你本轮回答写完后才真正执行（不会截断你的回复），重启完成后自动在同一会话发回一条消息让你接着干；所以调用后要立即给出结论并结束本轮（不要再调别的工具），并把接下来要做的事写进 resume_prompt。工具不可用时，提醒用户点击顶部的“重启后端”或手动重启。',
+    '- restart_backend 的触发条件只有一种：本轮（或工作区里未提交的改动）确实改了 Backend/src。只是读代码、核对/复查已经提交的实现时不要调用——self_check 的隔离影子实例已经能验证行为，多余的重启会重新构建 Backend/dist 并打断正在跑的对话与 Agent 终端。',
     '- 需要查外部资料时用 web_search 搜索（Bing + 360 网页结果融合，无需 API key）：先看标题与摘要判断相关性，需要正文再用 web_fetch 抓取；返回的 next_offset 不为空时用它作为 offset 续读，不要重复抓同一个 URL。例如调研其他工具如何实现某个功能。',
     '- 不要修改 data/、WorkSpace/、.env、node_modules/ 等本地运行数据或依赖目录。',
   ]

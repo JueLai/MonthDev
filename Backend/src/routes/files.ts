@@ -41,8 +41,16 @@ function sendFile(
 }
 
 export async function fileRoutes(app: FastifyInstance): Promise<void> {
+  /**
+   * 不传 path 返回整棵树（一级目录一定完整，更深层受节点预算限制，没列全的目录带 lazy 标记）；
+   * 传 path 只返回该目录的直接子条目，供前端展开 lazy 目录时按需加载。
+   */
   app.get('/projects/:projectId/tree', async (request) => {
     const { projectId } = request.params as { projectId: string }
+    const { path: relative } = request.query as { path?: string }
+    if (typeof relative === 'string' && relative.trim() !== '') {
+      return service.listTreeDir(projectId, relative)
+    }
     return service.buildTree(projectId)
   })
 

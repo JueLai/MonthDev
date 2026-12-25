@@ -261,7 +261,8 @@ export function agentSessionIds(projectId: string, agentSessionId: string): Set<
  * - 本轮之前就存在的终端（上一轮留下的常驻服务）；
  * - 用户已接管、亲自输入过的终端；
  * - 进程正停在交互提示上等待输入（等用户或下一轮回答）；
- * - kind='command' 的只读命令条目（由 MAX_COMMAND_SESSIONS 自己回收）。
+ * kind='command' 的只读命令条目（run_command 的输出缓冲，不挂 PTY）不在此列：
+ * 它只为本轮服务，输出在对话历史里已经有了，回合结束就一并回收。
  */
 export function closeTurnAgentSessions(
   projectId: string,
@@ -272,7 +273,12 @@ export function closeTurnAgentSessions(
   for (const session of [...sessions.values()]) {
     if (session.projectId !== projectId) continue
     if (session.owner !== 'agent' || session.agentSessionId !== agentSessionId) continue
-    if (session.kind === 'command') continue
+    // 只读命令条目不留：本轮/上一轮遗留的都清掉，不然终端面板永远是 4 个 `$ 命令` 标签
+    if (session.kind === 'command') {
+      disposeSession(session)
+      closed.push(session.id)
+      continue
+    }
     if (before.has(session.id)) continue
     if (session.touchedByUser) continue
     if (isAwaitingInput(session)) continue
@@ -287,7 +293,6 @@ export function closeAgentSessionsOf(agentSessionId: string): string[] {
   const closed: string[] = []
   for (const session of [...sessions.values()]) {
     if (session.owner !== 'agent' || session.agentSessionId !== agentSessionId) continue
-    if (session.kind === 'command') continue
     disposeSession(session)
     closed.push(session.id)
   }

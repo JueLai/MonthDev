@@ -34,8 +34,10 @@ export function importGitProject(url: string, name?: string): Promise<Project> {
   return api.post<Project>('/projects/import/git', { url, name })
 }
 
-export function deleteProject(id: string): Promise<void> {
-  return api.delete<void>(`/projects/${id}`)
+/** 删除项目；deleteFiles=false 时只移除记录，工作区里的目录与文件保留。 */
+export function deleteProject(id: string, deleteFiles = true): Promise<void> {
+  const suffix = deleteFiles ? '' : '?delete_files=false'
+  return api.delete<void>(`/projects/${id}${suffix}`)
 }
 
 export interface ProjectUpdate {
