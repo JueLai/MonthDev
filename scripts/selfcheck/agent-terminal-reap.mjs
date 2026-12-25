@@ -56,6 +56,13 @@ async function spawnAgent(title) {
 try {
   // 上一轮就留下的常驻 Agent 终端（快照里已存在）
   const before = await spawnAgent('probe-before')
+  // 上一轮遗留的只读命令条目（同样在快照里）
+  const stale = terminal.createCommandSession({
+    projectId: '',
+    cwd: os.tmpdir(),
+    command: 'git status',
+    runId: chatId,
+  })
   const baseline = terminal.agentSessionIds('', chatId)
   expect(baseline.has(before.id), '快照应包含轮次开始前就存在的 Agent 终端')
 
@@ -64,7 +71,7 @@ try {
   const adopted = await spawnAgent('probe-adopted')
   adopted.writeUser('echo probe\r')
 
-  // 一次性命令的只读条目不该被轮次回收（由 MAX_COMMAND_SESSIONS 自己管）
+  // 本轮 run_command 的只读命令条目：输出在对话历史里，标签不该留下
   const command = terminal.createCommandSession({
     projectId: '',
     cwd: os.tmpdir(),
@@ -73,24 +80,43 @@ try {
   })
 
   const closed = terminal.closeTurnAgentSessions('', chatId, baseline)
+  expect(closed.includes(fresh.id), `本轮新建的 Agent 终端应关闭：${JSON.stringify(closed)}`)
   expect(
-    closed.length === 1 && closed[0] === fresh.id,
-    `应只关闭本轮新建且未被接管的终端，实际关闭：${JSON.stringify(closed)}`
+    closed.includes(command.id),
+    `本轮新建的只读命令条目应随回合结束关闭：${JSON.stringify(closed)}`
+  )
+  expect(
+    closed.includes(stale.id),
+    `上一轮遗留的只读命令条目也应被清掉：${JSON.stringify(closed)}`
+  )
+  expect(
+    !closed.includes(before.id) && !closed.includes(adopted.id),
+    `遗留常驻终端与用户已接管的终端不该被关闭：${JSON.stringify(closed)}`
   )
 
   const alive = new Set(terminal.listSessions('').map((item) => String(item.id)))
   expect(!alive.has(fresh.id), '本轮新建的 Agent 终端应已从会话列表移除')
+  expect(!alive.has(command.id), '只读命令条目应已从会话列表移除')
+  expect(!alive.has(stale.id), '遗留的只读命令条目应已从会话列表移除')
   expect(alive.has(before.id), '轮次开始前就存在的终端不该被关闭')
   expect(alive.has(adopted.id), '用户已接管的终端不该被关闭')
-  expect(alive.has(command.id), '只读命令条目不该被关闭')
 
   // 会话被删除时，它名下的 Agent 终端全部关闭（不再区分是否被接管）
+  const leftoverCommand = terminal.createCommandSession({
+    projectId: '',
+    cwd: os.tmpdir(),
+    command: 'git branch',
+    runId: chatId,
+  })
   const cleared = terminal.closeAgentSessionsOf(chatId)
   expect(cleared.includes(before.id), `删除会话时应关闭遗留终端：${JSON.stringify(cleared)}`)
   expect(cleared.includes(adopted.id), `删除会话时应关闭已接管终端：${JSON.stringify(cleared)}`)
-  expect(!cleared.includes(command.id), '只读命令条目不应由会话删除来关闭')
+  expect(
+    cleared.includes(leftoverCommand.id),
+    `只读命令条目也应由会话删除关闭：${JSON.stringify(cleared)}`
+  )
 
-  console.log('✓ 轮次结束只回收本轮新建的 Agent 终端，遗留/已接管/只读条目都保留')
+  console.log('✓ 轮次结束回收本轮新建终端与全部只读命令条目，遗留/已接管终端保留')
 } finally {
   for (const id of created) {
     try {
