@@ -21,6 +21,8 @@ const createVisible = ref(false)
 const importVisible = ref(false)
 const deleteVisible = ref(false)
 const deleteTarget = ref<Project | null>(null)
+/** 删除项目时是否一并删掉工作区里的项目目录（false = 只移除记录，保留文件） */
+const deleteFiles = ref(true)
 const settingsVisible = ref(false)
 const settingsProjectId = ref('')
 const page = ref(1)
@@ -68,6 +70,7 @@ function applySearch() {
 function askDelete(project: Project) {
   store.clearError()
   deleteTarget.value = project
+  deleteFiles.value = true
   deleteVisible.value = true
 }
 
@@ -84,13 +87,16 @@ function handleSettingsVisible(value: boolean) {
 
 function handleDeleteVisible(value: boolean) {
   deleteVisible.value = value
-  if (!value) deleteTarget.value = null
+  if (value) return
+  deleteTarget.value = null
+  // 关掉弹窗时清掉删除失败的报错，避免项目列表被顶部的错误态整块替换掉
+  store.clearError()
 }
 
 async function confirmDelete() {
   if (!deleteTarget.value) return
 
-  const deleted = await store.deleteProject(deleteTarget.value.id)
+  const deleted = await store.deleteProject(deleteTarget.value.id, deleteFiles.value)
   if (!deleted) return
 
   handleDeleteVisible(false)
@@ -201,8 +207,22 @@ onMounted(() => {
       @update:visible="handleDeleteVisible"
     >
       <p class="delete-project__text">
-        确定删除项目「{{ deleteTarget?.name }}」吗？项目目录及其文件将一并删除，该操作不可撤销。
+        确定移除项目「{{ deleteTarget?.name }}」吗？
       </p>
+
+      <label class="delete-project__files">
+        <input v-model="deleteFiles" type="checkbox" :disabled="store.deleting" />
+        <span class="delete-project__files-text">
+          <span class="delete-project__files-title">同时删除项目目录及文件</span>
+          <span class="delete-project__files-hint">
+            {{
+              deleteFiles
+                ? '项目目录及其文件将一并删除，该操作不可撤销。'
+                : '只从列表里移除，文件留在工作区里，之后可以再用「导入项目」加回来。'
+            }}
+          </span>
+        </span>
+      </label>
 
       <p v-if="store.error" class="delete-project__error">
         <CircleAlert :size="13" />
@@ -213,8 +233,12 @@ onMounted(() => {
         <UiButton variant="ghost" :disabled="store.deleting" @click="handleDeleteVisible(false)">
           取消
         </UiButton>
-        <UiButton variant="danger" :loading="store.deleting" @click="confirmDelete">
-          {{ store.deleting ? '删除中…' : '删除' }}
+        <UiButton
+          :variant="deleteFiles ? 'danger' : 'primary'"
+          :loading="store.deleting"
+          @click="confirmDelete"
+        >
+          {{ store.deleting ? '处理中…' : deleteFiles ? '删除' : '移除' }}
         </UiButton>
       </template>
     </UiDialog>
@@ -370,6 +394,44 @@ onMounted(() => {
   font-size: 13px;
   line-height: 1.7;
   word-break: break-word;
+}
+
+/* 与导入弹窗里的勾选项保持一致：surface 底 + 淡边框的卡片，复选框用强调色 */
+.delete-project__files {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.delete-project__files input {
+  flex-shrink: 0;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.delete-project__files-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.delete-project__files-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.delete-project__files-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .delete-project__error {

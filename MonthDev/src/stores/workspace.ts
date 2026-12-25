@@ -169,12 +169,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
-  async function deleteProject(id: string) {
+  async function deleteProject(id: string, deleteFiles = true) {
     deleting.value = true
     error.value = ''
 
     try {
-      await deleteProjectApi(id)
+      await deleteProjectApi(id, deleteFiles)
       projects.value = projects.value.filter((project) => project.id !== id)
       return true
     } catch (err) {
