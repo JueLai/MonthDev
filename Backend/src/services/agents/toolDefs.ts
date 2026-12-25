@@ -7,7 +7,8 @@ export const TOOL_DEFS: Dict[] = [
     type: 'function',
     function: {
       name: 'list_files',
-      description: 'List files and directories under a project-relative path.',
+      description:
+        'List files and directories under a project-relative path. The requested directory itself is always listed in full (nothing is dropped by the line limit); deeper levels are expanded breadth-first within the budget. When has_more is true, call list_files again with a specific path to drill into the remaining directories.',
       parameters: {
         type: 'object',
         properties: {

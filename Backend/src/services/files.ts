@@ -101,60 +101,88 @@ export interface TreeNode {
   children?: TreeNode[]
 }
 
+interface TreeEntry {
+  name: string
+  isFile: boolean
+}
+
+/**
+ * 读一个目录里要展示的条目（已排序、已过滤忽略项）。
+ * 过滤规则与 IgnoreDirs / 自身项目的顶层忽略 / .pyc .log 保持一致。
+ */
+async function readTreeEntries(current: string, relative: string, self: boolean): Promise<TreeEntry[]> {
+  let entries
+  try {
+    entries = await readdir(current, { withFileTypes: true })
+  } catch {
+    return []
+  }
+
+  const items = entries
+    .map((entry) => ({ name: entry.name, isFile: entry.isFile(), isDirectory: entry.isDirectory() }))
+    .filter((item) => item.isDirectory || item.isFile)
+  items.sort(sortEntries)
+
+  const result: TreeEntry[] = []
+  for (const item of items) {
+    const { name } = item
+    if (item.isDirectory && settings.ignoredDirs.includes(name)) continue
+    // 自身项目不展示工作区里的其他项目、运行数据与本地配置
+    if (item.isDirectory && self && relative === '' && SELF_IGNORED_DIRS.includes(name)) continue
+    if (item.isFile && ['.pyc', '.log'].includes(path.extname(name).toLowerCase())) continue
+    result.push({ name, isFile: item.isFile })
+  }
+  return result
+}
+
 export async function buildTree(projectId: string): Promise<TreeNode[]> {
   const root = projectPath(projectId)
   const self = isSelfProject(projectId)
-  const budget = { count: 0 }
 
-  async function walk(current: string, relative: string, depth: number): Promise<TreeNode[]> {
-    let entries
-    try {
-      entries = await readdir(current, { withFileTypes: true })
-    } catch {
-      return []
-    }
-
-    const items = entries.map((entry) => ({ name: entry.name, isFile: entry.isFile(), entry }))
-    items.sort(sortEntries)
-
-    const nodes: TreeNode[] = []
-    for (const item of items) {
-      if (budget.count >= settings.maxTreeNodes) break
-      const { entry } = item
-
-      if (entry.isDirectory() && settings.ignoredDirs.includes(entry.name)) continue
-      // 自身项目不展示工作区里的其他项目、运行数据与本地配置
-      if (entry.isDirectory() && self && relative === '' && SELF_IGNORED_DIRS.includes(entry.name)) {
-        continue
-      }
-      if (entry.isFile() && ['.pyc', '.log'].includes(path.extname(entry.name).toLowerCase())) {
-        continue
-      }
-      if (!entry.isDirectory() && !entry.isFile()) continue
-
-      budget.count += 1
-      const childRelative = relative ? `${relative}/${entry.name}` : entry.name
-
-      if (entry.isDirectory()) {
-        const node: TreeNode = {
-          name: entry.name,
-          path: childRelative,
-          type: 'directory',
-          children: [],
-        }
-        if (depth + 1 < settings.maxTreeDepth) {
-          node.children = await walk(path.join(current, entry.name), childRelative, depth + 1)
-        }
-        nodes.push(node)
-      } else {
-        nodes.push({ name: entry.name, path: childRelative, type: 'file' })
-      }
-    }
-
-    return nodes
+  const toNode = (parentRelative: string, entry: TreeEntry): TreeNode => {
+    const relative = parentRelative ? `${parentRelative}/${entry.name}` : entry.name
+    return entry.isFile
+      ? { name: entry.name, path: relative, type: 'file' }
+      : { name: entry.name, path: relative, type: 'directory', children: [] }
   }
 
-  return walk(root, '', 0)
+  // 第一层不受节点预算限制：一级目录与文件必须完整，否则目录树看起来「少了目录」
+  // （原来是深度优先 + 全局预算，前面的子树吃满预算后，字母序靠后的顶层目录会被整块丢掉）
+  const topEntries = await readTreeEntries(root, '', self)
+  const nodes = topEntries.map((entry) => toNode('', entry))
+
+  // 更深层按广度优先展开：先把同一层的目录都铺开一层，预算耗尽只是不再往下展开，
+  // 已经列出的节点不会丢；未展开的目录 children 为空数组，和到深度上限时的形态一致
+  let count = nodes.length
+  const pending: { node: TreeNode; directory: string; depth: number }[] = []
+  for (const node of nodes) {
+    if (node.type === 'directory') {
+      pending.push({ node, directory: path.join(root, node.name), depth: 0 })
+    }
+  }
+
+  while (pending.length > 0) {
+    if (count >= settings.maxTreeNodes) break
+    const item = pending.shift()!
+    if (item.depth + 1 >= settings.maxTreeDepth) continue
+
+    const children = await readTreeEntries(item.directory, item.node.path, self)
+    for (const entry of children) {
+      if (count >= settings.maxTreeNodes) break
+      count += 1
+      const child = toNode(item.node.path, entry)
+      item.node.children!.push(child)
+      if (child.type === 'directory') {
+        pending.push({
+          node: child,
+          directory: path.join(item.directory, entry.name),
+          depth: item.depth + 1,
+        })
+      }
+    }
+  }
+
+  return nodes
 }
 
 export async function readFile(
