@@ -128,7 +128,7 @@ items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: 
   - `TerminalView.vue`（xterm 画布）：复制选中（无选区置灰）/ 粘贴（`aiLocked` 或非运行态置灰）/ 全选 / 清空屏幕，动完把焦点还给 xterm；xterm 选项加 `rightClickSelectsWord: false` 避免自带的右键选词抢事件。
   - `AiChatPanel.vue` 与 `TerminalChatPanel.vue` 消息区：复制选中 / 复制整段 / 引用到输入框。右键落在消息上才接管（`[data-msg-id]` 定位落点消息），空白处保留浏览器原生菜单；选区非响应式，所以**右键当下**就把选中文本记下来；「引用到输入框」把选中内容（没选中就整段）接到草稿末尾、光标移到末尾，`TerminalChatPanel` 为此补了 textarea 的 `input` ref。助手消息的整段文本：AI 面板取正文块、终端面板把 text/command/step 块拼起来。
   - 复制走 `navigator.clipboard`，非安全上下文回退 `execCommand('copy')`（复用各自文件里的复制提示 toast）。
-- 本项无自检探针（菜单交互无法在影子实例里断言），由 `self_check` 的 typecheck + 构建保证；交互需手测。
+- 本项无自检探针（菜单交互无法在影子实例里断言），由 `self_check` 的 typecheck + 构建保证；交互需手测，手测清单见 `docs/design/ux-feedback-acceptance.md` 第一节。
 
 #### 修订（用户验收反馈）
 
@@ -183,7 +183,7 @@ items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: 
 - `Backend/src/services/agents/chat.ts`：新增 `toolStartDetail(name, args)`——`run_command`（command + cwd）、`run_in_terminal`、`send_terminal_input`（command + 已知的 terminalId）在执行中就带上 detail；`emitToolStart` 非空时一并下发，`applyAssistantEvent` 的 `tool_start` 分支改为 `detail: event.detail ?? null`（落库后历史消息也能直接展开）。
 - 前端：`api/aiChat.ts` 的 `tool_start` 事件补 `detail?: AiToolDetail | null`；`stores/aiChat.ts` 建块时带上 detail，重放幂等分支已有块只补不覆盖。`AiChatToolBlock.vue` 的 `hasDetail` 已兼容、`streaming && hasDetail` 的 watch 会自动展开，无需改；额外给摘要行加了 `:title`（仅运行中）以便看到被 80 字截断的完整命令。
 - 终端 AI 面板：`services/terminal/agent.ts` 在写入 `run_command` 前 emit `step_start`；`TerminalChatEvent` 增加 `step_start`；`stores/terminalChat.ts` 用 `pendingCommand` 跟踪“已写入但输出未回”的命令（收到同命令的 `step` / `done` / `error` / 停止时清掉），`TerminalChatPanel.vue` 渲染带 spinner 的「正在执行：…」行。
-- 本项无自检探针：两条链路的可见行为都依赖真实模型输出，影子实例跑不起对话；由 `self_check` 的 typecheck + 构建保证。
+- 本项无自检探针：两条链路的可见行为都依赖真实模型输出，影子实例跑不起对话；由 `self_check` 的 typecheck + 构建保证。手测清单见 `docs/design/ux-feedback-acceptance.md` 第二节。
 
 ---
 
