@@ -35,6 +35,7 @@ import ApiTestWorkspace from '../components/apitest/ApiTestWorkspace.vue'
 import AiChatPanel from '../components/aichat/AiChatPanel.vue'
 import ScratchPad from '../components/workspace/ScratchPad.vue'
 import ThemeToggle from '../components/ui/ThemeToggle.vue'
+import IdeSettingsButton from '../components/ui/IdeSettingsButton.vue'
 import UiAvatar from '../components/ui/UiAvatar.vue'
 import UiConfirmDialog from '../components/ui/UiConfirmDialog.vue'
 import { useEditorStore } from '../stores/editor'
@@ -669,6 +670,7 @@ onBeforeUnmount(() => {
             {{ restartingBackend ? '重启中…' : '重启后端' }}
           </button>
         </template>
+        <IdeSettingsButton />
         <ThemeToggle />
         <RouterLink to="/" class="editor-header__back" title="退出项目">
           <ArrowLeft :size="14" />

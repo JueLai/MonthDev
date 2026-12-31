@@ -62,6 +62,13 @@ import type {
 import type { AiChatBlock, AiChatContextTotals, AiChatMessage } from '../../stores/aiChat'
 import { useAiChatStore, useApiTestAiChatStore, useDocsAiChatStore } from '../../stores/aiChat'
 import { useEditorStore } from '../../stores/editor'
+import {
+  CHAT_FONT_SIZE_DEFAULT as FONT_SIZE_DEFAULT,
+  CHAT_FONT_SIZE_MAX as FONT_SIZE_MAX,
+  CHAT_FONT_SIZE_MIN as FONT_SIZE_MIN,
+  clampChatFontSize,
+  useIdePrefsStore,
+} from '../../stores/idePrefs'
 import { useToastStore } from '../../stores/toast'
 import { CONTROL_PANEL_PATH, type FileNode } from '../../types/editor'
 import { buildSessionMarkdown, sessionExportFileName } from '../../utils/aiChatExport'
@@ -605,26 +612,17 @@ async function submitPendingQuestion(answers: string[][]) {
 const composerCentered = computed(() => messages.value.length === 0)
 
 // ------------------------------------------------------------ 对话区字号缩放
-const FONT_SIZE_KEY = 'monthdev.ai.chatFontSize'
-const FONT_SIZE_DEFAULT = 13
-const FONT_SIZE_MIN = 11
-const FONT_SIZE_MAX = 18
-
-function readFontSize(): number {
-  const raw = Number(window.localStorage.getItem(FONT_SIZE_KEY))
-  if (!Number.isFinite(raw) || raw <= 0) return FONT_SIZE_DEFAULT
-  return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, raw))
-}
-
-const chatFontSize = ref(readFontSize())
+/* 字号现在存 IDE 界面偏好（localStorage 立即生效 + 后端双写），设置→界面 里也能改 */
+const CHAT_FONT_SIZE_PREF = 'chatFontSize'
+const idePrefs = useIdePrefsStore()
+const chatFontSize = computed(() => idePrefs.prefs[CHAT_FONT_SIZE_PREF])
 /** 消息区按比例缩放，代码块、工具块一起跟着变 */
 const chatFontScale = computed(() => chatFontSize.value / FONT_SIZE_DEFAULT)
 
 function applyFontSize(next: number, notify = true): void {
-  const clamped = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(next)))
+  const clamped = clampChatFontSize(next)
   if (clamped === chatFontSize.value) return
-  chatFontSize.value = clamped
-  window.localStorage.setItem(FONT_SIZE_KEY, String(clamped))
+  idePrefs.setPref(CHAT_FONT_SIZE_PREF, clamped)
   if (notify) toast.info(`对话字号 ${clamped}px`)
 }
 

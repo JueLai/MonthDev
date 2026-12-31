@@ -5,6 +5,7 @@ import {
   Cpu,
   FileText,
   KeyRound,
+  Monitor,
   Plus,
   Settings2,
   ShieldAlert,
@@ -22,17 +23,19 @@ import {
   type ProjectConnectionOverride,
 } from '../../api/settings'
 import { useAiChatStore } from '../../stores/aiChat'
+import type { SettingsTab } from '../../stores/ideSettings'
 import { useToastStore } from '../../stores/toast'
 import SettingsAgentsSection from './SettingsAgentsSection.vue'
 import SettingsCommandPolicySection from './SettingsCommandPolicySection.vue'
 import SettingsConnectionsSection from './SettingsConnectionsSection.vue'
 import SettingsFileGuardSection from './SettingsFileGuardSection.vue'
+import SettingsIdeSection from './SettingsIdeSection.vue'
 import SettingsModelParamsSection from './SettingsModelParamsSection.vue'
 import SettingsProjectOverrides from './SettingsProjectOverrides.vue'
 import SettingsRulesSection from './SettingsRulesSection.vue'
 
-type PanelKey = 'connections' | 'model' | 'agents' | 'rules' | 'security'
-/** 右侧当前显示的内容：五个配置 tab，或左侧选中的「项目配置」概览 */
+type PanelKey = 'connections' | 'model' | 'agents' | 'rules' | 'security' | 'ide'
+/** 右侧当前显示的内容：六个配置 tab，或左侧选中的「项目配置」概览 */
 type ViewKey = PanelKey | 'project'
 
 /**
@@ -44,6 +47,8 @@ const props = withDefaults(
     /** global = 全局默认（对所有项目生效）；project = 项目覆盖（仅当前项目生效） */
     scope?: 'global' | 'project'
     projectId?: string
+    /** 打开时默认选中的 tab：顶栏齿轮与「去设置」链接可直达「界面」 */
+    initialTab?: SettingsTab
   }>(),
   { scope: 'global', projectId: '' },
 )
@@ -54,11 +59,13 @@ const PANELS = [
   { key: 'agents', label: 'Agent', icon: Bot },
   { key: 'rules', label: '规则', icon: FileText },
   { key: 'security', label: '安全策略', icon: ShieldAlert },
-] as const
+  { key: 'ide', label: '界面', icon: Monitor },
+] as const satisfies ReadonlyArray<{ key: SettingsTab; label: string; icon: unknown }>
 
 const toast = useToastStore()
 const aiStore = useAiChatStore()
-const active = ref<ViewKey>('connections')
+/** 初始 tab：顶栏齿轮直接给 initialTab='ide' */
+const active = ref<ViewKey>(props.initialTab ?? 'connections')
 /** 清空覆盖后用它强制重建项目面板，重新拉取配置 */
 const reloadKey = ref(0)
 const clearing = ref(false)
@@ -70,6 +77,9 @@ const connectVisible = ref(false)
 const knownIds = ref<Set<string>>(new Set())
 
 const projectMode = computed(() => props.scope === 'project')
+/** 「界面」在项目作用域也列：它读写的是全局界面偏好，tab 内会注明对全局生效 */
+const panels = PANELS
+
 const models = computed(() => aiStore.models)
 /** 本项目绑定的基底连接；空串表示继承全局默认连接 */
 const boundId = computed(() => projectConfig.value?.connection_id ?? '')
@@ -275,7 +285,7 @@ onMounted(() => void loadProjectPanel())
       <section class="settings-panels__card settings-panels__card--config">
         <nav class="settings-panels__tabs" role="tablist" aria-label="设置分类">
           <button
-            v-for="panel in PANELS"
+            v-for="panel in panels"
             :key="panel.key"
             type="button"
             role="tab"
@@ -374,6 +384,7 @@ onMounted(() => void loadProjectPanel())
               :project-id="props.projectId"
               :show-project-select="false"
             />
+            <SettingsIdeSection v-else-if="active === 'ide'" scope="project" />
             <div v-else :key="`s-${reloadKey}`" class="settings-panels__stack">
               <SettingsCommandPolicySection :project-id="props.projectId" />
               <SettingsFileGuardSection :project-id="props.projectId" />
@@ -385,6 +396,7 @@ onMounted(() => void loadProjectPanel())
             <SettingsModelParamsSection v-else-if="active === 'model'" />
             <SettingsAgentsSection v-else-if="active === 'agents'" />
             <SettingsRulesSection v-else-if="active === 'rules'" show-project-select />
+            <SettingsIdeSection v-else-if="active === 'ide'" />
             <div v-else class="settings-panels__stack">
               <SettingsCommandPolicySection />
               <SettingsFileGuardSection />

@@ -2,8 +2,9 @@
 import { X } from 'lucide-vue-next'
 import UiDialog from '../ui/UiDialog.vue'
 import SettingsPanels from '../settings/SettingsPanels.vue'
+import type { SettingsTab } from '../../stores/ideSettings'
 
-const props = defineProps<{ visible: boolean; projectId: string }>()
+const props = defineProps<{ visible: boolean; projectId: string; initialTab?: SettingsTab }>()
 const emit = defineEmits<{ (e: 'update:visible', value: boolean): void }>()
 </script>
 
@@ -21,6 +22,7 @@ const emit = defineEmits<{ (e: 'update:visible', value: boolean): void }>()
       <SettingsPanels
         :scope="props.projectId ? 'project' : 'global'"
         :project-id="props.projectId"
+        :initial-tab="props.initialTab"
       />
       <button
         type="button"

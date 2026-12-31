@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
-import { Bot, Compass, Database, FileText, Folder, GitBranch, Terminal } from 'lucide-vue-next'
+import {
+  Bot,
+  Compass,
+  Database,
+  FileText,
+  Folder,
+  GitBranch,
+  Terminal,
+} from 'lucide-vue-next'
+import IdeSettingsButton from '../components/ui/IdeSettingsButton.vue'
 import ThemeToggle from '../components/ui/ThemeToggle.vue'
 
 const route = useRoute()
@@ -50,7 +59,10 @@ onBeforeUnmount(() => {
           </RouterLink>
         </nav>
       </div>
-      <ThemeToggle :class="{ 'is-solid': translucentBanner }" />
+      <div class="workspace__right">
+        <IdeSettingsButton :solid="translucentBanner" />
+        <ThemeToggle :class="{ 'is-solid': translucentBanner }" />
+      </div>
     </header>
 
     <div class="workspace__content" :class="{ 'is-full': fullBleed }">
@@ -114,6 +126,13 @@ onBeforeUnmount(() => {
   background: var(--surface-hover);
   border-color: var(--border-strong);
   color: var(--text);
+}
+
+.workspace__right {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
 }
 
 .workspace__banner.is-translucent::before {

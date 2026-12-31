@@ -4,6 +4,8 @@ import { Plus, RefreshCw, Server, SquareTerminal, X } from 'lucide-vue-next'
 import ControlCard from './ControlCard.vue'
 import UiButton from '../ui/UiButton.vue'
 import { getErrorMessage } from '../../api/client'
+import { useIdePrefsStore } from '../../stores/idePrefs'
+import { useIdeSettingsStore } from '../../stores/ideSettings'
 import { useTerminalStore } from '../../stores/terminal'
 import { useToastStore } from '../../stores/toast'
 import type { TerminalSession } from '../../api/terminal'
@@ -18,9 +20,26 @@ const emit = defineEmits<{
 
 const store = useTerminalStore()
 const toast = useToastStore()
+const idePrefs = useIdePrefsStore()
+const ideSettings = useIdeSettingsStore()
 const refreshing = ref(false)
 
-const running = computed(() => store.sessions.filter((session) => session.state === 'running'))
+/** 运行中的终端：Agent 自动打开的终端按 IDE 偏好决定要不要列在控制台 */
+const running = computed(() =>
+  store.sessions.filter(
+    (session) =>
+      session.state === 'running' &&
+      (idePrefs.prefs.showAgentTerminals || session.owner !== 'agent'),
+  ),
+)
+
+/** 被偏好隐藏掉的 Agent 终端数量：>0 时底部给一条提示，避免用户以为终端丢了 */
+const hiddenAgentCount = computed(() => {
+  if (idePrefs.prefs.showAgentTerminals) return 0
+  return store.sessions.filter(
+    (session) => session.state === 'running' && session.owner === 'agent',
+  ).length
+})
 
 function createdText(session: TerminalSession) {
   const date = new Date(session.created_at)
@@ -130,6 +149,16 @@ watch(
         </button>
       </div>
     </div>
+
+    <button
+      v-if="hiddenAgentCount"
+      type="button"
+      class="terminal-list__hidden"
+      title="在 IDE 设置里可以重新显示 Agent 终端"
+      @click="ideSettings.open('ide')"
+    >
+      已隐藏 {{ hiddenAgentCount }} 个 Agent 终端 · 显示
+    </button>
   </ControlCard>
 </template>
 
@@ -250,8 +279,36 @@ watch(
   text-align: center;
 }
 
+/* Agent 终端被 IDE 偏好隐藏时的提示条，整行可点，直接打开 IDE 设置 */
+.terminal-list__hidden {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-subtle);
+  font-size: 11px;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.terminal-list__hidden:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.terminal-list__hidden:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .terminal-list__item {
+  .terminal-list__item,
+  .terminal-list__hidden {
     transition: none;
   }
 }

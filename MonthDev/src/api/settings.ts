@@ -96,6 +96,25 @@ export interface FileGuardResponse extends FileGuardPolicy {
   project?: FileGuardPolicy & { is_custom: boolean }
 }
 
+/** 界面偏好（IDE 配置）：白名单字段，新增偏好必须同步后端 UiPrefsSchema */
+export interface UiPrefs {
+  /** 控制台「终端」卡片是否列出 Agent 自动打开的终端 */
+  showAgentTerminals: boolean
+  /** 对话区正文字号（px）：11–18，默认 13 */
+  chatFontSize: number
+}
+
+export interface UiPrefsState {
+  prefs: UiPrefs
+  /** 库里最后一次写入的时间；空串表示还没写过 */
+  updated_at: string
+}
+
+export interface UiPrefsSaveResult extends UiPrefsState {
+  /** false = 库里有更新的写入，本次覆盖被放弃，prefs 是库里的最新值 */
+  applied: boolean
+}
+
 /** 项目级连接字段覆盖：缺键 = 继承全局；null = 显式清空 */
 export interface ProjectConnectionOverride {
   model?: string | null
@@ -317,4 +336,18 @@ export function saveProjectFileGuard(
 
 export function resetProjectFileGuard(projectId: string): Promise<FileGuardResponse> {
   return api.delete<FileGuardResponse>(`/projects/${encodeURIComponent(projectId)}/file-guard`)
+}
+
+// ------------------------------------------------------------ 界面偏好（IDE 配置）
+
+export function getUiPrefs(): Promise<UiPrefsState> {
+  return api.get<UiPrefsState>('/settings/ui-prefs')
+}
+
+/** updatedAt 是改动前的基线时间戳（空串 = 本地还没写过） */
+export function saveUiPrefs(
+  patch: Partial<UiPrefs>,
+  updatedAt: string,
+): Promise<UiPrefsSaveResult> {
+  return api.put<UiPrefsSaveResult>('/settings/ui-prefs', { patch, updated_at: updatedAt })
 }
