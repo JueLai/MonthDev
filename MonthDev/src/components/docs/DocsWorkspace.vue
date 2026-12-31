@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Bot, Check, ChevronRight } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { Bot, ChevronRight } from 'lucide-vue-next'
 import type { FileNode } from '../../types/editor'
 import DocPreview from './DocPreview.vue'
 import DocsSidebarHeader from './DocsSidebarHeader.vue'
 import DocsTree from './DocsTree.vue'
 import MonacoEditor from '../editor/MonacoEditor.vue'
 import AiChatPanel from '../aichat/AiChatPanel.vue'
+import UiContextMenu from '../ui/UiContextMenu.vue'
+import { SEPARATOR, type UiMenuEntry } from '../ui/contextMenu'
 import { getErrorMessage } from '../../api/client'
 import { rawImageUrl, uploadDocAsset } from '../../api/docs'
 import { useEditorStore } from '../../stores/editor'
@@ -172,43 +174,29 @@ async function initRepo(repo: string) {
 }
 
 function openContextMenu(event: MouseEvent) {
-  contextMenu.value = {
-    x: Math.min(event.clientX, window.innerWidth - 180),
-    y: Math.min(event.clientY, window.innerHeight - 130),
-  }
+  contextMenu.value = { x: event.clientX, y: event.clientY }
 }
 
 function closeContextMenu() {
   contextMenu.value = null
 }
 
-function setMode(next: 'preview' | 'edit') {
-  mode.value = next
-  closeContextMenu()
-}
+/** 文档区右键菜单：预览 / 编辑模式与页宽（与全站同一套 UiContextMenu） */
+const contextMenuItems = computed<UiMenuEntry[]>(() => [
+  { key: 'preview', label: '预览模式', checked: mode.value === 'preview' },
+  { key: 'edit', label: '编辑模式', checked: mode.value === 'edit' },
+  SEPARATOR,
+  { key: 'width', label: '固定页宽', checked: fullWidth.value },
+])
 
-function toggleWidth() {
-  fullWidth.value = !fullWidth.value
-  closeContextMenu()
+function handleContextMenuSelect(key: string) {
+  if (key === 'preview') mode.value = 'preview'
+  else if (key === 'edit') mode.value = 'edit'
+  else if (key === 'width') fullWidth.value = !fullWidth.value
 }
-
-function handleMenuKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') closeContextMenu()
-}
-
-onMounted(() => {
-  window.addEventListener('click', closeContextMenu)
-  window.addEventListener('resize', closeContextMenu)
-  window.addEventListener('scroll', closeContextMenu, true)
-  window.addEventListener('keydown', handleMenuKeydown)
-})
 
 onBeforeUnmount(() => {
   stopSidebarResize?.()
-  window.removeEventListener('click', closeContextMenu)
-  window.removeEventListener('resize', closeContextMenu)
-  window.removeEventListener('scroll', closeContextMenu, true)
-  window.removeEventListener('keydown', handleMenuKeydown)
 })
 
 function handleUpdate(value: string) {
@@ -442,7 +430,7 @@ watch(
         </div>
 
         <div v-if="store.docsActiveLoading" class="docs__hint">加载中…</div>
-        <div v-else class="docs__content" @contextmenu.capture.prevent.stop="openContextMenu">
+        <div v-else class="docs__content" @contextmenu.prevent="openContextMenu">
           <DocPreview
             v-if="mode === 'preview'"
             :content="store.docsActiveContent"
@@ -498,43 +486,14 @@ watch(
       />
     </Transition>
 
-    <Teleport to="body">
-      <div
-        v-if="contextMenu"
-        class="docs-menu"
-        role="menu"
-        :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
-        @contextmenu.prevent
-      >
-        <button
-          type="button"
-          class="docs-menu__item"
-          :class="{ 'is-active': mode === 'preview' }"
-          role="menuitem"
-          @click="setMode('preview')"
-        >
-          <Check v-if="mode === 'preview'" :size="13" />
-          <span v-else class="docs-menu__check" />
-          预览模式
-        </button>
-        <button
-          type="button"
-          class="docs-menu__item"
-          :class="{ 'is-active': mode === 'edit' }"
-          role="menuitem"
-          @click="setMode('edit')"
-        >
-          <Check v-if="mode === 'edit'" :size="13" />
-          <span v-else class="docs-menu__check" />
-          编辑模式
-        </button>
-        <div class="docs-menu__separator" />
-        <button type="button" class="docs-menu__item" role="menuitem" @click="toggleWidth">
-          <span class="docs-menu__check" />
-          {{ fullWidth ? '页宽固定' : '页宽不固定' }}
-        </button>
-      </div>
-    </Teleport>
+    <UiContextMenu
+      :visible="Boolean(contextMenu)"
+      :x="contextMenu?.x ?? 0"
+      :y="contextMenu?.y ?? 0"
+      :items="contextMenuItems"
+      @select="handleContextMenuSelect"
+      @close="closeContextMenu()"
+    />
   </div>
 </template>
 
@@ -835,63 +794,6 @@ watch(
   display: flex;
   flex: 1;
   min-height: 0;
-}
-
-.docs-menu {
-  position: fixed;
-  z-index: 150;
-  min-width: 168px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-  box-shadow: var(--shadow-2);
-  font-family: 'Inter', -apple-system, 'Segoe UI', 'PingFang SC', sans-serif;
-}
-
-.docs-menu__item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  height: 28px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text);
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.4;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.docs-menu__item:hover {
-  background: var(--surface-hover);
-}
-
-.docs-menu__item.is-active {
-  font-weight: 500;
-}
-
-.docs-menu__item:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.docs-menu__check {
-  display: inline-flex;
-  flex-shrink: 0;
-  width: 13px;
-  height: 13px;
-}
-
-.docs-menu__separator {
-  height: 1px;
-  margin: 4px 0;
-  background: var(--border);
 }
 
 .docs__image {

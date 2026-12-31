@@ -141,6 +141,16 @@ items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: 
    - `TerminalView.vue` 画布右键拦截从 `.terminal-pane__host` 上移到 `.terminal-pane`，工具条 / 只读遮罩 / 状态条上右键也能弹出终端菜单。
    - 聊天面板消息区的「空白处保留原生菜单」注释同步改为静默。
 
+#### 修订二（Monaco 编辑框右键）
+
+用户反馈「文件编辑框的右键好像用的不是一个，会同时显示」：文件编辑器的右键一直是 Monaco 自带菜单（样式与交互都与全站不一致），而全局拦截之前又把它放行了，两套菜单叠在一起。
+
+- 新增 `MonthDev/src/utils/monacoMenu.ts`：`monacoMenuItems(editor, readOnly, extras)` 拼菜单、`placeCursorAtPointer()` 把光标放到右键位置（点在选区里不动选区，与 Monaco 自带行为一致）、`runMonacoMenuAction()` 用 `editor.focus()` + `editor.trigger('monthdev-menu', actionId)` 分发。条目：撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选 / 格式化文档，尾部再加「添加到引用」（可引用时）/「在浏览器中打开」（HTML 时）/「显示在资源管理器」/「命令面板」。Monaco action id 映射集中在一张 `ACTION_IDS` 表里。
+- `MonacoEditor.vue` 与 `DiffEditor.vue` 的构造参数加 `contextmenu: false`（关掉 Monaco 自带菜单），外层包一层 `@contextmenu.prevent.stop` 开 `UiContextMenu`；diff 用 DOM 包含关系判断右键落在左栏还是右栏（比坐标比对可靠），两边都按只读拼菜单。
+- `globalContextMenu.ts` 去掉 `.monaco-editor` 放行（现在全站无例外）；Monaco 内部的输入框（`.inputarea` 等）同样不弹编辑菜单，交给编辑器自己的菜单。
+- `DocsWorkspace.vue` 的文档区右键从 `@contextmenu.capture.prevent.stop` 改成 `@contextmenu.prevent`：编辑器区域由 `MonacoEditor` 的 `.stop` 接管，其余（预览 / 空白）仍是文档自己的「预览模式 / 编辑模式 / 固定页宽」。
+- 同时把文档区自己那套自绘 `.docs-menu` 也换成了 `UiContextMenu`（`checked` 展示模式与页宽），全库再无第二套菜单外壳。
+
 ---
 
 ## 方案 3：执行中的指令不可见

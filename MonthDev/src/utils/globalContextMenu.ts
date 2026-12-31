@@ -8,7 +8,8 @@ import { SEPARATOR, type UiMenuEntry } from '../components/ui/contextMenu'
  *    对话框、顶栏导航、面板背景等原本会弹原生菜单的区域，现在要么有各自的菜单，要么静默）；
  * 2. 右键落在文本输入控件（input / textarea / contenteditable）上时，弹出编辑菜单
  *    （撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选）。
- * 唯一不接管的是 Monaco 编辑器：它自带一整套右键菜单（导航、改所有匹配、命令面板…）。
+ * 全站无例外：Monaco 编辑器自带的右键菜单也已关掉（`contextmenu: false`），改用同一套
+ * UiContextMenu（见 utils/monacoMenu.ts）。
  */
 
 /** 右键落在文本输入控件上时的编辑菜单 */
@@ -69,15 +70,15 @@ function selectionOf(control: HTMLElement): string {
 }
 
 function handleContextMenu(event: MouseEvent): void {
-  // Monaco 自带右键菜单，放行
-  if (event.target instanceof Element && event.target.closest('.monaco-editor')) return
-  // 其余地方一律不再弹浏览器原生菜单
+  // 一律不再弹浏览器原生菜单
   event.preventDefault()
 
   const control = textControlOf(event.target)
-  // xterm 自带的隐藏输入框（右键后会被连同 20x20 尺寸挪到光标下）不算输入框，
-  // 否则第二次右键终端时会变成编辑菜单，而不是终端自己的菜单
-  if (!control || control.closest('.xterm')) {
+  // 两处自绘编辑器的隐藏输入框不算输入框：
+  // - xterm 的：xterm 的 rightClickHandler 会把它连同 20x20 尺寸挪到光标下；
+  // - Monaco 的 `.inputarea`：编辑器自己有右键菜单（见 utils/monacoMenu.ts）。
+  // 不排除的话，在它们上面右键会弹出编辑菜单，与各自的菜单叠在一起。
+  if (!control || control.closest('.xterm') || control.closest('.monaco-editor')) {
     activeControl = null
     textEditMenu.value = null
     return
