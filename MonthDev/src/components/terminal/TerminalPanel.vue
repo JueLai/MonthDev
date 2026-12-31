@@ -12,6 +12,8 @@ import {
   X,
 } from 'lucide-vue-next'
 import TerminalSplitView from './TerminalSplitView.vue'
+import UiContextMenu from '../ui/UiContextMenu.vue'
+import type { UiMenuEntry } from '../ui/contextMenu'
 import type { TerminalSession } from '../../api/terminal'
 import { getErrorMessage } from '../../api/client'
 import { useTerminalStore, type TerminalSplitDirection } from '../../stores/terminal'
@@ -94,10 +96,17 @@ function closeSplitMenu() {
 
 function openSplitMenu(event: MouseEvent) {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  splitMenu.value = {
-    x: Math.min(rect.right - 132, window.innerWidth - 148),
-    y: rect.bottom + 4,
-  }
+  // 菜单靠右下对齐按钮；越界由 UiContextMenu 自己夹回视口
+  splitMenu.value = { x: Math.max(8, rect.right - 176), y: rect.bottom + 4 }
+}
+
+const splitItems: UiMenuEntry[] = [
+  { key: 'row', label: '向右拆分', icon: Columns2 },
+  { key: 'column', label: '向下拆分', icon: Rows2 },
+]
+
+function handleSplitSelect(key: string) {
+  void runSplit(key as TerminalSplitDirection)
 }
 
 async function runSplit(direction: TerminalSplitDirection) {
@@ -172,10 +181,6 @@ function handleResizeKey(event: KeyboardEvent) {
   emit('update:height', clampHeight(props.height + delta))
 }
 
-function handleGlobalKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') closeSplitMenu()
-}
-
 watch(
   () => props.projectId,
   (id) => {
@@ -185,18 +190,12 @@ watch(
 )
 
 onMounted(() => {
-  window.addEventListener('click', closeSplitMenu)
-  window.addEventListener('resize', closeSplitMenu)
-  window.addEventListener('keydown', handleGlobalKeydown)
   store.startSync()
 })
 
 onBeforeUnmount(() => {
   store.stopSync()
   stopResize?.()
-  window.removeEventListener('click', closeSplitMenu)
-  window.removeEventListener('resize', closeSplitMenu)
-  window.removeEventListener('keydown', handleGlobalKeydown)
 })
 </script>
 
@@ -343,35 +342,14 @@ onBeforeUnmount(() => {
       </aside>
     </div>
 
-    <Teleport to="body">
-      <div
-        v-if="splitMenu"
-        class="terminal-split-menu"
-        role="menu"
-        :style="{ left: `${splitMenu.x}px`, top: `${splitMenu.y}px` }"
-        @click.stop
-        @contextmenu.prevent
-      >
-        <button
-          type="button"
-          class="terminal-split-menu__item"
-          role="menuitem"
-          @click="runSplit('row')"
-        >
-          <Columns2 :size="13" />
-          向右拆分
-        </button>
-        <button
-          type="button"
-          class="terminal-split-menu__item"
-          role="menuitem"
-          @click="runSplit('column')"
-        >
-          <Rows2 :size="13" />
-          向下拆分
-        </button>
-      </div>
-    </Teleport>
+    <UiContextMenu
+      :visible="Boolean(splitMenu)"
+      :x="splitMenu?.x ?? 0"
+      :y="splitMenu?.y ?? 0"
+      :items="splitItems"
+      @close="closeSplitMenu"
+      @select="handleSplitSelect"
+    />
   </section>
 </template>
 
@@ -658,44 +636,6 @@ onBeforeUnmount(() => {
 .terminal-panel__hint-action:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-.terminal-split-menu {
-  position: fixed;
-  z-index: 200;
-  min-width: 132px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-  box-shadow: var(--shadow-2);
-  font-family: 'Inter', -apple-system, 'Segoe UI', 'PingFang SC', sans-serif;
-}
-
-.terminal-split-menu__item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 5px 8px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text);
-  font-family: inherit;
-  font-size: 12px;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.terminal-split-menu__item:hover {
-  background: var(--surface-hover);
-}
-
-.terminal-split-menu__item:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
 }
 
 @media (prefers-reduced-motion: reduce) {

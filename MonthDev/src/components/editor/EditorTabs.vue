@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { LayoutDashboard, X } from 'lucide-vue-next'
 import UiConfirmDialog from '../ui/UiConfirmDialog.vue'
+import UiContextMenu from '../ui/UiContextMenu.vue'
+import { SEPARATOR, type UiMenuEntry } from '../ui/contextMenu'
 import { useEditorStore } from '../../stores/editor'
 
 const store = useEditorStore()
@@ -26,8 +28,8 @@ function openMenu(event: MouseEvent, path: string) {
   const tab = store.tabs.find((item) => item.path === path)
   if (tab?.fixed) return
   menu.value = {
-    x: Math.min(event.clientX, window.innerWidth - 200),
-    y: Math.min(event.clientY, window.innerHeight - 220),
+    x: event.clientX,
+    y: event.clientY,
     path,
   }
 }
@@ -110,21 +112,23 @@ function openDiff() {
   closeMenu()
 }
 
-function handleGlobalKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') closeMenu()
+const menuItems = computed<UiMenuEntry[]>(() => [
+  { key: 'current', label: '关闭' },
+  { key: 'others', label: '关闭其他', disabled: !canCloseOthers.value },
+  { key: 'right', label: '关闭右侧标签页', disabled: !canCloseToRight.value },
+  { key: 'saved', label: '关闭已保存', disabled: !canCloseSaved.value },
+  SEPARATOR,
+  { key: 'diff', label: '查看差异' },
+  SEPARATOR,
+  { key: 'absolute', label: '复制路径' },
+  { key: 'relative', label: '复制相对路径' },
+])
+
+function handleMenuSelect(key: string) {
+  if (key === 'diff') openDiff()
+  else if (key === 'absolute' || key === 'relative') copyPath(key)
+  else runMenuAction(key as 'current' | 'others' | 'right' | 'saved')
 }
-
-onMounted(() => {
-  window.addEventListener('click', closeMenu)
-  window.addEventListener('resize', closeMenu)
-  window.addEventListener('keydown', handleGlobalKeydown)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('click', closeMenu)
-  window.removeEventListener('resize', closeMenu)
-  window.removeEventListener('keydown', handleGlobalKeydown)
-})
 </script>
 
 <template>
@@ -155,57 +159,14 @@ onBeforeUnmount(() => {
     </div>
   </div>
 
-  <Teleport to="body">
-    <div
-      v-if="menu"
-      class="tab-menu"
-      role="menu"
-      :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
-      @contextmenu.prevent
-    >
-      <button type="button" class="tab-menu__item" role="menuitem" @click="runMenuAction('current')">
-        关闭
-      </button>
-      <button
-        type="button"
-        class="tab-menu__item"
-        role="menuitem"
-        :disabled="!canCloseOthers"
-        @click="runMenuAction('others')"
-      >
-        关闭其他
-      </button>
-      <button
-        type="button"
-        class="tab-menu__item"
-        role="menuitem"
-        :disabled="!canCloseToRight"
-        @click="runMenuAction('right')"
-      >
-        关闭右侧标签页
-      </button>
-      <button
-        type="button"
-        class="tab-menu__item"
-        role="menuitem"
-        :disabled="!canCloseSaved"
-        @click="runMenuAction('saved')"
-      >
-        关闭已保存
-      </button>
-      <div class="tab-menu__separator" />
-      <button type="button" class="tab-menu__item" role="menuitem" @click="openDiff">
-        查看差异
-      </button>
-      <div class="tab-menu__separator" />
-      <button type="button" class="tab-menu__item" role="menuitem" @click="copyPath('absolute')">
-        复制路径
-      </button>
-      <button type="button" class="tab-menu__item" role="menuitem" @click="copyPath('relative')">
-        复制相对路径
-      </button>
-    </div>
-  </Teleport>
+  <UiContextMenu
+    :visible="Boolean(menu)"
+    :x="menu?.x ?? 0"
+    :y="menu?.y ?? 0"
+    :items="menuItems"
+    @close="closeMenu"
+    @select="handleMenuSelect"
+  />
 
   <UiConfirmDialog
     v-model:visible="confirmOpen"
@@ -321,58 +282,6 @@ onBeforeUnmount(() => {
 .tab__close:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
-}
-
-.tab-menu {
-  position: fixed;
-  z-index: 100;
-  min-width: 176px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-  box-shadow: var(--shadow-2);
-  font-family: 'Inter', -apple-system, 'Segoe UI', 'PingFang SC', sans-serif;
-}
-
-.tab-menu__item {
-  display: block;
-  width: 100%;
-  padding: 4px 8px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text);
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.6;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.tab-menu__item:hover:not(:disabled) {
-  background: var(--surface-hover);
-}
-
-.tab-menu__item:active:not(:disabled) {
-  background: var(--surface-active);
-}
-
-.tab-menu__item:disabled {
-  color: var(--text-disabled);
-  cursor: default;
-}
-
-.tab-menu__item:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.tab-menu__separator {
-  height: 1px;
-  margin: 4px 0;
-  background: var(--border);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,6 @@
 # UX 反馈修改方案（4 项）
 
-> 状态：方案 1 / 4 / 3 已实施（见各节「实施进展」）
+> 状态：方案 1 / 4 / 3 / 2 均已实施（见各节「实施进展」）
 > 来源：一轮 UX 反馈核实后的 4 个议题（控制台 Agent 终端 / 右键菜单统一 / 执行中指令不可见 / 命令退出策略与停止失效）
 > 相关代码：`MonthDev/src/components/control/TerminalListCard.vue`、`MonthDev/src/components/settings/SettingsPanels.vue`、`MonthDev/src/components/terminal/*`、`MonthDev/src/components/aichat/*`、`MonthDev/src/stores/idePrefs.ts`（待建）、`Backend/src/services/settings/store.ts`、`Backend/src/services/agents/chat.ts`、`Backend/src/services/terminal/agent.ts`、`Backend/src/services/terminal/session.ts`
 
@@ -109,6 +109,24 @@ items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: 
 | `AiChatPanel.vue`、`TerminalChatPanel.vue` 消息区（新增拦截） | 复制选中 / 复制整段 / 引用到输入框（复用现有草稿插入逻辑） |
 | `TerminalTabs.vue`（两个菜单）、`TerminalPanel.vue`（`terminal-split-menu`） | 换用新组件，删掉各自 scoped 里的 `.terminal-menu*` 样式 |
 | `editor/TreeContextMenu.vue`、`EditorTabs.vue` | **只换外壳**：`openCreateDialog` / `requestDelete` / `pasteNode` 等业务逻辑与 `disabled` 条件、菜单顺序一行不动 |
+
+### 实施进展（方案 2）
+
+- 新增 `MonthDev/src/components/ui/contextMenu.ts`（`UiMenuEntry` / `UiMenuItem` / `UiMenuSeparator` / `SEPARATOR` / `isSeparator`）与 `MonthDev/src/components/ui/UiContextMenu.vue`：
+  - `:visible :x :y :items :min-width @close @select`，定位用 `clientX/clientY`，渲染后量宽高再夹回视口（靠右/靠下自动往左/往上收，边距 8px），`max-height: calc(100vh - 16px)` 内部滚动；
+  - 点击外部 / Esc / 外部 scroll / resize 自动关闭（菜单**内部**滚动不算，避免长列表自己把自己关掉），自己也 `@contextmenu.prevent`；
+  - 两个插槽：`#before` 在 items 上方放自定义内容（终端标签页的会话列表）、默认插槽整块自定义（文件树菜单的多分支）；样式写成非 scoped 的 `.ui-menu__*`，自定义内容直接复用同一套间距/悬停/分隔线；
+  - 组件只管“外壳”：定位、外部关闭、图标/危险色/选中标记的渲染，点击条目只回传 `key`，业务逻辑完全留在调用方。
+- 四处自绘菜单换外壳（各自 scoped 里的 `.terminal-menu*` / `.terminal-split-menu*` / `.tree-menu*` / `.tab-menu*` 样式已删，全库再无这些类名）：
+  - `TerminalTabs.vue`：溢出菜单 = `#before` 会话列表 + items 批量关闭；会话行特有样式改名 `.terminal-pick__*`，右键菜单用 `contextItems`（关闭 / 分隔 / 批量三项）。原来手写的边界计算 `Math.min(clientX, innerWidth - 180)` 全部交给组件。
+  - `TerminalPanel.vue`：拆分母菜单改用 `items`（图标 `Columns2` / `Rows2`）；按钮对齐改为 `x = max(8, rect.right - 176)`，越界由组件夹回。
+  - `TreeContextMenu.vue`：只换外壳——四个分支（多选 / 空白 / 目录 / 文件）的模板逐行搬过去只改类名，业务函数、`disabled` 条件、菜单顺序一行未动（每个动作自己调 `store.closeTreeMenu()`，不依赖外壳关菜单）；组件自身不再挂 window 监听。
+  - `EditorTabs.vue`：`menuItems` 计算属性按原顺序与 `disabled` 条件拼好，`handleMenuSelect` 分发回原来的 `runMenuAction` / `openDiff` / `copyPath`。
+- 两处新增 `contextmenu` 拦截：
+  - `TerminalView.vue`（xterm 画布）：复制选中（无选区置灰）/ 粘贴（`aiLocked` 或非运行态置灰）/ 全选 / 清空屏幕，动完把焦点还给 xterm；xterm 选项加 `rightClickSelectsWord: false` 避免自带的右键选词抢事件。
+  - `AiChatPanel.vue` 与 `TerminalChatPanel.vue` 消息区：复制选中 / 复制整段 / 引用到输入框。右键落在消息上才接管（`[data-msg-id]` 定位落点消息），空白处保留浏览器原生菜单；选区非响应式，所以**右键当下**就把选中文本记下来；「引用到输入框」把选中内容（没选中就整段）接到草稿末尾、光标移到末尾，`TerminalChatPanel` 为此补了 textarea 的 `input` ref。助手消息的整段文本：AI 面板取正文块、终端面板把 text/command/step 块拼起来。
+  - 复制走 `navigator.clipboard`，非安全上下文回退 `execCommand('copy')`（复用各自文件里的复制提示 toast）。
+- 本项无自检探针（菜单交互无法在影子实例里断言），由 `self_check` 的 typecheck + 构建保证；交互需手测。
 
 ---
 

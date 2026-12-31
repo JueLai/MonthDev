@@ -30,6 +30,7 @@ import {
   Sparkles,
   Square,
   SquarePen,
+  TextQuote,
   TextSelect,
   Trash2,
   Undo2,
@@ -38,6 +39,8 @@ import {
   Zap,
 } from 'lucide-vue-next'
 import UiButton from '../ui/UiButton.vue'
+import UiContextMenu from '../ui/UiContextMenu.vue'
+import { SEPARATOR, type UiMenuEntry } from '../ui/contextMenu'
 import UiDialog from '../ui/UiDialog.vue'
 import UiImagePreview from '../ui/UiImagePreview.vue'
 import UiSelect from '../ui/UiSelect.vue'
@@ -1417,6 +1420,109 @@ async function copyUserMessage(message: AiChatMessage) {
   toast.success('已复制消息内容')
 }
 
+// ------------------------------------------------------------ 消息区右键菜单（复制 / 引用到输入框）
+
+/** 选区不是响应式的，所以右键时就把落点消息与选中的文本当场记下来 */
+const messageMenu = ref<{ x: number; y: number; messageId: string; selection: string } | null>(null)
+
+const menuMessage = computed<AiChatMessage | undefined>(() =>
+  messageMenu.value ? messages.value.find((item) => item.id === messageMenu.value?.messageId) : undefined,
+)
+
+/** 整段文本：用户消息取原文，助手消息取正文块（没有正文块时退回 message.text） */
+function messagePlainText(message: AiChatMessage): string {
+  if (message.role === 'user') return message.text.trim()
+  const body = message.blocks
+    .map((block) => (block.type === 'text' ? block.text.trim() : ''))
+    .filter(Boolean)
+    .join('\n\n')
+  return (body || message.text).trim()
+}
+
+/** 右键落在消息正文上才接管，空白处保留浏览器原生菜单 */
+function openMessageMenu(event: MouseEvent) {
+  const holder = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-msg-id]')
+  const messageId = holder?.dataset.msgId
+  if (!messageId) return
+  event.preventDefault()
+  messageMenu.value = {
+    x: event.clientX,
+    y: event.clientY,
+    messageId,
+    selection: window.getSelection()?.toString() ?? '',
+  }
+}
+
+const messageMenuItems = computed<UiMenuEntry[]>(() => {
+  const message = menuMessage.value
+  return [
+    {
+      key: 'copy-selection',
+      label: '复制选中',
+      icon: Copy,
+      disabled: !messageMenu.value?.selection.trim(),
+    },
+    {
+      key: 'copy-all',
+      label: '复制整段',
+      icon: Copy,
+      disabled: !message || !messagePlainText(message),
+    },
+    SEPARATOR,
+    {
+      key: 'quote',
+      label: '引用到输入框',
+      icon: TextQuote,
+      disabled: !message,
+    },
+  ]
+})
+
+/** 写入剪贴板（并提示）；非安全上下文退回 textarea 方案 */
+async function copyText(text: string, okMessage: string) {
+  const content = text.trim()
+  if (!content) return
+  try {
+    await navigator.clipboard.writeText(content)
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = content
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    document.execCommand('copy')
+    area.remove()
+  }
+  toast.success(okMessage)
+}
+
+/** 「引用到输入框」：把选中内容（没选中就整段）接到草稿末尾，光标跟到末尾 */
+function quoteToDraft(text: string) {
+  const content = text.trim()
+  if (!content) return
+  const base = draft.value
+  draft.value = base ? `${base.replace(/\n+$/, '')}\n${content}` : content
+  void nextTick(() => {
+    const el = input.value
+    if (!el) return
+    el.focus()
+    const end = draft.value.length
+    el.setSelectionRange(end, end)
+  })
+}
+
+function handleMessageMenu(key: string) {
+  const state = messageMenu.value
+  const message = menuMessage.value
+  if (!state || !message) return
+  const picked = state.selection.trim()
+  const whole = messagePlainText(message)
+  if (key === 'copy-selection') void copyText(picked, '已复制选中内容')
+  else if (key === 'copy-all') void copyText(whole, '已复制整段内容')
+  else if (key === 'quote') quoteToDraft(picked || whole)
+}
+
 function editUserMessage(message: AiChatMessage) {
   if (busy.value) return
   editingMessage.value = {
@@ -2227,9 +2333,18 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <div ref="scroller" class="ai-chat__body" @scroll.passive="handleScroll">
+      <div
+        ref="scroller"
+        class="ai-chat__body"
+        @scroll.passive="handleScroll"
+        @contextmenu="openMessageMenu"
+      >
         <template v-for="view in messageViews" :key="view.message.id">
-          <div v-if="view.message.role === 'user'" class="ai-chat__user-wrap">
+          <div
+            v-if="view.message.role === 'user'"
+            class="ai-chat__user-wrap"
+            :data-msg-id="view.message.id"
+          >
             <div v-if="view.message.images?.length" class="ai-chat__user-images">
               <img
                 v-for="(src, imageIndex) in view.message.images"
@@ -2302,7 +2417,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div v-else class="ai-chat__answer">
+          <div v-else class="ai-chat__answer" :data-msg-id="view.message.id">
             <div v-if="view.process.length" class="ai-chat__process">
               <button
                 type="button"
@@ -2382,6 +2497,15 @@ onBeforeUnmount(() => {
           </div>
         </template>
       </div>
+
+      <UiContextMenu
+        :visible="Boolean(messageMenu)"
+        :x="messageMenu?.x ?? 0"
+        :y="messageMenu?.y ?? 0"
+        :items="messageMenuItems"
+        @select="handleMessageMenu"
+        @close="messageMenu = null"
+      />
 
       <div v-if="waitingState" class="ai-chat__waiting" :class="`is-${waitingState}`">
         <button
