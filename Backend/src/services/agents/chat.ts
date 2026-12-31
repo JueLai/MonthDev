@@ -36,6 +36,7 @@ import {
   buildChatPrompt,
   buildDocsChatPrompt,
   buildSkillPromptSection,
+  buildSkillCatalogSection,
 } from './prompts.js'
 import { checkCommandPolicy } from './commandPolicy.js'
 import { buildRulesPromptSection } from '../rules/loader.js'
@@ -61,7 +62,8 @@ import {
   type ToolOutcome,
 } from './types.js'
 import { buildSkillContext } from '../skills/context.js'
-import { getSkill } from '../skills/loader.js'
+import { getSkill, listSkillCatalog } from '../skills/loader.js'
+import { getSkillPrefs } from '../skills/prefs.js'
 import { writeRoots as docsWriteRoots } from '../docs.js'
 import { getAgentBySlug, defaultPermissions, maxStepsOf, type AgentConfig, type AgentPermissions } from './registry.js'
 import { normalizeChatScope } from './scopes.js'
@@ -223,6 +225,10 @@ function estimateContextBreakdown(messages: Dict[]): {
 function resolveSkill(root: string, key: string): SkillDef {
   const skill = getSkill(root, key)
   if (!skill) throw new HttpError(400, '技能不存在或已停用')
+  // 在「管理技能」里隐藏的技能：不进菜单、不进提示词，直接按 skill_id 指定也不执行
+  if (getSkillPrefs().prefs.hidden.includes(skill.id)) {
+    throw new HttpError(400, '技能已被隐藏，请在「管理技能」里恢复')
+  }
   return skill
 }
 
@@ -824,7 +830,16 @@ async function runChat(options: TurnOptions): Promise<Dict> {
       : buildChatPrompt(mode, environment, root, git.stable, selfProject, projectId)
   const rulesSection = buildRulesPromptSection(root)
   const promptWithRules = rulesSection ? `${basePrompt}\n\n${rulesSection}` : basePrompt
-  const systemText = skill ? `${promptWithRules}\n\n${buildSkillPromptSection(skill)}` : promptWithRules
+  // 可用技能目录只给代码页（对话面板）：告诉模型项目里有哪些技能可以被用户用 /slash 调用，
+  // 只放名字与描述（受预算裁剪），技能正文仍在选中后才加载。
+  const skillCatalog =
+    scope === 'code' ? buildSkillCatalogSection(listSkillCatalog(root)) : ''
+  const basePromptWithCatalog = skillCatalog
+    ? `${promptWithRules}\n\n${skillCatalog}`
+    : promptWithRules
+  const systemText = skill
+    ? `${basePromptWithCatalog}\n\n${buildSkillPromptSection(skill)}`
+    : basePromptWithCatalog
   /** 单条工具结果的 token 上限，随模型触发阈值收紧 */
   const toolResultTokenLimit = Math.min(
     settings.chatContextToolResultTokens,

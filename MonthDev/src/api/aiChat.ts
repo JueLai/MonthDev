@@ -266,11 +266,20 @@ export interface AiChatSkill {
   mode: AiChatMode
   tools: string[]
   context: string[]
-  /** 声明的内置功能 id，取自后端注册表 Backend/src/services/skills/actions.ts */
-  actions: string[]
-  /** 执行动作后是否仍把消息发给模型（声明了 actions 时后端默认 false） */
-  send: boolean
   source: 'builtin' | 'project'
+  /** 能不能用 /slash 调用（false = 不进斜杠菜单，只能按 skill_id 指定） */
+  user_invocable: boolean
+  /** 是否列入系统提示词里的「可用技能」目录 */
+  model_invocable: boolean
+}
+
+/** 对话面板的内置指令：宿主自己执行的固定动作，不请求模型 */
+export interface AiChatCommand {
+  id: string
+  name: string
+  /** 输入框里的斜杠指令名，不含前导 / */
+  slash: string
+  description: string
 }
 
 /** 消息上记录的本轮所用技能 */
@@ -342,6 +351,11 @@ export function testAiModel(input: {
 /** 获取项目可用技能（内置 + 项目级 `.monthdev/skills`） */
 export function listAiChatSkills(projectId: string): Promise<AiChatSkill[]> {
   return api.get<AiChatSkill[]>(`/projects/${encodeURIComponent(projectId)}/skills`)
+}
+
+/** 获取对话面板的内置指令（执行器在前端，注册表在后端） */
+export function listAiChatCommands(): Promise<AiChatCommand[]> {
+  return api.get<AiChatCommand[]>('/chat/commands')
 }
 
 export function listAiChatSessions(

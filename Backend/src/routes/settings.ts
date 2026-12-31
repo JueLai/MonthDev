@@ -15,6 +15,11 @@ import { projectPath } from '../services/projects.js'
 import * as rules from '../services/rules/loader.js'
 import * as prompts from '../services/settings/prompts.js'
 import { getUiPrefs, saveUiPrefs, UiPrefsPatchSchema } from '../services/settings/uiPrefs.js'
+import {
+  getSkillPrefs,
+  saveSkillPrefs,
+  SkillPrefsPatchSchema,
+} from '../services/skills/prefs.js'
 
 const PromptSaveSchema = z.object({
   content: z.string().min(1).max(50_000),
@@ -50,6 +55,12 @@ const FileGuardSchema = z.object({
 
 const UiPrefsSaveSchema = z.object({
   patch: UiPrefsPatchSchema.default({}),
+  /** 调用方改动前的基线时间戳：库里比它新就放弃本次覆盖 */
+  updated_at: z.string().max(64).default(''),
+})
+
+const SkillPrefsSaveSchema = z.object({
+  patch: SkillPrefsPatchSchema.default({}),
   /** 调用方改动前的基线时间戳：库里比它新就放弃本次覆盖 */
   updated_at: z.string().max(64).default(''),
 })
@@ -155,5 +166,13 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   app.put('/settings/ui-prefs', async (request) => {
     const body = parseBody(UiPrefsSaveSchema, request.body ?? {})
     return saveUiPrefs(body.patch, body.updated_at)
+  })
+
+  // 技能可见性偏好（隐藏 / 仅手敲 / 置顶）：同样双写，更新后菜单与提示词里的技能目录都跟着变
+  app.get('/settings/skill-prefs', async () => getSkillPrefs())
+
+  app.put('/settings/skill-prefs', async (request) => {
+    const body = parseBody(SkillPrefsSaveSchema, request.body ?? {})
+    return saveSkillPrefs(body.patch, body.updated_at)
   })
 }

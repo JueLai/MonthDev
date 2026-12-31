@@ -351,3 +351,44 @@ export function saveUiPrefs(
 ): Promise<UiPrefsSaveResult> {
   return api.put<UiPrefsSaveResult>('/settings/ui-prefs', { patch, updated_at: updatedAt })
 }
+
+// ------------------------------------------------------------ 技能可见性偏好
+
+/**
+ * 技能多了以后斜杠菜单不该平铺全部：这份偏好决定每个技能的位置。
+ * 字段白名单在后端 SkillPrefsSchema，改这里时两边一起改。
+ */
+export interface SkillPrefs {
+  /** 完全隐藏：不进菜单、不进提示词里的技能目录，手敲 /slash 也不执行 */
+  hidden: string[]
+  /** 仅手敲：不进菜单列表，输入完整 /slash 才可选中 */
+  typedOnly: string[]
+  /** 置顶：排在菜单最前，数组顺序即显示顺序 */
+  pinned: string[]
+}
+
+export interface SkillPrefsState {
+  prefs: SkillPrefs
+  /** 库里最后一次写入的时间；空串表示还没写过 */
+  updated_at: string
+}
+
+export interface SkillPrefsSaveResult extends SkillPrefsState {
+  /** false = 库里有更新的写入，本次覆盖被放弃，prefs 是库里的最新值 */
+  applied: boolean
+}
+
+export function getSkillPrefs(): Promise<SkillPrefsState> {
+  return api.get<SkillPrefsState>('/settings/skill-prefs')
+}
+
+/** updatedAt 是改动前的基线时间戳（空串 = 本地还没写过） */
+export function saveSkillPrefs(
+  patch: Partial<SkillPrefs>,
+  updatedAt: string,
+): Promise<SkillPrefsSaveResult> {
+  return api.put<SkillPrefsSaveResult>('/settings/skill-prefs', {
+    patch,
+    updated_at: updatedAt,
+  })
+}

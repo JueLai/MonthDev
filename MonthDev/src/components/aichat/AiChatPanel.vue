@@ -35,6 +35,7 @@ import {
   Undo2,
   UnfoldHorizontal,
   X,
+  Zap,
 } from 'lucide-vue-next'
 import UiButton from '../ui/UiButton.vue'
 import UiDialog from '../ui/UiDialog.vue'
@@ -47,10 +48,12 @@ import AiModelDialog from './AiModelDialog.vue'
 import AiChatPet from './AiChatPet.vue'
 import AiChatQuestionPanel from './AiChatQuestionPanel.vue'
 import AiChatSettingsDialog from './AiChatSettingsDialog.vue'
+import AiChatSkillManagerDialog from './AiChatSkillManagerDialog.vue'
 import FileTypeIcon from '../editor/FileTypeIcon.vue'
 import { getErrorMessage } from '../../api/client'
 import { getAiChatSession, previewAiChatRewind, setAiTurnApprovalMode } from '../../api/aiChat'
 import type {
+  AiChatCommand,
   AiChatReference,
   AiChatRewindPreview,
   AiChatScope,
@@ -69,6 +72,7 @@ import {
   clampChatFontSize,
   useIdePrefsStore,
 } from '../../stores/idePrefs'
+import { useSkillPrefsStore } from '../../stores/skillPrefs'
 import { useToastStore } from '../../stores/toast'
 import { CONTROL_PANEL_PATH, type FileNode } from '../../types/editor'
 import { buildSessionMarkdown, sessionExportFileName } from '../../utils/aiChatExport'
@@ -721,89 +725,360 @@ const canSend = computed(
     !busy.value,
 )
 
-// ------------------------------------------------------------ 技能（/ 命令）
+// ------------------------------------------------------------ 技能与内置指令（/ 命令）
 
 const skills = computed(() => store.projectSkills(props.projectId))
+const commands = computed(() => store.commands)
 const selectedSkill = ref<AiChatSkill | null>(null)
 
 /**
- * 技能声明的内置功能（frontmatter 的 `actions`）在这里派发。
+ * 内置指令的执行器（宿主自己做的固定动作，不请求模型、不进提示词）。
  *
- * id 的注册表在后端 `Backend/src/services/skills/actions.ts`，新增一个动作要两边都登记；
+ * id 的注册表在后端 `Backend/src/services/commands/builtin.ts`，新增一条指令要两边都登记；
  * 未实现（或当前前端版本还没跟上）的 id 会在执行时提示。
  */
-const SKILL_ACTION_RUNNERS: Record<string, () => void | Promise<void>> = {
+const COMMAND_RUNNERS: Record<string, () => void | Promise<void>> = {
   compact_context: handleCompactContext,
   reload_files: reloadOpenFiles,
   new_session: startNewChat,
 }
 
-/** 按声明顺序执行技能的内置动作 */
-async function runSkillActions(ids: string[]) {
-  for (const id of ids) {
-    const run = SKILL_ACTION_RUNNERS[id]
-    if (!run) {
-      toast.error(`当前版本不支持内置动作：${id}`)
-      continue
-    }
-    try {
-      await run()
-    } catch (error) {
-      toast.error(getErrorMessage(error))
-    }
+/** 执行一条内置指令 */
+async function runCommand(command: AiChatCommand) {
+  const run = COMMAND_RUNNERS[command.id]
+  if (!run) {
+    toast.error(`当前版本不支持内置指令：/${command.slash}`)
+    return
+  }
+  try {
+    await run()
+  } catch (error) {
+    toast.error(getErrorMessage(error))
   }
 }
 const slashOpen = ref(false)
 const slashQuery = ref('')
 const slashIndex = ref(0)
+const slashList = ref<HTMLElement | null>(null)
+/** 空查询时只摆常用技能，点「全部技能」或输了关键词再展开全部 */
+const slashExpanded = ref(false)
+const skillManagerVisible = ref(false)
+/** 技能的隐藏 / 仅手敲 / 置顶偏好（双写 app_settings） */
+const skillPrefs = useSkillPrefsStore()
 let slashStart = -1
 
-const slashRows = computed(() => {
-  const query = slashQuery.value.trim().toLowerCase()
-  if (!query) return skills.value
-  return skills.value.filter(
-    (skill) =>
-      skill.slash.toLowerCase().includes(query) ||
-      skill.name.toLowerCase().includes(query) ||
-      skill.description.toLowerCase().includes(query),
+/** 斜杠菜单的一行：内置指令 / 技能 / 「展开全部技能」 / 「管理技能」 */
+interface CommandSlashRow {
+  kind: 'command'
+  key: string
+  name: string
+  description: string
+  slash: string
+  rank: number
+  command: AiChatCommand
+}
+interface SkillSlashRow {
+  kind: 'skill'
+  key: string
+  name: string
+  description: string
+  slash: string
+  rank: number
+  pinned: boolean
+  skill: AiChatSkill
+}
+interface MoreSlashRow {
+  kind: 'more'
+  key: string
+  hidden: number
+}
+interface ManageSlashRow {
+  kind: 'manage'
+  key: string
+}
+type SlashTailRow = MoreSlashRow | ManageSlashRow
+type SlashRow = CommandSlashRow | SkillSlashRow | SlashTailRow
+
+/** 折掉分隔符：/adddir 能命中 /add-dir */
+function foldSlash(value: string): string {
+  return value.toLowerCase().replace(/[\s_\-/.]+/g, '')
+}
+
+/** 各词首字母：compact-context → cc */
+function slashInitials(value: string): string {
+  const words = value.toLowerCase().split(/[\s_\-/.]+/).filter(Boolean)
+  return foldSlash(words.map((word) => word[0] ?? '').join(''))
+}
+
+/** 子序列匹配：cct → compact-context */
+function isSubsequence(needle: string, haystack: string): boolean {
+  let cursor = 0
+  for (const char of haystack) {
+    if (char === needle[cursor]) cursor += 1
+    if (cursor >= needle.length) return true
+  }
+  return needle.length === 0
+}
+
+/**
+ * 斜杠菜单的匹配等级，越小越靠前；null = 不匹配。
+ * 0 斜杠前缀 · 1 名称前缀 · 2 词首 · 3 子序列 · 4 说明里包含。
+ */
+function slashMatchRank(
+  query: string,
+  slash: string,
+  name: string,
+  description: string,
+): number | null {
+  if (!query) return 0
+  const raw = query.toLowerCase()
+  const folded = foldSlash(raw)
+  if (!folded) return 0
+  if (foldSlash(slash).startsWith(folded)) return 0
+  if (foldSlash(name).startsWith(folded)) return 1
+  if (slashInitials(slash).startsWith(folded) || slashInitials(name).startsWith(folded)) return 2
+  if (isSubsequence(folded, foldSlash(slash)) || isSubsequence(folded, foldSlash(name))) return 3
+  if (name.toLowerCase().includes(raw) || description.toLowerCase().includes(raw)) return 4
+  return null
+}
+
+/** 斜杠菜单里最近用过的技能（本地记录，最多 6 条）：空查询时只摆常用的 */
+const RECENT_SKILLS_KEY = 'monthdev.ai.slash-recent.v1'
+const RECENT_SKILL_LIMIT = 6
+const recentSkillIds = ref<string[]>(readRecentSkills())
+
+function readRecentSkills(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_SKILLS_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.map((item) => String(item)).filter(Boolean) : []
+  } catch {
+    return []
+  }
+}
+
+function rememberSkill(id: string) {
+  const next = [id, ...recentSkillIds.value.filter((item) => item !== id)].slice(
+    0,
+    RECENT_SKILL_LIMIT,
   )
+  if (next.join('|') === recentSkillIds.value.join('|')) return
+  recentSkillIds.value = next
+  try {
+    localStorage.setItem(RECENT_SKILLS_KEY, JSON.stringify(next))
+  } catch {
+    // 写不进去只影响「常用」排序，忽略
+  }
+}
+
+/** 菜单里能看到的技能：排除「仅手敲」与「隐藏」，隐藏的连手敲也不执行 */
+const usableSkills = computed(() => skills.value.filter((skill) => skill.user_invocable !== false))
+
+function skillState(skill: AiChatSkill): 'on' | 'typed' | 'off' {
+  return skillPrefs.stateOf(skill.id)
+}
+
+/** 内置指令（菜单上半部分） */
+const slashCommandRows = computed<CommandSlashRow[]>(() => {
+  const query = slashQuery.value.trim().toLowerCase()
+  return commands.value
+    .map((command) => ({
+      command,
+      rank: slashMatchRank(query, command.slash, command.name, command.description),
+    }))
+    .filter(
+      (item): item is { command: AiChatCommand; rank: number } => item.rank !== null,
+    )
+    .sort((left, right) => left.rank - right.rank)
+    .map(({ command, rank }) => ({
+      kind: 'command' as const,
+      key: `command:${command.id}`,
+      name: command.name,
+      description: command.description,
+      slash: command.slash,
+      rank,
+      command,
+    }))
 })
 
+/** 空查询时的技能降级：置顶 + 最近用过的，其余收起来（输一个字或点「全部技能」再摆出来） */
+const slashSkillRows = computed<SkillSlashRow[]>(() => {
+  const query = slashQuery.value.trim().toLowerCase()
+  const matched = usableSkills.value
+    .filter((skill) => skillState(skill) !== 'off')
+    .map((skill) => ({
+      skill,
+      rank: slashMatchRank(query, skill.slash, skill.name, skill.description),
+    }))
+    .filter(
+      (item): item is { skill: AiChatSkill; rank: number } => item.rank !== null,
+    )
+
+  const pinned = slashExpanded.value ? [] : [...skillPrefs.prefs.pinned]
+  const keep =
+    query || slashExpanded.value
+      ? () => true
+      : (skill: AiChatSkill) =>
+          pinned.includes(skill.id) ||
+          (skillState(skill) !== 'typed' && recentSkillIds.value.includes(skill.id))
+
+  const visible = matched.filter((item) => keep(item.skill))
+  // 空查询：置顶在前（按置顶顺序），其后按最近使用顺序
+  const ordered = query || slashExpanded.value
+    ? [...visible].sort((left, right) => left.rank - right.rank)
+    : [...visible].sort((left, right) => {
+        const leftPin = pinned.indexOf(left.skill.id)
+        const rightPin = pinned.indexOf(right.skill.id)
+        if (leftPin !== -1 || rightPin !== -1) {
+          if (leftPin === -1) return 1
+          if (rightPin === -1) return -1
+          return leftPin - rightPin
+        }
+        return (
+          recentSkillIds.value.indexOf(left.skill.id) -
+          recentSkillIds.value.indexOf(right.skill.id)
+        )
+      })
+
+  return ordered.map(({ skill, rank }) => ({
+    kind: 'skill' as const,
+    key: `skill:${skill.id}`,
+    name: skill.name,
+    description: skill.description,
+    slash: skill.slash,
+    rank,
+    pinned: skillPrefs.isPinned(skill.id),
+    skill,
+  }))
+})
+
+/** 还有多少个技能被收起（空查询且未展开时） */
+const slashHiddenSkillCount = computed(() => {
+  if (slashQuery.value.trim() || slashExpanded.value) return 0
+  const shown = new Set(slashSkillRows.value.map((row) => row.key))
+  return usableSkills.value.filter(
+    (skill) => skillState(skill) !== 'off' && skillState(skill) !== 'typed' && !shown.has(`skill:${skill.id}`),
+  ).length
+})
+
+/** 菜单最下面的两行：展开全部技能 / 管理技能 */
+const slashTailRows = computed<SlashTailRow[]>(() => {
+  const rows: SlashTailRow[] = []
+  if (slashHiddenSkillCount.value > 0) {
+    rows.push({ kind: 'more', key: 'more', hidden: slashHiddenSkillCount.value })
+  }
+  if (usableSkills.value.length) rows.push({ kind: 'manage', key: 'manage' })
+  return rows
+})
+
+/** 键盘导航用的连续列表：指令在前，技能在中，展开/管理在最后 */
+const slashRows = computed<SlashRow[]>(() => [
+  ...slashCommandRows.value,
+  ...slashSkillRows.value,
+  ...slashTailRows.value,
+])
+
+/**
+ * 默认高亮：只有输入是某个指令/技能的「前缀」时才选第一行，避免输错一半回车就跑了别的命令；
+ * 空查询时不高亮，回车就是原样提交。
+ */
+function defaultSlashIndex(): number {
+  if (!slashQuery.value.trim()) return -1
+  const index = slashRows.value.findIndex(
+    (row) => (row.kind === 'command' || row.kind === 'skill') && row.rank <= 1,
+  )
+  return index
+}
+
 watch(slashRows, (rows) => {
-  if (slashIndex.value >= rows.length) slashIndex.value = Math.max(0, rows.length - 1)
+  if (slashIndex.value >= rows.length) slashIndex.value = rows.length ? rows.length - 1 : -1
+})
+
+watch(slashQuery, () => {
+  // 查询变了：高亮回到第一个前缀命中的行（没命中就不高亮）
+  slashExpanded.value = false
+  slashIndex.value = defaultSlashIndex()
 })
 
 function closeSlash() {
   slashOpen.value = false
   slashQuery.value = ''
   slashIndex.value = 0
+  slashExpanded.value = false
   slashStart = -1
+}
+
+/** 把输入里的 `/xxx` 触发片段去掉，保留其余文字（光标回到原位） */
+function stripSlashFragment() {
+  const el = input.value
+  if (!el || slashStart < 0) return
+  const start = slashStart
+  const pos = el.selectionStart ?? draft.value.length
+  draft.value = draft.value.slice(0, start) + draft.value.slice(pos)
+  void nextTick(() => {
+    const caret = Math.min(start, draft.value.length)
+    el.focus()
+    el.setSelectionRange(caret, caret)
+  })
 }
 
 function activateSlashSkill(skill: AiChatSkill) {
   selectedSkill.value = skill
-  const el = input.value
-  if (el && slashStart >= 0) {
-    const pos = el.selectionStart ?? draft.value.length
-    draft.value = draft.value.slice(0, slashStart) + draft.value.slice(pos)
-    void nextTick(() => {
-      const caret = Math.min(slashStart, draft.value.length)
-      el.focus()
-      el.setSelectionRange(caret, caret)
-    })
-  }
+  rememberSkill(skill.id)
+  stripSlashFragment()
   closeSlash()
 }
 
-function selectSlashSkill() {
-  const skill = slashRows.value[slashIndex.value]
-  if (skill) activateSlashSkill(skill)
+/** 菜单选中一行：内置指令直接执行（不进输入框、不请求模型），技能则选中待发送 */
+function activateSlashRow(row: SlashRow) {
+  if (row.kind === 'skill') {
+    activateSlashSkill(row.skill)
+    return
+  }
+  if (row.kind === 'more') {
+    // 展开全部技能：高亮落到第一个技能行，接着用上下键选
+    slashExpanded.value = true
+    void nextTick(() => {
+      slashIndex.value = slashCommandRows.value.length
+      scrollSlashActive()
+    })
+    return
+  }
+  if (row.kind === 'manage') {
+    stripSlashFragment()
+    closeSlash()
+    skillManagerVisible.value = true
+    return
+  }
+  stripSlashFragment()
+  closeSlash()
+  void runCommand(row.command)
+}
+
+function selectSlashRow() {
+  const row = slashRows.value[slashIndex.value]
+  if (row) activateSlashRow(row)
 }
 
 function moveSlash(delta: number) {
   const total = slashRows.value.length
   if (!total) return
-  slashIndex.value = (slashIndex.value + delta + total) % total
+  // -1 = 当前没有高亮（输入还没命中任何前缀）：按下去从第一行（向上键从最后一行）开始
+  if (slashIndex.value < 0) {
+    slashIndex.value = delta > 0 ? 0 : total - 1
+  } else {
+    slashIndex.value = (slashIndex.value + delta + total) % total
+  }
+  scrollSlashActive()
+}
+
+/** 键盘上下移动时把选中的行滚进可视区（内置指令与技能共用一个列表） */
+function scrollSlashActive() {
+  void nextTick(() => {
+    slashList.value
+      ?.querySelector<HTMLElement>('.ai-chat__mention-item.is-active')
+      ?.scrollIntoView({ block: 'nearest' })
+  })
 }
 
 function handleInputBlur() {
@@ -1010,7 +1285,8 @@ function updateMention() {
     const wasOpen = slashOpen.value
     slashStart = pos - slashMatch[1].length - 1
     slashQuery.value = slashMatch[1]
-    slashIndex.value = 0
+    // 空查询（刚敲下 /）时不高亮任何一行，回车原样提交；输到前缀命中才默认选第一行
+    slashIndex.value = defaultSlashIndex()
     slashOpen.value = true
     // 打开菜单时刷新技能列表，确保刚创建的技能立即可用
     if (!wasOpen) void store.loadSkills(props.projectId).catch(() => undefined)
@@ -1246,26 +1522,29 @@ function submit() {
   if (!skill && text.trim()) {
     const match = /^\s*\/([A-Za-z0-9_-]+)(?:\s+|$)/.exec(text)
     if (match) {
+      const word = (match[1] ?? '').toLowerCase()
+      // 内置指令优先：直接执行、不请求模型；/slash 之后剩下的文字留在输入框
+      const command = commands.value.find((item) => item.slash.toLowerCase() === word)
+      if (command) {
+        draft.value = text.slice(match[0].length).trim()
+        selectedSkill.value = null
+        editingMessage.value = null
+        closeMention()
+        closeSlash()
+        void runCommand(command)
+        return
+      }
       const found = skills.value.find(
-        (item) => item.slash.toLowerCase() === (match[1] ?? '').toLowerCase(),
+        (item) =>
+          // 手敲 /slash 也不能调用 user-invocable: false 或被隐藏的技能
+          item.user_invocable !== false &&
+          skillPrefs.stateOf(item.id) !== 'off' &&
+          item.slash.toLowerCase() === word,
       )
       if (found) {
         skill = found
         text = text.slice(match[0].length)
       }
-    }
-  }
-  if (skill?.actions.length) {
-    // 动作技能：按声明的顺序执行内置功能；
-    // send 为 false（声明了 actions 时的默认值）就到此为止，不发消息、不请求模型
-    void runSkillActions(skill.actions)
-    if (!skill.send) {
-      void chatDraft.clear()
-      selectedSkill.value = null
-      editingMessage.value = null
-      closeMention()
-      closeSlash()
-      return
     }
   }
   const activePath =
@@ -1309,9 +1588,10 @@ function handleKeydown(event: KeyboardEvent) {
       return
     }
     if (event.key === 'Enter' || event.key === 'Tab') {
-      if (slashRows.value.length) {
+      // 只在真的有高亮行时吃下回车；没高亮（空查询或没命中前缀）就交回给 submit 原样提交
+      if (slashIndex.value >= 0 && slashRows.value.length) {
         event.preventDefault()
-        selectSlashSkill()
+        selectSlashRow()
         return
       }
     }
@@ -1535,6 +1815,7 @@ async function loadProjectChats(projectId: string) {
     // 技能列表就绪后再恢复草稿，恢复的草稿才能把选中的技能映射回来
     await Promise.all([
       store.loadSkills(projectId).catch(() => undefined),
+      store.loadCommands().catch(() => undefined),
       store.loadSessions(projectId),
     ])
   } catch (error) {
@@ -1824,6 +2105,8 @@ onMounted(async () => {
   window.addEventListener('resize', handleViewportResize)
   window.addEventListener('keydown', handleFontKeydown)
   store.setPanelOpen(true)
+  // 技能可见性偏好：本地先立即可用，再和后端对齐（全局一份，只同步一次）
+  void skillPrefs.load()
   void nextTick(syncInputHeight)
   try {
     await store.loadModels()
@@ -2156,34 +2439,97 @@ onBeforeUnmount(() => {
             @change="handleFileChange"
           />
 
-          <div v-if="slashOpen" class="ai-chat__mention" role="listbox" aria-label="选择技能">
-            <div class="ai-chat__mention-list">
-              <button
-                v-for="(skill, index) in slashRows"
-                :key="skill.id"
-                type="button"
-                class="ai-chat__mention-item"
-                :class="{ 'is-active': index === slashIndex }"
-                role="option"
-                :aria-selected="index === slashIndex"
-                @mousedown.prevent="activateSlashSkill(skill)"
-                @mouseenter="slashIndex = index"
-              >
-                <Sparkles :size="14" class="ai-chat__mention-icon" />
-                <span class="ai-chat__skill-main">
-                  <span class="ai-chat__skill-name">{{ skill.name }}</span>
-                  <span class="ai-chat__skill-desc">{{ skill.description }}</span>
-                </span>
-                <span
-                  v-if="skill.actions.length"
-                  class="ai-chat__skill-action"
-                  :title="`调用内置功能：${skill.actions.join('、')}`"
+          <div
+            v-if="slashOpen"
+            class="ai-chat__mention"
+            role="listbox"
+            aria-label="选择内置指令或技能"
+          >
+            <div ref="slashList" class="ai-chat__mention-list is-slash">
+              <template v-if="slashCommandRows.length">
+                <p class="ai-chat__mention-group">内置指令</p>
+                <button
+                  v-for="(row, index) in slashCommandRows"
+                  :key="row.key"
+                  type="button"
+                  class="ai-chat__mention-item"
+                  :class="{ 'is-active': index === slashIndex }"
+                  role="option"
+                  :aria-selected="index === slashIndex"
+                  @mousedown.prevent="activateSlashRow(row)"
+                  @mouseenter="slashIndex = index"
                 >
-                  动作
-                </span>
-                <span class="ai-chat__skill-slash">/{{ skill.slash }}</span>
-              </button>
-              <p v-if="!slashRows.length" class="ai-chat__mention-empty">没有匹配的技能</p>
+                  <Zap :size="14" class="ai-chat__mention-icon" />
+                  <span class="ai-chat__skill-main">
+                    <span class="ai-chat__skill-name">{{ row.name }}</span>
+                    <span class="ai-chat__skill-desc">{{ row.description }}</span>
+                  </span>
+                  <span class="ai-chat__skill-tag" title="由宿主直接执行，不请求模型">
+                    指令
+                  </span>
+                  <span class="ai-chat__skill-slash">/{{ row.slash }}</span>
+                </button>
+              </template>
+              <template v-if="slashSkillRows.length">
+                <p class="ai-chat__mention-group">技能</p>
+                <button
+                  v-for="(row, index) in slashSkillRows"
+                  :key="row.key"
+                  type="button"
+                  class="ai-chat__mention-item"
+                  :class="{ 'is-active': slashCommandRows.length + index === slashIndex }"
+                  role="option"
+                  :aria-selected="slashCommandRows.length + index === slashIndex"
+                  @mousedown.prevent="activateSlashRow(row)"
+                  @mouseenter="slashIndex = slashCommandRows.length + index"
+                >
+                  <Sparkles :size="14" class="ai-chat__mention-icon" />
+                  <span class="ai-chat__skill-main">
+                    <span class="ai-chat__skill-name">{{ row.name }}</span>
+                    <span class="ai-chat__skill-desc">{{ row.description }}</span>
+                  </span>
+                  <span class="ai-chat__skill-slash">/{{ row.slash }}</span>
+                </button>
+              </template>
+              <template v-if="slashTailRows.length">
+                <div class="ai-chat__mention-divider" />
+                <button
+                  v-for="(row, index) in slashTailRows"
+                  :key="row.key"
+                  type="button"
+                  class="ai-chat__mention-item is-tail"
+                  :class="{
+                    'is-active':
+                      slashCommandRows.length + slashSkillRows.length + index === slashIndex,
+                  }"
+                  role="option"
+                  :aria-selected="
+                    slashCommandRows.length + slashSkillRows.length + index === slashIndex
+                  "
+                  @mousedown.prevent="activateSlashRow(row)"
+                  @mouseenter="
+                    slashIndex = slashCommandRows.length + slashSkillRows.length + index
+                  "
+                >
+                  <template v-if="row.kind === 'more'">
+                    <ChevronDown :size="14" class="ai-chat__mention-icon" />
+                    <span class="ai-chat__skill-main">
+                      <span class="ai-chat__skill-name">全部技能</span>
+                      <span class="ai-chat__skill-desc">还有 {{ row.hidden }} 个技能被收起</span>
+                    </span>
+                  </template>
+                  <template v-else>
+                    <SlidersHorizontal :size="14" class="ai-chat__mention-icon" />
+                    <span class="ai-chat__skill-main">
+                      <span class="ai-chat__skill-name">管理技能</span>
+                      <span class="ai-chat__skill-desc">隐藏、仅手敲或置顶技能</span>
+                    </span>
+                  </template>
+                </button>
+              </template>
+              <p v-if="!slashRows.length" class="ai-chat__mention-empty">
+                没有匹配的内置指令或技能
+              </p>
             </div>
           </div>
 
@@ -2392,6 +2738,7 @@ onBeforeUnmount(() => {
 
       <AiModelDialog v-model:visible="modelDialog" />
       <AiChatSettingsDialog v-model:visible="settingsDialog" :project-id="props.projectId" />
+      <AiChatSkillManagerDialog v-model:visible="skillManagerVisible" :skills="usableSkills" />
       <UiImagePreview v-model:visible="previewVisible" :src="previewSrc" alt="图片预览" />
 
       <UiDialog
@@ -3514,6 +3861,11 @@ onBeforeUnmount(() => {
   overflow-y: auto;
 }
 
+/* 斜杠菜单要装下「内置指令」和「技能」两组，比 @ 引用列表高一些 */
+.ai-chat__mention-list.is-slash {
+  max-height: 320px;
+}
+
 .ai-chat__mention-item {
   display: flex;
   align-items: center;
@@ -3603,7 +3955,7 @@ onBeforeUnmount(() => {
   opacity: 0.8;
 }
 
-.ai-chat__skill-action {
+.ai-chat__skill-tag {
   flex-shrink: 0;
   padding: 0 5px;
   border-radius: 4px;
@@ -3613,9 +3965,23 @@ onBeforeUnmount(() => {
   line-height: 16px;
 }
 
-.ai-chat__mention-item.is-active .ai-chat__skill-action {
+.ai-chat__mention-item.is-active .ai-chat__skill-tag {
   color: inherit;
   background: rgba(255, 255, 255, 0.18);
+}
+
+.ai-chat__mention-group {
+  margin: 4px 0 2px;
+  padding: 0 7px;
+  color: var(--text-subtle);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+.ai-chat__mention-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
 }
 
 .ai-chat__skill-slash {
