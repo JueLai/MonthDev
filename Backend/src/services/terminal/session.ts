@@ -686,6 +686,8 @@ export async function runSessionCommand(
   const text = (command ?? '').trim()
   if (!text) throw new HttpError(400, '命令不能为空')
   if (session.state !== 'running') throw new HttpError(409, '终端会话已结束，无法执行命令')
+  // 已经按了停止：不能再往 PTY 写新命令，否则就是「停了之后又跑起来」
+  if (options.signal?.aborted) throw new HttpError(409, '命令已停止')
 
   const marker = session.scrollbackSize
   const lock = options.lock ?? true
@@ -710,6 +712,7 @@ export async function sendSessionInput(
   if (session.state !== 'running') throw new HttpError(409, '终端会话已结束，无法输入')
   const data = resolveInputKeys(keys)
   if (!data) throw new HttpError(400, 'keys 不能为空')
+  if (options.signal?.aborted) throw new HttpError(409, '命令已停止')
 
   const marker = session.scrollbackSize
   const lock = options.lock ?? true

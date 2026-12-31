@@ -348,6 +348,12 @@ async function runChat(
       }
 
       for (const call of result.tool_calls) {
+        // 已经按了停止：剩下的工具调用一条也不执行（否则停止后还会冒出一条命令）
+        if (signal.aborted) {
+          status = 'stopped'
+          finished = true
+          break
+        }
         let content: Dict
         let toolStep: Dict | null = null
 

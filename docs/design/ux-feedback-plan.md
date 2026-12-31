@@ -214,6 +214,10 @@ items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: 
 - `Backend/src/services/agents/tools.ts`：`run_in_terminal` / `send_terminal_input` 接 `settings.agentCommandTimeout`，结果与摘要带 `interrupted`（摘要追加「· 已中断」）。
 - 前端：`api/terminal.ts` 增 `stopTerminalChat` 与 `status: 'stopped'` / `interrupted` 类型；`stores/terminalChat.ts` 保存 `AbortController`、`stop(projectId, sessionId)` 先打停止端点再 abort，被主动停止的消息只标 `status = 'stopped'`（不弹错误红字）；`TerminalChatPanel.vue` 在 `busy` 时把发送按钮换成红色「停止」，消息区显示灰字「已停止」。
 - 自检探针：`scripts/selfcheck/terminal-stop.mjs`（停止端点幂等且不关终端、超限命令被 Ctrl+C 打断、打断后 Shell 仍可用、普通命令不误标 interrupted）。
+- 收尾修正（回应「点了停止还是会跑起来」的残差）：原先只在「等输出」里看 `signal.aborted`，但**写命令那一瞬**不看——模型刚返回 `run_command` 而用户同时点了停止时，命令会先写进 PTY 再被 Ctrl+C。现在：
+  - `session.ts` 的 `runSessionCommand` / `sendSessionInput` 在向 PTY 写入前先判 `signal.aborted`，已停止就直接 409；
+  - `terminal/agent.ts` 的 `tool_calls` 循环内也先判 `signal.aborted`，已停止时剩下的工具调用一条都不执行、置 `status = 'stopped'`。
+  （代码页对话的 `chat.ts` 本来就在 `executeTool` 入口与循环内做了同样的判，无需改。）
 
 ---
 
