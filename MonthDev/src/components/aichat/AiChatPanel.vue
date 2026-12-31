@@ -725,6 +725,15 @@ const canSend = computed(
 
 const skills = computed(() => store.projectSkills(props.projectId))
 const selectedSkill = ref<AiChatSkill | null>(null)
+
+/**
+ * 走真实压缩接口的技能 id。
+ *
+ * 技能本身只是一段注入提示词的文本，跑完只是多一条普通回复，历史不会变少、
+ * 右下角上下文百分比也不会降；命中它时改为直接调手动压缩接口
+ * （/chat/sessions/:id/compact），由后端合并历史并回写 context_summary_seq/tokens。
+ */
+const COMPACT_SKILL_ID = 'compact-context'
 const slashOpen = ref(false)
 const slashQuery = ref('')
 const slashIndex = ref(0)
@@ -1210,6 +1219,16 @@ function submit() {
         text = text.slice(match[0].length)
       }
     }
+  }
+  if (skill?.id === COMPACT_SKILL_ID) {
+    // 压缩技能不发消息：清掉引用与草稿，直接跑手动压缩流程
+    void chatDraft.clear()
+    selectedSkill.value = null
+    editingMessage.value = null
+    closeMention()
+    closeSlash()
+    void handleCompactContext()
+    return
   }
   const activePath =
     props.scope === 'apitest'
