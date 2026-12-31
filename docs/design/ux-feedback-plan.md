@@ -1,0 +1,161 @@
+# UX 反馈修改方案（4 项）
+
+> 状态：方案 1 已实施（见文末「实施进展」），方案 2 / 3 / 4 待实施
+> 来源：一轮 UX 反馈核实后的 4 个议题（控制台 Agent 终端 / 右键菜单统一 / 执行中指令不可见 / 命令退出策略与停止失效）
+> 相关代码：`MonthDev/src/components/control/TerminalListCard.vue`、`MonthDev/src/components/settings/SettingsPanels.vue`、`MonthDev/src/components/terminal/*`、`MonthDev/src/components/aichat/*`、`MonthDev/src/stores/idePrefs.ts`（待建）、`Backend/src/services/settings/store.ts`、`Backend/src/services/agents/chat.ts`、`Backend/src/services/terminal/agent.ts`、`Backend/src/services/terminal/session.ts`
+
+已确认的前提决策：
+
+1. IDE 界面偏好走**双写**：本地 localStorage 立即生效 + 后端 SQLite 同步（换浏览器/设备可恢复）。
+2. 统一右键菜单一期**全量接入**：终端画布、对话面板、终端标签页与拆分菜单、文件树与编辑器标签页。
+3. 「停止」语义 = 中断等待 + 向 PTY 写 Ctrl+C；单条命令最长等待沿用 `AGENT_COMMAND_TIMEOUT`（默认 120s）。
+4. 落地顺序：**方案 1 → 方案 4 → 方案 3 → 方案 2**。
+
+---
+
+## 方案 1：IDE 配置入口（控制台默认不显示 Agent 终端）
+
+### 现状
+
+- 没有 `/settings` 路由，`SettingsPanels.vue` 只被 `AiChatSettingsDialog.vue` 复用，5 个 tab 全是治理类配置（连接与密钥 / 模型参数 / Agent / 规则 / 安全策略），没有界面偏好的位置。
+- 界面习惯散落在各组件自己的 localStorage key 里：`AiChatPanel.vue`（字号、宽度、输入框高度、会话栏等 7 个）、`AiChatPet.vue`、`GitWorkspace.vue`、`stores/editor.ts`、`stores/nav.ts`。
+- `TerminalListCard.vue` 的列表直接来自 `store.sessions`，Agent 终端与控制台其他信息重复展示，用户不需要看。
+
+### 后端：复用已有 `app_settings` 表，不新建表
+
+`Backend/src/db/bootstrap.ts:200` 已经建了通用键值表：
+
+```sql
+create table if not exists app_settings (key text primary key, value text not null, updated_at text not null)
+```
+
+配套读写封装已存在：`Backend/src/services/settings/store.ts`（`getSettingRow` / `getSetting` / `setSetting` / `deleteSetting`），沿用既有键命名习惯（`prompt.chat`、`terminal.command_policy`），新增键 **`ui.prefs`**。
+
+1. 新增 `Backend/src/services/settings/uiPrefs.ts`
+   - `getUiPrefs()`：读 `ui.prefs`，无记录时返回默认值；
+   - `saveUiPrefs(patch)`：与默认值合并后写回，返回 `{ prefs, updated_at }`；
+   - 字段用 zod 白名单校验，**未知 key 丢弃**（同时挡住未来有人往这里塞密钥类敏感值）。
+2. `Backend/src/routes/settings.ts` 追加两个路由（沿用文件内既有的 `parseBody` + zod schema 写法）
+   - `GET /settings/ui-prefs` → `{ prefs, updated_at }`
+   - `PUT /settings/ui-prefs` → 收 `{ patch, updated_at }`；后端按 `updated_at` 后写胜出，返回最新值。
+
+### 前端
+
+3. 新增 `MonthDev/src/stores/idePrefs.ts`（核心）
+   - localStorage key `monthdev:ide-prefs`，存 `{ prefs, updatedAt }`；
+   - 默认值集中定义（`showAgentTerminals: true` 先保持现状，避免升级即变脸），配 `normalizePrefs()` 挡越界值（写法参考 `stores/nav.ts:107` 的 `normalizeWallpaper`）；
+   - 启动先用本地值渲染（无首屏闪烁），再 `load()` 拉后端：后端 `updated_at` 更新则覆盖本地，本地更新则把本地值推回后端；
+   - `setPref(key, value)`：写本地 → 更新 ref → 防抖 400ms 发起 `PUT`；失败标记 `dirty` 并提示「已保存到本地，暂未同步服务器」。
+4. `MonthDev/src/api/settings.ts` 增加 `getUiPrefs` / `saveUiPrefs`。
+5. 新增 `MonthDev/src/components/settings/SettingsIdeSection.vue`：分组表单（界面 / 终端 / 编辑 / 对话），首项即「控制台显示 Agent 终端」。
+6. `MonthDev/src/components/settings/SettingsPanels.vue`：`PanelKey` 增加 `'ide'`，`PANELS` 增加 `{ key: 'ide', label: '界面', icon: Monitor }`，模板加一个分支——这样它会自动出现在 Agent 设置弹窗里。
+7. 入口（形态未定，按推荐默认）：`MonthDev/src/views/WorkspaceLayout.vue` 顶栏 `ThemeToggle` 左侧加 `Settings` 图标按钮，点开 `AiChatSettingsDialog`；`WorkspaceLayout` 挂载时调一次 `idePrefs.load()`，保证全局只同步一次。
+8. `MonthDev/src/components/control/TerminalListCard.vue`：`running` 过滤掉被隐藏的 Agent 终端，`:count` 自动跟随。
+
+   ```ts
+   const running = computed(() =>
+     store.sessions.filter(
+       (s) => s.state === 'running' && (ide.showAgentTerminals || s.owner !== 'agent'),
+     ),
+   )
+   ```
+
+   隐藏生效时在列表底部加一行「已隐藏 N 个 Agent 终端 · 显示」，点击直达 IDE 设置，避免用户误以为终端丢了。
+
+> 注意：`TerminalPanel.vue` 的「一键回收 Agent 终端」（`stores/terminal.ts:255` `closeAgentTerminals`）是漏回收的兜底，**不受本项影响**，仍留在终端面板。
+
+---
+
+### 实施进展（方案 1）
+
+- 后端：`Backend/src/services/settings/uiPrefs.ts`（白名单 `showAgentTerminals` / `chatFontSize`，键 `ui.prefs`）+ `routes/settings.ts` 的 `GET/PUT /settings/ui-prefs`；`PUT` 带 `updated_at` 基线，库里更新则放弃覆盖并返回库里最新值（`applied: false`）。
+- 前端：`stores/idePrefs.ts`（localStorage `monthdev.ide-prefs.v1` 先落地再防抖 400ms 同步）、`stores/ideSettings.ts`（设置弹窗开关与 tab）、`SettingsIdeSection.vue`、`SettingsPanels.vue` 的「界面」tab（全局/项目作用域都列）、`WorkspaceLayout.vue` 与 `WorkBenchView.vue` 顶栏齿轮（共用 `components/ui/IdeSettingsButton.vue`）、`TerminalListCard.vue` 过滤 + 「已隐藏 N 个 Agent 终端 · 显示」提示。
+- 与本文原始写法的一处**有意差异**：默认值取 `showAgentTerminals: false`（用户明确要求控制台不显示 Agent 终端），不是「保持现状」的 `true`。
+- 自检探针：`scripts/selfcheck/ui-prefs.mjs`，断言默认值 / 局部更新 / 未知字段丢弃 / 越界拒绝 / 过期基线放弃五种语义。
+- 后续补充（反馈“缺一个系统参数”）：
+  - 「界面」tab 在项目作用域也列出（原先被过滤，编辑器里齿轮打开的弹窗根本看不到「界面」）；项目作用域下多一行“界面偏好是全局习惯，对所有项目生效”。
+  - 第二个系统参数：**对话字号**（`chatFontSize`，11–18，默认 13）。原先只存 localStorage（`monthdev.ai.chatFontSize`），现在进 `ui.prefs` 白名单，设置→界面里可调，首次读到旧键时自动搬过来；`AiChatPanel` 的 Ctrl +/-/0 仍是同一份值。
+  - 后端 `normalize`/`saveUiPrefs` 改为逐字段校验：单个字段非法只把该字段退回默认，不连带弄丢其它偏好；入参越界由路由 schema 直接 400。
+
+---
+
+## 方案 2：统一右键菜单组件
+
+### 现状
+
+- 4 处自绘菜单各写各的：`TerminalTabs.vue` 的溢出菜单与右键菜单、`TerminalPanel.vue` 的 `terminal-split-menu`、`editor/TreeContextMenu.vue`（416 行）、`EditorTabs.vue`，类名/间距/阴影都不统一，也没有公共组件。
+- `TerminalView.vue`（xterm 画布）与两个对话面板**完全没有** `contextmenu` 拦截，右键弹浏览器原生菜单。
+
+### 做法
+
+新建 `MonthDev/src/components/ui/UiContextMenu.vue`：
+
+```
+<UiContextMenu :visible :x :y :items @close />
+items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: true }>
+```
+
+内置能力：
+
+- `Teleport to body` + fixed 定位；靠右 / 靠下自动翻转（把 `TerminalTabs.vue:75-82` 的边界计算收进组件）；
+- 点击外部、Esc、scroll、resize 自动关闭；自身 `@contextmenu.prevent`；
+- 统一样式 token（`--surface` / `--border` / `--surface-hover` / `--danger-soft`）。
+
+一期接入 4 处：
+
+| 位置 | 动作 |
+| --- | --- |
+| `TerminalView.vue`（xterm 画布，新增拦截） | 复制选中 / 粘贴 / 全选 / 清空；用 `terminal.getSelection()` 取文本，并设 `rightClickSelectsWord: false` 避免 xterm 自身干预 |
+| `AiChatPanel.vue`、`TerminalChatPanel.vue` 消息区（新增拦截） | 复制选中 / 复制整段 / 引用到输入框（复用现有草稿插入逻辑） |
+| `TerminalTabs.vue`（两个菜单）、`TerminalPanel.vue`（`terminal-split-menu`） | 换用新组件，删掉各自 scoped 里的 `.terminal-menu*` 样式 |
+| `editor/TreeContextMenu.vue`、`EditorTabs.vue` | **只换外壳**：`openCreateDialog` / `requestDelete` / `pasteNode` 等业务逻辑与 `disabled` 条件、菜单顺序一行不动 |
+
+---
+
+## 方案 3：执行中的指令不可见
+
+### 根因
+
+- `Backend/src/services/agents/chat.ts:1130-1138` 的 `emitToolStart` 只发 `summary: toolSummary(call)`，而 `tools.ts:943` 把命令 `slice(0, 80)`；
+- `chat.ts:546-556` 收到 `tool_start` 时写入 `detail: null`；
+- 前端 `AiChatToolBlock.vue:67-71` 的 `hasDetail` 依赖 `detail?.command || detail?.output?.length || detail?.diff?.length` → **执行中的卡片不可展开**，只有 `tool_end` 之后 `detail.command` 才到位（`tools.ts:939-946`）。
+
+### 改动
+
+1. `chat.ts` 的 `emitToolStart`：对 `run_command` / `run_in_terminal` / `send_terminal_input` 附带 `detail: { command, cwd }`（`call.arguments` 里已有）。
+2. `chat.ts` 的 `applyAssistantEvent` 的 `tool_start` 分支：改为 `detail: event.detail ?? null`（落库后历史消息也能展开）。
+3. 前端逻辑无需改动：`hasDetail` 已兼容，`AiChatToolBlock.vue:158-166` 的 watch 会在 `streaming` 时自动展开；可选给运行中卡片标题加 `:title` 悬浮显示完整命令。
+4. 终端 AI 面板单独一条：`Backend/src/services/terminal/agent.ts` 写命令前 emit 一个 `step_start`（带 `command`），`TerminalChatPanel.vue` 渲染「正在执行：…」。需要同步扩展 `TerminalChatEvent` 类型与 `stores/terminalChat.ts` 的 block 处理。
+
+---
+
+## 方案 4：命令退出策略与「停止」失效
+
+### 现状（两条链，性质不同）
+
+| 链路 | 超时 | 停止 | 是否通 |
+| --- | --- | --- | --- |
+| 代码页对话 `run_command` | `tools.ts:889` 默认 120s / 上限 600s，`execution/local.ts:196` 定时 `killProcessTree` | `ctx.signal` → `local.ts:165` onAbort kill | ✅ 通 |
+| 代码页对话 `run_in_terminal` | 无超时 | signal 只中断「等输出」（`terminal/session.ts:615` `waitForOutput`），PTY 里的命令继续跑 | ❌ 不通 |
+| 终端 AI 面板 | 无单条命令超时（`agent.ts` 只等 `wait_seconds` 1~30s 的输出窗口；只有整轮 `agentTimeout` 900s deadline） | `agent.ts:313` `streamComplete(messages, pushDelta)` 未传 signal；`agent.ts:183` `runCommand` 未接 signal；前端无停止按钮、`stopTerminalSession` 0 调用 | ❌ 不通 |
+
+### 改动
+
+1. `Backend/src/services/terminal/agent.ts`：`runChat` 已有 `signal`，把它继续往下传——`streamComplete` 的第 3 个参数与 `runCommand` / `executeTool` 的签名都加上 `signal`；每步循环开头 `if (signal.aborted) break` 并置 `status = 'stopped'`。
+2. 停止端点：新增 `POST /terminal|/projects/:projectId/terminal/sessions/:sessionId/chat/stop`（`routes/terminal.ts`，同一个 `for (const prefix ...)` 循环里注册）——先 `agent.abort(sessionId)`（abort 当前轮次的 controller），再向 PTY 写 `\x03`。**不复用** 现有 `POST /sessions/:sessionId/stop`（`services/terminal/index.ts:237` 走的是 `terminate()`，会把整个终端关掉，用户连带丢掉 shell）。
+3. `Backend/src/services/terminal/index.ts` 暴露 `interruptSession(projectId, sessionId)`（写 `\x03`），供上面两处复用。
+4. `Backend/src/services/terminal/session.ts` 的 `runSessionCommand` 增加 `maxWaitSeconds`：到点写 `\x03` 并在返回值里标 `interrupted: true`；`tools.ts` 的 `run_in_terminal` / `send_terminal_input` 与 `agent.ts` 的 `runCommand` 都接上（默认取 `settings.agentCommandTimeout`，`AGENT_COMMAND_TIMEOUT` 可调）。这样「死等」变成「到点 Ctrl+C」。
+5. 前端：`MonthDev/src/stores/terminalChat.ts` 保存 `AbortController` 并把它传给 `streamTerminalChat(..., signal)`（该参数已存在，`api/terminal.ts:150`），新增 `stop(sessionId)`：先调后端停止端点、再 abort；`TerminalChatPanel.vue` 在 `busy` 时把发送按钮换成「停止」（对齐 `AiChatPanel.vue:2309-2314`）。
+
+---
+
+## 落地顺序与验证
+
+顺序：**1 → 4 → 3 → 2**（配置入口最独立；4 是 bug 优先；3 改动小；2 是纯重构、面积最大放最后）。
+
+- 方案 1、4 会改 `Backend/src`：改完跑 `self_check`（typecheck + 隔离构建 + 冒烟 + 前端构建），通过后 `restart_backend` 生效。
+- 方案 2、3 的前端部分由 Vite 热更新即时生效。
+- 风险点：
+  - `ui.prefs` 落在已有的 `app_settings` 表，**不需要**建表或补列，老库无需迁移；
+  - `TreeContextMenu` 换外壳要保证 416 行里所有 `disabled` 条件与菜单顺序一致，逐个替换 + 手测；
+  - 停止端点必须只中断本轮对话与前台进程，不能走 `closeSession`/`terminate()` 把终端关掉。
