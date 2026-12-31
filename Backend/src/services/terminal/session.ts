@@ -94,6 +94,8 @@ export class TerminalSession {
   private busyListeners = new Set<SessionBusyListener>()
   private passwordSent = false
   private promptTail = ''
+  /** 「停止」的兜底定时器：Ctrl+C 对某些程序无效，到点就强杀 Shell 下的子进程 */
+  private stopEscalation: ReturnType<typeof setTimeout> | null = null
 
   constructor(options: SessionOptions) {
     this.id = randomUUID().replace(/-/g, '')
@@ -198,6 +200,7 @@ export class TerminalSession {
   }
 
   terminate(): void {
+    this.cancelStopEscalation()
     const proc = this.proc
     if (proc) {
       // 先杀进程树：脚本会话的 npm/node 子进程挂在 PTY 下面，
@@ -331,7 +334,36 @@ export class TerminalSession {
   /** 用户在终端里手动输入：先标记为已接管，再写入。 */
   writeUser(data: string): void {
     this.touchedByUser = true
+    // 用户自己敲了新命令，说明上一次「停止」已经结束，不该再被兜底强杀
+    this.cancelStopEscalation()
     this.write(data)
+  }
+
+  /** 取消还没执行的「强杀子进程」兜底（新命令进来了、或会话要关了）。 */
+  cancelStopEscalation(): void {
+    if (!this.stopEscalation) return
+    clearTimeout(this.stopEscalation)
+    this.stopEscalation = null
+  }
+
+  /**
+   * 「停止」的兜底：Ctrl+C 对一些程序无效（自己接管了 SIGINT 的进程、
+   * pg_ctl 这类拉起子进程再等的启动器），隔一小段时间还没回到 Shell 提示符，
+   * 就强杀 Shell 下的子进程——Shell 本身保留，终端还能接着用。
+   * SSH 会话不在此列：命令跑在远端，本地只负责把 Ctrl+C 送过去。
+   */
+  scheduleStopEscalation(delayMs: number): void {
+    this.cancelStopEscalation()
+    if (this.kind === 'ssh') return
+    const timer = setTimeout(() => {
+      this.stopEscalation = null
+      if (this.state !== 'running' || !this.proc) return
+      // 已经回到提示符说明 Ctrl+C 生效了，不能连新命令一起误杀
+      if (!isAwaitingInput(this)) return
+      killChildProcesses(this.proc.pid)
+    }, delayMs)
+    timer.unref?.()
+    this.stopEscalation = timer
   }
 
   resize(rows: number, cols: number): void {
@@ -429,6 +461,44 @@ export function safeSliceStart(text: string, desired: number): number {
   if (!match) return limit
   const end = esc + match[0].length
   return end > limit ? Math.min(end, text.length) : limit
+}
+
+/**
+ * 强杀某个进程的直接子进程（父 Shell 保留）：taskkill 带 /t 会连子进程自己的进程树一起清掉。
+ * 用于「停止」的兜底——Ctrl+C 无效时不能让命令一直挂在终端里。
+ */
+function killChildProcesses(shellPid: number | undefined): void {
+  if (!shellPid) return
+  try {
+    if (process.platform === 'win32') {
+      spawnSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `Get-CimInstance Win32_Process -Filter "ParentProcessId=${shellPid}" | ForEach-Object { & taskkill /pid $($_.ProcessId) /f /t | Out-Null }`,
+        ],
+        { windowsHide: true, stdio: 'ignore', timeout: 8_000 }
+      )
+      return
+    }
+    const listed = spawnSync('ps', ['-o', 'pid=', '--ppid', String(shellPid)], {
+      encoding: 'utf8',
+      timeout: 3_000,
+    })
+    for (const line of String(listed.stdout ?? '').split(/\r?\n/)) {
+      const pid = Number(line.trim())
+      if (!Number.isInteger(pid) || pid <= 0) continue
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch {
+        /* 子进程可能已退出 */
+      }
+    }
+  } catch {
+    /* 没有子进程，或系统命令不可用：这一次停止就只生效到 Ctrl+C 为止 */
+  }
 }
 
 export function killTree(pid: number | undefined): void {
@@ -564,9 +634,16 @@ export function isAwaitingInput(session: TerminalSession): boolean {
  */
 const pendingCommands = new WeakMap<TerminalSession, number>()
 
-/** 向 PTY 写 Ctrl+C：只打断前台进程，Shell 本身保留。 */
+/** Ctrl+C 之后等多久还没回到提示符，就升级成强杀：正常程序几百毫秒就回提示符了 */
+const STOP_ESCALATE_DELAY_MS = 2_000
+
+/**
+ * 打断前台进程：先写 Ctrl+C，只打断前台进程、Shell 本身保留；
+ * 写完再挂一个兜底定时器，Ctrl+C 无效时强杀子进程，避免「长命令停不下来」。
+ */
 export function interrupt(session: TerminalSession): void {
   session.write('\x03')
+  session.scheduleStopEscalation(STOP_ESCALATE_DELAY_MS)
 }
 
 /** 记下命令起点：上一条命令还挂在终端里就沿用它的起点，否则从现在开始计时。 */
@@ -693,6 +770,8 @@ export async function runSessionCommand(
   const lock = options.lock ?? true
   if (lock) session.setAgentBusy(true)
   const startedAt = beginCommand(session)
+  // 新命令要写了：上一次停止的兜底强杀必须作废，否则会误杀这条命令
+  session.cancelStopEscalation()
 
   try {
     session.write(`${text}\r`)
@@ -718,6 +797,7 @@ export async function sendSessionInput(
   const lock = options.lock ?? true
   if (lock) session.setAgentBusy(true)
   const startedAt = beginCommand(session)
+  session.cancelStopEscalation()
 
   try {
     session.write(data)

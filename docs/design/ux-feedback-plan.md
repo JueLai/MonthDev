@@ -213,11 +213,23 @@ items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: 
 - `Backend/src/routes/terminal.ts`：两个前缀下都注册 `POST /sessions/:sessionId/chat/stop`（abort 推理 + 写 Ctrl+C，204，幂等）；`/run` 的 schema 增加可选 `max_wait_seconds`。
 - `Backend/src/services/agents/tools.ts`：`run_in_terminal` / `send_terminal_input` 接 `settings.agentCommandTimeout`，结果与摘要带 `interrupted`（摘要追加「· 已中断」）。
 - 前端：`api/terminal.ts` 增 `stopTerminalChat` 与 `status: 'stopped'` / `interrupted` 类型；`stores/terminalChat.ts` 保存 `AbortController`、`stop(projectId, sessionId)` 先打停止端点再 abort，被主动停止的消息只标 `status = 'stopped'`（不弹错误红字）；`TerminalChatPanel.vue` 在 `busy` 时把发送按钮换成红色「停止」，消息区显示灰字「已停止」。
-- 自检探针：`scripts/selfcheck/terminal-stop.mjs`（停止端点幂等且不关终端、超限命令被 Ctrl+C 打断、打断后 Shell 仍可用、普通命令不误标 interrupted）。
+- 自检探针：`scripts/selfcheck/terminal-stop.mjs`（停止端点幂等且不关终端、超限命令被 Ctrl+C 打断、打断后 Shell 仍可用、普通命令不误标 interrupted、不吃 Ctrl+C 的启动器被强杀且不残留子进程、停止端点能打断长命令且后续语句不执行）。
 - 收尾修正（回应「点了停止还是会跑起来」的残差）：原先只在「等输出」里看 `signal.aborted`，但**写命令那一瞬**不看——模型刚返回 `run_command` 而用户同时点了停止时，命令会先写进 PTY 再被 Ctrl+C。现在：
   - `session.ts` 的 `runSessionCommand` / `sendSessionInput` 在向 PTY 写入前先判 `signal.aborted`，已停止就直接 409；
   - `terminal/agent.ts` 的 `tool_calls` 循环内也先判 `signal.aborted`，已停止时剩下的工具调用一条都不执行、置 `status = 'stopped'`。
   （代码页对话的 `chat.ts` 本来就在 `executeTool` 入口与循环内做了同样的判，无需改。）
+- 收尾修正二（回应「长任务还是无法停止」——以 `pg_ctl -D … -w -t 60 start` 为例）：只写 Ctrl+C 对两类进程根本无效：
+  - 自己接管/忽略 `SIGINT` 的程序；
+  - `pg_ctl` 这种「拉起个子进程再原地等」的启动器——它拉起的 `postgres.exe` 是脱钩的（独立进程组），Ctrl+C 到不了，启动器自己也不退出，于是命令一路跑到 `server started` / `exit=0`，停止看起来完全没反应。
+
+  Windows 下在 PowerShell 里跑原生程序时，Ctrl+C 只会让 PowerShell 把管道标成「待停」，它仍然要等那个原生进程自己退出，所以「写 Ctrl+C」不能是唯一手段。现在 `interrupt()` 变成两步：
+  1. 先照旧写 `\x03`（能听 Ctrl+C 的程序立即停下，Shell 立刻回提示符）；
+  2. 同时挂一个 **2s 的兜底定时器**（`scheduleStopEscalation`）：到点还停在「不在提示符」状态（`isAwaitingInput`）就 `killChildProcesses(shellPid)`——用 `taskkill /f /t` 杀掉 **Shell 的直接子进程（连同它们的进程树）**，Shell 本身保留，终端还能接着用；POSIX 走 `ps --ppid` + `SIGKILL`。
+  - 已回到提示符则不杀（`npm run dev` 这类 Ctrl+C 一按就退的，行为不变）；
+  - 新命令进来就取消兜底（`runSessionCommand` / `sendSessionInput` / `writeUser` 开头 `cancelStopEscalation()`），不会误杀下一条命令；
+  - SSH 会话不升级强杀（命令在远端）；
+  - 实测：强杀后 PowerShell 不会再执行同一行里排在后面的语句（`… ; Write-Output "exit=$LASTEXITCODE"` 不跑），即「停止」真的是停止。
+  - 自检夹具：`scripts/selfcheck/fixtures/pg-like-launcher.mjs`（不吃 Ctrl+C 的启动器 + 脱钩子进程）与 `ignore-sigint.mjs`。
 
 ---
 
