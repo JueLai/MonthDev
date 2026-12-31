@@ -96,12 +96,17 @@ export interface FileGuardResponse extends FileGuardPolicy {
   project?: FileGuardPolicy & { is_custom: boolean }
 }
 
+/** 工具卡片的默认折叠策略：仅写入/删除类展开（默认）/ 全部展开 / 全部收起 */
+export type ToolBlockExpandMode = 'writes' | 'all' | 'none'
+
 /** 界面偏好（IDE 配置）：白名单字段，新增偏好必须同步后端 UiPrefsSchema */
 export interface UiPrefs {
   /** 控制台「终端」卡片是否列出 Agent 自动打开的终端 */
   showAgentTerminals: boolean
   /** 对话区正文字号（px）：11–18，默认 13 */
   chatFontSize: number
+  /** 对话里工具卡片（命令 / 读文件 / 写入…）的默认展开策略 */
+  toolBlockExpand: ToolBlockExpandMode
 }
 
 export interface UiPrefsState {

@@ -68,7 +68,7 @@ create table if not exists app_settings (key text primary key, value text not nu
 
 ### 实施进展（方案 1）
 
-- 后端：`Backend/src/services/settings/uiPrefs.ts`（白名单 `showAgentTerminals` / `chatFontSize`，键 `ui.prefs`）+ `routes/settings.ts` 的 `GET/PUT /settings/ui-prefs`；`PUT` 带 `updated_at` 基线，库里更新则放弃覆盖并返回库里最新值（`applied: false`）。
+- 后端：`Backend/src/services/settings/uiPrefs.ts`（白名单 `showAgentTerminals` / `chatFontSize` / `toolBlockExpand`，键 `ui.prefs`）+ `routes/settings.ts` 的 `GET/PUT /settings/ui-prefs`；`PUT` 带 `updated_at` 基线，库里更新则放弃覆盖并返回库里最新值（`applied: false`）。
 - 前端：`stores/idePrefs.ts`（localStorage `monthdev.ide-prefs.v1` 先落地再防抖 400ms 同步）、`stores/ideSettings.ts`（设置弹窗开关与 tab）、`SettingsIdeSection.vue`、`SettingsPanels.vue` 的「界面」tab（全局/项目作用域都列）、`WorkspaceLayout.vue` 与 `WorkBenchView.vue` 顶栏齿轮（共用 `components/ui/IdeSettingsButton.vue`）、`TerminalListCard.vue` 过滤 + 「已隐藏 N 个 Agent 终端 · 显示」提示。
 - 与本文原始写法的一处**有意差异**：默认值取 `showAgentTerminals: false`（用户明确要求控制台不显示 Agent 终端），不是「保持现状」的 `true`。
 - 自检探针：`scripts/selfcheck/ui-prefs.mjs`，断言默认值 / 局部更新 / 未知字段丢弃 / 越界拒绝 / 过期基线放弃五种语义。
@@ -76,6 +76,8 @@ create table if not exists app_settings (key text primary key, value text not nu
   - 「界面」tab 在项目作用域也列出（原先被过滤，编辑器里齿轮打开的弹窗根本看不到「界面」）；项目作用域下多一行“界面偏好是全局习惯，对所有项目生效”。
   - 第二个系统参数：**对话字号**（`chatFontSize`，11–18，默认 13）。原先只存 localStorage（`monthdev.ai.chatFontSize`），现在进 `ui.prefs` 白名单，设置→界面里可调，首次读到旧键时自动搬过来；`AiChatPanel` 的 Ctrl +/-/0 仍是同一份值。
   - 后端 `normalize`/`saveUiPrefs` 改为逐字段校验：单个字段非法只把该字段退回默认，不连带弄丢其它偏好；入参越界由路由 schema 直接 400。
+  - 第三个系统参数：**工具卡片默认展开**（`toolBlockExpand`，枚举 `writes` / `all` / `none`，默认 `writes`）。`AiChatToolBlock.vue` 原先写死“写入 / 删除类默认展开”，现在由这份偏好决定；工具卡片与设置界面共用同一套选项定义（`stores/idePrefs.ts` 的 `TOOL_BLOCK_EXPAND_OPTIONS`）。在设置里改了策略，未被用户手动折过的卡片立即跟随（`userToggled` 的保持用户选择）；正在运行的卡片仍会自动展开显示正在执行的命令，结束后回到偏好决定的默认状态。设置面板里把「对话字号」与这一项归入新的「对话」分组（图标 `MessageSquare`，三选一控件 `.ide-prefs__segmented`）。仅作用于代码页 / 文档页 / 接口页的对话工具卡片，终端 AI 面板的命令块不变（那边仍是全部默认收起）。
+  - 本轮**未做**（用户明确表示不需要）：对话面板宽度 / 输入框高度 / 会话栏宽度等其他 localStorage 界面习惯进 `ui.prefs`——宽度类调节被判定为个性化随意调节，不当作设置项。
 
 ---
 

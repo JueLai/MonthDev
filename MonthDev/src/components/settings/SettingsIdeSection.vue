@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Minus, Monitor, Plus } from 'lucide-vue-next'
+import { MessageSquare, Minus, Monitor, Plus } from 'lucide-vue-next'
 import UiButton from '../ui/UiButton.vue'
+import type { ToolBlockExpandMode } from '../../api/settings'
 import {
   CHAT_FONT_SIZE_DEFAULT,
   CHAT_FONT_SIZE_MAX,
   CHAT_FONT_SIZE_MIN,
+  TOOL_BLOCK_EXPAND_OPTIONS,
   clampChatFontSize,
   useIdePrefsStore,
 } from '../../stores/idePrefs'
@@ -41,6 +43,12 @@ function resetFontSize(): void {
   ide.setPref('chatFontSize', CHAT_FONT_SIZE_DEFAULT)
 }
 
+const toolBlockExpand = computed(() => ide.prefs.toolBlockExpand)
+
+function setToolBlockExpand(value: ToolBlockExpandMode): void {
+  ide.setPref('toolBlockExpand', value)
+}
+
 async function syncNow() {
   await ide.flush()
   if (ide.pending) toast.error('已保存到本地，暂未同步到服务器')
@@ -74,6 +82,11 @@ async function syncNow() {
         aria-label="控制台显示 Agent 终端"
       />
     </label>
+
+    <span class="ide-prefs__section-title">
+      <MessageSquare :size="13" />
+      对话
+    </span>
 
     <div class="ide-prefs__row ide-prefs__row--static">
       <span class="ide-prefs__text">
@@ -112,6 +125,29 @@ async function syncNow() {
           @click="stepFontSize(1)"
         >
           <Plus :size="13" />
+        </button>
+      </div>
+    </div>
+
+    <div class="ide-prefs__row ide-prefs__row--static">
+      <span class="ide-prefs__text">
+        <span class="ide-prefs__label">工具卡片默认展开</span>
+        <span class="ide-prefs__hint">
+          对话里工具卡片（命令 / 读取 / 写入…）的默认折叠方式：仅写入类指写入、删除类默认展开；
+          正在运行的卡片仍会自动展开显示正在执行的命令，结束后回到这里的默认状态。
+        </span>
+      </span>
+      <div class="ide-prefs__segmented" role="group" aria-label="工具卡片默认展开">
+        <button
+          v-for="option in TOOL_BLOCK_EXPAND_OPTIONS"
+          :key="option.value"
+          type="button"
+          class="ide-prefs__segment"
+          :class="{ 'is-active': toolBlockExpand === option.value }"
+          :aria-pressed="toolBlockExpand === option.value"
+          @click="setToolBlockExpand(option.value)"
+        >
+          {{ option.label }}
         </button>
       </div>
     </div>
@@ -189,8 +225,29 @@ async function syncNow() {
   gap: 4px;
 }
 
+/* 三选一：工具卡片默认展开策略 */
+.ide-prefs__segmented {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.ide-prefs__segment {
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+.ide-prefs__segment.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  cursor: default;
+}
+
 .ide-prefs__step,
-.ide-prefs__value {
+.ide-prefs__value,
+.ide-prefs__segment {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -220,7 +277,8 @@ async function syncNow() {
 }
 
 .ide-prefs__step:hover:not(:disabled),
-.ide-prefs__value:hover:not(:disabled) {
+.ide-prefs__value:hover:not(:disabled),
+.ide-prefs__segment:hover:not(.is-active) {
   background: var(--surface-hover);
   border-color: var(--border-strong);
   color: var(--text);
@@ -233,7 +291,8 @@ async function syncNow() {
 }
 
 .ide-prefs__step:focus-visible,
-.ide-prefs__value:focus-visible {
+.ide-prefs__value:focus-visible,
+.ide-prefs__segment:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 1px;
 }
@@ -325,7 +384,8 @@ async function syncNow() {
   .ide-prefs__switch,
   .ide-prefs__switch::after,
   .ide-prefs__step,
-  .ide-prefs__value {
+  .ide-prefs__value,
+  .ide-prefs__segment {
     transition: none;
   }
 }

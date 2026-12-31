@@ -10,11 +10,16 @@ import { z } from 'zod'
 
 import { getSettingRow, setSetting } from './store.js'
 
+/** 工具卡片的默认折叠策略：仅写入/删除类展开（默认）/ 全部展开 / 全部收起 */
+export const TOOL_BLOCK_EXPAND_MODES = ['writes', 'all', 'none'] as const
+
 export const UiPrefsSchema = z.object({
   /** 控制台「终端」卡片是否列出 Agent 自动打开的终端 */
   showAgentTerminals: z.boolean(),
   /** 对话区正文字号（px）：缩放消息区，代码块与工具块一起跟着变 */
   chatFontSize: z.number().int().min(11).max(18),
+  /** 对话里工具卡片（命令 / 读文件 / 写入…）的默认展开策略 */
+  toolBlockExpand: z.enum(TOOL_BLOCK_EXPAND_MODES),
 })
 
 /** 局部更新：只带要改的字段 */
@@ -23,8 +28,15 @@ export type UiPrefsPatch = z.infer<typeof UiPrefsPatchSchema>
 
 export type UiPrefs = z.infer<typeof UiPrefsSchema>
 
-/** 首次使用（库里没有记录）时的默认值：控制台默认不显示 Agent 终端、对话字号 13px */
-export const DEFAULT_UI_PREFS: UiPrefs = { showAgentTerminals: false, chatFontSize: 13 }
+/**
+ * 首次使用（库里没有记录）时的默认值：控制台默认不显示 Agent 终端、对话字号 13px、
+ * 工具卡片只展开写入/删除类（与升级前的写死行为一致）。
+ */
+export const DEFAULT_UI_PREFS: UiPrefs = {
+  showAgentTerminals: false,
+  chatFontSize: 13,
+  toolBlockExpand: 'writes',
+}
 
 export interface UiPrefsState {
   prefs: UiPrefs

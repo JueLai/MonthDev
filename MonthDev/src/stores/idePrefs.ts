@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { getUiPrefs, saveUiPrefs, type UiPrefs } from '../api/settings'
+import { getUiPrefs, saveUiPrefs, type ToolBlockExpandMode, type UiPrefs } from '../api/settings'
 
 /**
  * IDE 界面偏好：用户习惯集中登记在这里，后续「可修改的界面配置」都往这里加字段。
@@ -21,13 +21,24 @@ export const CHAT_FONT_SIZE_MIN = 11
 export const CHAT_FONT_SIZE_MAX = 18
 export const CHAT_FONT_SIZE_DEFAULT = 13
 
+/** 工具卡片的默认折叠策略选项（顺序即界面上的展示顺序） */
+export const TOOL_BLOCK_EXPAND_OPTIONS: { value: ToolBlockExpandMode; label: string }[] = [
+  { value: 'writes', label: '仅写入类' },
+  { value: 'all', label: '全部展开' },
+  { value: 'none', label: '全部收起' },
+]
+
 /** 对话字号曾经只存 localStorage（未进界面偏好），首次读到时搬过来 */
 const LEGACY_FONT_SIZE_KEY = 'monthdev.ai.chatFontSize'
 
-/** 与后端 DEFAULT_UI_PREFS 保持一致：控制台默认不显示 Agent 终端、对话字号 13px */
+/**
+ * 与后端 DEFAULT_UI_PREFS 保持一致：控制台默认不显示 Agent 终端、对话字号 13px、
+ * 工具卡片只展开写入/删除类（与升级前的写死行为一致）。
+ */
 export const DEFAULT_IDE_PREFS: UiPrefs = {
   showAgentTerminals: false,
   chatFontSize: CHAT_FONT_SIZE_DEFAULT,
+  toolBlockExpand: 'writes',
 }
 
 /** 对话字号取整并夹到 11–18：非数字退回默认值 */
@@ -45,6 +56,13 @@ function asString(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
+/** 三选一枚举：不认识的旧值 / 脏值回退到默认的「仅写入类」 */
+function normalizeExpandMode(value: unknown): ToolBlockExpandMode {
+  return TOOL_BLOCK_EXPAND_OPTIONS.some((option) => option.value === value)
+    ? (value as ToolBlockExpandMode)
+    : DEFAULT_IDE_PREFS.toolBlockExpand
+}
+
 /** 挡掉越界值与旧数据（照 stores/nav.ts 的 normalizeWallpaper 写法） */
 function normalizePrefs(raw: unknown): UiPrefs {
   const source = (raw ?? {}) as Partial<UiPrefs>
@@ -54,6 +72,7 @@ function normalizePrefs(raw: unknown): UiPrefs {
         ? source.showAgentTerminals
         : DEFAULT_IDE_PREFS.showAgentTerminals,
     chatFontSize: clampChatFontSize(Number(source.chatFontSize)),
+    toolBlockExpand: normalizeExpandMode(source.toolBlockExpand),
   }
 }
 

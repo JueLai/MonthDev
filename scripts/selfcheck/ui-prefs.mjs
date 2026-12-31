@@ -2,10 +2,10 @@
  * 自检探针：界面偏好（IDE 配置）的 /api/settings/ui-prefs 读写语义。
  *
  * 断言五件事：
- * 1. 空库时 GET 返回默认值（控制台默认不显示 Agent 终端、对话字号 13）且 updated_at 为空串；
+ * 1. 空库时 GET 返回默认值（控制台默认不显示 Agent 终端、对话字号 13、工具卡片仅写入类展开）且 updated_at 为空串；
  * 2. PUT 局部更新只改带上的字段，返回 applied=true 与新的 updated_at；
  * 3. 未知字段被白名单丢弃，不会落库；
- * 4. 越界字号被 schema 挡成 400（不会写进库，也不会连带改掉其它字段）；
+ * 4. 越界字号 / 非法枚举值被 schema 挡成 400（不会写进库，也不会连带改掉其它字段）；
  * 5. 用过期基线（baseline 早于库里 updated_at）写入会被放弃，返回库里最新值。
  */
 
@@ -51,6 +51,9 @@ if (initial.prefs.showAgentTerminals !== false) {
 }
 if (initial.prefs.chatFontSize !== 13) {
   fail(`默认对话字号应为 13，实际 ${JSON.stringify(initial.prefs)}`)
+}
+if (initial.prefs.toolBlockExpand !== 'writes') {
+  fail(`工具卡片默认应只展开写入类（writes），实际 ${JSON.stringify(initial.prefs)}`)
 }
 
 const saved = await call('PUT', path, { patch: { showAgentTerminals: true }, updated_at: '' })
@@ -100,5 +103,41 @@ if (stale.prefs.chatFontSize !== 16) fail(`放弃后字号应为库里值 16：$
 const after = await call('GET', path)
 if (after.prefs.showAgentTerminals !== true) fail(`库里应保持 true：${JSON.stringify(after)}`)
 if (after.prefs.chatFontSize !== 16) fail(`库里字号应保持 16：${JSON.stringify(after)}`)
+if (after.prefs.toolBlockExpand !== 'writes') {
+  fail(`未改动的展开策略应保持默认 writes：${JSON.stringify(after.prefs)}`)
+}
 
-console.log('✓ ui-prefs 默认值 / 局部更新 / 白名单 / 越界拒绝 / 过期基线放弃 均符合预期')
+// 工具卡片展开策略：三选一枚举，可写到 all / none
+const expandedAll = await call('PUT', path, {
+  patch: { toolBlockExpand: 'all' },
+  updated_at: after.updated_at,
+})
+if (expandedAll.applied !== true) fail(`展开策略更新应被接受：${JSON.stringify(expandedAll)}`)
+if (expandedAll.prefs.toolBlockExpand !== 'all') {
+  fail(`展开策略应写为 all：${JSON.stringify(expandedAll.prefs)}`)
+}
+if (expandedAll.prefs.chatFontSize !== 16) {
+  fail(`只改展开策略不该动字号：${JSON.stringify(expandedAll.prefs)}`)
+}
+
+const collapsedAll = await call('PUT', path, {
+  patch: { toolBlockExpand: 'none' },
+  updated_at: expandedAll.updated_at,
+})
+if (collapsedAll.prefs.toolBlockExpand !== 'none') {
+  fail(`展开策略应写为 none：${JSON.stringify(collapsedAll.prefs)}`)
+}
+
+// 枚举之外的取值：schema 直接挡成 400，库里保持 none
+await expectRejected('PUT', path, {
+  patch: { toolBlockExpand: 'everything' },
+  updated_at: collapsedAll.updated_at,
+})
+const afterBadMode = await call('GET', path)
+if (afterBadMode.prefs.toolBlockExpand !== 'none') {
+  fail(`非法展开策略不应落库：${JSON.stringify(afterBadMode.prefs)}`)
+}
+
+console.log(
+  '✓ ui-prefs 默认值 / 局部更新 / 白名单 / 越界与非法枚举拒绝 / 过期基线放弃 均符合预期',
+)
