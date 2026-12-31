@@ -366,6 +366,11 @@ async function runChat(
         } else if (mode === 'manual' && call.name === 'run_command') {
           content = { error: '手动模式下不能直接执行命令，请使用 suggest_command' }
         } else {
+          // 命令写入终端前先告知界面，否则在输出回来前看不到正在跑什么
+          if (call.name === 'run_command') {
+            const pending = String((call.arguments ?? {}).command ?? '').trim()
+            if (pending) emit({ type: 'step_start', command: pending })
+          }
           const outcome = await executeTool(session, call, signal)
           content = outcome.result
           toolStep = outcome.step

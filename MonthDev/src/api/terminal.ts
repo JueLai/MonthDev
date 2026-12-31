@@ -92,6 +92,8 @@ export interface TerminalChatResult {
 }
 
 export type TerminalChatEvent =
+  /** 命令已写入终端，输出还没回来 */
+  | { type: 'step_start'; command: string }
   | { type: 'delta'; text: string }
   | { type: 'step'; step: TerminalChatStep }
   | { type: 'command'; command: string }

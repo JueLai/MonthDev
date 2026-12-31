@@ -185,7 +185,15 @@ export type AiChatEvent =
       context_system_tokens: number
       context_tool_tokens: number
     }
-  | { type: 'tool_start'; id: string; tool: string; title: string; summary: string }
+  | {
+      type: 'tool_start'
+      id: string
+      tool: string
+      title: string
+      summary: string
+      /** 命令类工具在执行时就带上 command 等信息，卡片不用等结束就能展开 */
+      detail?: AiToolDetail | null
+    }
   | {
       type: 'tool_end'
       id: string

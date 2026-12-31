@@ -184,7 +184,10 @@ watch(
     >
       <component :is="toolIcon(block.tool)" :size="12" class="ai-chat__tool-icon" />
       <span class="ai-chat__tool-title">{{ block.title }}</span>
-      <span class="ai-chat__tool-summary">
+      <span
+        class="ai-chat__tool-summary"
+        :title="block.state === 'running' ? block.summary : undefined"
+      >
         <template v-if="summaryView.path">
           <button
             type="button"

@@ -1,6 +1,6 @@
 # UX 反馈修改方案（4 项）
 
-> 状态：方案 1 / 4 已实施（见各节「实施进展」）
+> 状态：方案 1 / 4 / 3 已实施（见各节「实施进展」）
 > 来源：一轮 UX 反馈核实后的 4 个议题（控制台 Agent 终端 / 右键菜单统一 / 执行中指令不可见 / 命令退出策略与停止失效）
 > 相关代码：`MonthDev/src/components/control/TerminalListCard.vue`、`MonthDev/src/components/settings/SettingsPanels.vue`、`MonthDev/src/components/terminal/*`、`MonthDev/src/components/aichat/*`、`MonthDev/src/stores/idePrefs.ts`（待建）、`Backend/src/services/settings/store.ts`、`Backend/src/services/agents/chat.ts`、`Backend/src/services/terminal/agent.ts`、`Backend/src/services/terminal/session.ts`
 
@@ -126,6 +126,13 @@ items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: 
 2. `chat.ts` 的 `applyAssistantEvent` 的 `tool_start` 分支：改为 `detail: event.detail ?? null`（落库后历史消息也能展开）。
 3. 前端逻辑无需改动：`hasDetail` 已兼容，`AiChatToolBlock.vue:158-166` 的 watch 会在 `streaming` 时自动展开；可选给运行中卡片标题加 `:title` 悬浮显示完整命令。
 4. 终端 AI 面板单独一条：`Backend/src/services/terminal/agent.ts` 写命令前 emit 一个 `step_start`（带 `command`），`TerminalChatPanel.vue` 渲染「正在执行：…」。需要同步扩展 `TerminalChatEvent` 类型与 `stores/terminalChat.ts` 的 block 处理。
+
+### 实施进展（方案 3）
+
+- `Backend/src/services/agents/chat.ts`：新增 `toolStartDetail(name, args)`——`run_command`（command + cwd）、`run_in_terminal`、`send_terminal_input`（command + 已知的 terminalId）在执行中就带上 detail；`emitToolStart` 非空时一并下发，`applyAssistantEvent` 的 `tool_start` 分支改为 `detail: event.detail ?? null`（落库后历史消息也能直接展开）。
+- 前端：`api/aiChat.ts` 的 `tool_start` 事件补 `detail?: AiToolDetail | null`；`stores/aiChat.ts` 建块时带上 detail，重放幂等分支已有块只补不覆盖。`AiChatToolBlock.vue` 的 `hasDetail` 已兼容、`streaming && hasDetail` 的 watch 会自动展开，无需改；额外给摘要行加了 `:title`（仅运行中）以便看到被 80 字截断的完整命令。
+- 终端 AI 面板：`services/terminal/agent.ts` 在写入 `run_command` 前 emit `step_start`；`TerminalChatEvent` 增加 `step_start`；`stores/terminalChat.ts` 用 `pendingCommand` 跟踪“已写入但输出未回”的命令（收到同命令的 `step` / `done` / `error` / 停止时清掉），`TerminalChatPanel.vue` 渲染带 spinner 的「正在执行：…」行。
+- 本项无自检探针：两条链路的可见行为都依赖真实模型输出，影子实例跑不起对话；由 `self_check` 的 typecheck + 构建保证。
 
 ---
 

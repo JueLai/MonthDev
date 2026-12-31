@@ -417,6 +417,12 @@ onMounted(async () => {
           </template>
 
           <span v-if="message.streaming" class="term-chat__caret" aria-hidden="true" />
+          <div v-if="message.pendingCommand" class="term-chat__pending">
+            <LoaderCircle :size="11" class="term-chat__spin" />
+            <span class="term-chat__pending-cmd" :title="message.pendingCommand">
+              正在执行：{{ message.pendingCommand }}
+            </span>
+          </div>
           <p v-if="message.error" class="term-chat__error">{{ message.error }}</p>
           <p v-if="message.status === 'stopped'" class="term-chat__stopped">已停止</p>
           <div v-if="canContinue(message)" class="term-chat__continue">
@@ -856,6 +862,28 @@ onMounted(async () => {
   margin: 0;
   color: var(--text-subtle);
   font-size: 11.5px;
+}
+
+.term-chat__pending {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text-subtle);
+  font-size: 11.5px;
+}
+
+.term-chat__pending-cmd {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .term-chat__continue {

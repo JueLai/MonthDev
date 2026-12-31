@@ -29,6 +29,8 @@ export interface TerminalChatMessage {
   status?: 'done' | 'error' | 'max_steps' | 'stopped'
   /** 仅助手消息使用：本次请求允许的最大步数 */
   maxSteps?: number
+  /** 仅助手消息使用：已经写入终端但输出还没回来的命令 */
+  pendingCommand?: string
 }
 
 export interface TerminalChatSendOptions {
@@ -119,9 +121,16 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
                 message.blocks.push({ type: 'text', text: chunk })
               }
             })
+          } else if (event.type === 'step_start') {
+            const command = event.command
+            patchMessage(sessionId, id, (message) => {
+              message.pendingCommand = command
+            })
           } else if (event.type === 'step') {
             const step = event.step
             patchMessage(sessionId, id, (message) => {
+              // 输出回来了：卸下“正在执行”提示
+              if (message.pendingCommand === step.command) message.pendingCommand = ''
               message.blocks.push({ type: 'step', step })
             })
           } else if (event.type === 'command') {
@@ -143,12 +152,14 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
               message.error = result.error || ''
               message.status = result.status
               message.maxSteps = result.max_steps
+              message.pendingCommand = ''
               message.streaming = false
             })
           } else if (event.type === 'error') {
             const message = event.message
             patchMessage(sessionId, id, (item) => {
               item.error = message
+              item.pendingCommand = ''
               item.streaming = false
             })
           }
@@ -160,6 +171,7 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
         patchMessage(sessionId, id, (message) => {
           message.status = 'stopped'
           message.error = ''
+          message.pendingCommand = ''
           message.streaming = false
         })
       }
@@ -173,6 +185,7 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
         } else {
           message.error = getErrorMessage(error)
         }
+        message.pendingCommand = ''
         message.streaming = false
       })
     } finally {

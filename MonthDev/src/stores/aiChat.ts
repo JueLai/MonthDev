@@ -593,6 +593,7 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
         if (existing) {
           existing.title = event.title
           existing.summary = event.summary
+          if (event.detail) existing.detail = event.detail
           return
         }
         message.blocks.push({
@@ -602,7 +603,7 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
           title: event.title,
           summary: event.summary,
           state: 'running',
-          detail: null,
+          detail: event.detail ?? null,
           approval: null,
           question: null,
         })

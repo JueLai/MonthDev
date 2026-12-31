@@ -456,6 +456,31 @@ function toolSummary(call: ToolCall): string {
   return call.name
 }
 
+/**
+ * 工具卡片「执行中」就带上的信息：命令类工具先给出命令与工作目录，
+ * 等 tool_end 再把输出与退出码补上（否则执行中的卡片展不开，看不到正在跑什么）。
+ */
+function toolStartDetail(name: string, args: Dict): Dict | null {
+  const sessionId = String(args.session_id ?? '').trim()
+  const terminal = sessionId ? { terminalId: sessionId } : {}
+  if (name === 'run_command') {
+    return { command: String(args.command ?? ''), cwd: String(args.cwd ?? '.') }
+  }
+  if (name === 'run_in_terminal') {
+    return { command: String(args.command ?? ''), ...terminal }
+  }
+  if (name === 'send_terminal_input') {
+    const keys = Array.isArray(args.keys)
+      ? (args.keys as unknown[])
+          .map((item) => String(item))
+          .join(' ')
+          .trim()
+      : ''
+    return { command: keys, ...terminal }
+  }
+  return null
+}
+
 function approvalDetail(name: string, args: Dict): Dict {
   if (name.startsWith('apitest_')) {
     const method = String(args.method ?? '').trim().toUpperCase()
@@ -556,7 +581,7 @@ function applyAssistantEvent(blocks: Dict[], event: Dict): void {
       title: event.title,
       summary: event.summary,
       state: 'running',
-      detail: null,
+      detail: event.detail ?? null,
       approval: null,
     })
     return
@@ -1144,12 +1169,14 @@ async function runChat(options: TurnOptions): Promise<Dict> {
         })
       const emitToolStart = (call: ToolCall): void => {
         const [tool, title] = TOOL_META[call.name] ?? ['read', call.name]
+        const detail = toolStartDetail(call.name, call.arguments ?? {})
         emitEvent({
           type: 'tool_start',
           id: call.id,
           tool,
           title,
           summary: toolSummary(call),
+          ...(detail ? { detail } : {}),
         })
       }
       const emitToolEnd = (call: ToolCall, outcome: ToolOutcome): void => {
