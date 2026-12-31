@@ -40,7 +40,7 @@ const RUN_COMMAND_TOOL: Dict = {
         background: {
           type: 'boolean',
           description:
-            '常驻/长跑命令（dev server、数据库、watcher、`pg_ctl -w start`）传 true：写进终端就返回，不等它退出',
+            '常驻/长跑命令——启动后一直运行、不会自己退出的那种（看命令本身与项目代码判断，不按语言或示例去猜）——传 true：写进终端立即返回，不等它退出；之后读它的日志文件或 read_terminal 看进度',
         },
       },
       required: ['command'],
@@ -172,7 +172,7 @@ function systemPrompt(session: TerminalSession, recent: string, mode: string): s
         '3. 删除、覆盖、重启服务、改权限等危险操作，必须先向用户说明并获得同意，除非用户明确要求执行。',
         '4. 一次只执行必要的命令，命令必须适配当前 shell。',
         '5. 命令可能耗时较长时，设置更大的 wait_seconds；输出不完整就再次调用 read_terminal 查看进展。',
-        '6. 常驻/长跑命令（dev server、数据库、watcher、`pg_ctl -w start` 这类不会自己退出的）传 background: true：写进终端就返回，不要等它退出，也不要再往这个终端写别的命令。',
+        '6. 常驻/长跑命令——启动后一直运行、不会自己退出的那种（具体是哪条命令，由项目当下的代码与命令本身判断，不要按语言或示例去猜）——传 background: true：写进终端立即返回，不要等它退出，也不要再往这个终端写别的命令；之后读它的日志文件或用 read_terminal 看进度。',
         '7. 最终用中文简要说明你做了什么、结果如何，不要重复大段命令输出。',
       ]
 
