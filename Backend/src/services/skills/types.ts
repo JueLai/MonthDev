@@ -18,6 +18,10 @@ export interface SkillDef {
   tools: string[]
   /** 需要自动注入的上下文 */
   context: SkillContextType[]
+  /** 要调用的内置功能 id，取自 services/skills/actions.ts 的注册表；未登记的会被丢弃 */
+  actions: string[]
+  /** 执行动作后是否仍把消息发给模型；声明了 actions 时默认 false，否则默认 true */
+  send: boolean
   /** 技能正文（Markdown），作为执行方法注入系统提示词 */
   instructions: string
   source: SkillSource

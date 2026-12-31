@@ -727,13 +727,32 @@ const skills = computed(() => store.projectSkills(props.projectId))
 const selectedSkill = ref<AiChatSkill | null>(null)
 
 /**
- * 走真实压缩接口的技能 id。
+ * 技能声明的内置功能（frontmatter 的 `actions`）在这里派发。
  *
- * 技能本身只是一段注入提示词的文本，跑完只是多一条普通回复，历史不会变少、
- * 右下角上下文百分比也不会降；命中它时改为直接调手动压缩接口
- * （/chat/sessions/:id/compact），由后端合并历史并回写 context_summary_seq/tokens。
+ * id 的注册表在后端 `Backend/src/services/skills/actions.ts`，新增一个动作要两边都登记；
+ * 未实现（或当前前端版本还没跟上）的 id 会在执行时提示。
  */
-const COMPACT_SKILL_ID = 'compact-context'
+const SKILL_ACTION_RUNNERS: Record<string, () => void | Promise<void>> = {
+  compact_context: handleCompactContext,
+  reload_files: reloadOpenFiles,
+  new_session: startNewChat,
+}
+
+/** 按声明顺序执行技能的内置动作 */
+async function runSkillActions(ids: string[]) {
+  for (const id of ids) {
+    const run = SKILL_ACTION_RUNNERS[id]
+    if (!run) {
+      toast.error(`当前版本不支持内置动作：${id}`)
+      continue
+    }
+    try {
+      await run()
+    } catch (error) {
+      toast.error(getErrorMessage(error))
+    }
+  }
+}
 const slashOpen = ref(false)
 const slashQuery = ref('')
 const slashIndex = ref(0)
@@ -1204,6 +1223,22 @@ async function reloadChangedFiles(paths: string[]) {
   else await editorStore.reloadFiles(paths)
 }
 
+/** 内置动作 reload_files：重读磁盘上的文件并刷新文件树，跳过有未保存改动的标签 */
+async function reloadOpenFiles() {
+  if (props.scope === 'docs') {
+    const target = editorStore.docsActivePath
+    await editorStore.reloadDocsFiles(target ? [target] : [])
+    toast.success('已重读当前文档并刷新文档树')
+    return
+  }
+  const opened = editorStore.tabs.filter((tab) => !tab.fixed)
+  const dirty = opened.filter((tab) => tab.dirty).length
+  await editorStore.reloadFiles(opened.filter((tab) => !tab.dirty).map((tab) => tab.path))
+  toast.success(
+    dirty > 0 ? `已重载文件与文件树，跳过 ${dirty} 个未保存的标签` : '已重载文件与文件树',
+  )
+}
+
 function submit() {
   if (!canSend.value) return
   let text = draft.value
@@ -1220,15 +1255,18 @@ function submit() {
       }
     }
   }
-  if (skill?.id === COMPACT_SKILL_ID) {
-    // 压缩技能不发消息：清掉引用与草稿，直接跑手动压缩流程
-    void chatDraft.clear()
-    selectedSkill.value = null
-    editingMessage.value = null
-    closeMention()
-    closeSlash()
-    void handleCompactContext()
-    return
+  if (skill?.actions.length) {
+    // 动作技能：按声明的顺序执行内置功能；
+    // send 为 false（声明了 actions 时的默认值）就到此为止，不发消息、不请求模型
+    void runSkillActions(skill.actions)
+    if (!skill.send) {
+      void chatDraft.clear()
+      selectedSkill.value = null
+      editingMessage.value = null
+      closeMention()
+      closeSlash()
+      return
+    }
   }
   const activePath =
     props.scope === 'apitest'
@@ -2135,6 +2173,13 @@ onBeforeUnmount(() => {
                 <span class="ai-chat__skill-main">
                   <span class="ai-chat__skill-name">{{ skill.name }}</span>
                   <span class="ai-chat__skill-desc">{{ skill.description }}</span>
+                </span>
+                <span
+                  v-if="skill.actions.length"
+                  class="ai-chat__skill-action"
+                  :title="`调用内置功能：${skill.actions.join('、')}`"
+                >
+                  动作
                 </span>
                 <span class="ai-chat__skill-slash">/{{ skill.slash }}</span>
               </button>
@@ -3556,6 +3601,21 @@ onBeforeUnmount(() => {
 .ai-chat__mention-item.is-active .ai-chat__skill-desc {
   color: inherit;
   opacity: 0.8;
+}
+
+.ai-chat__skill-action {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface-raised, rgba(127, 127, 127, 0.16));
+  color: var(--text-subtle);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.ai-chat__mention-item.is-active .ai-chat__skill-action {
+  color: inherit;
+  background: rgba(255, 255, 255, 0.18);
 }
 
 .ai-chat__skill-slash {

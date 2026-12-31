@@ -266,6 +266,10 @@ export interface AiChatSkill {
   mode: AiChatMode
   tools: string[]
   context: string[]
+  /** 声明的内置功能 id，取自后端注册表 Backend/src/services/skills/actions.ts */
+  actions: string[]
+  /** 执行动作后是否仍把消息发给模型（声明了 actions 时后端默认 false） */
+  send: boolean
   source: 'builtin' | 'project'
 }
 

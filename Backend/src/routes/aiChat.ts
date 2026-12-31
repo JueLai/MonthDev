@@ -17,6 +17,7 @@ import { normalizeChatScope } from '../services/agents/scopes.js'
 import { previewRewind, rewindSession } from '../services/agents/rewind.js'
 import type { Dict } from '../services/agents/types.js'
 import { projectPath } from '../services/projects.js'
+import { listSkillActions } from '../services/skills/actions.js'
 import { listSkills, toSkillSummary } from '../services/skills/loader.js'
 
 const AdvancedSchema = z.object({
@@ -219,6 +220,9 @@ export async function aiChatRoutes(app: FastifyInstance): Promise<void> {
     aiModels.deleteModel(modelId)
     return reply.code(204).send()
   })
+
+  // 技能可调用的内置功能注册表：创建技能时先查这里，不要凭记忆写 id
+  app.get('/skills/actions', async () => listSkillActions())
 
   app.get('/projects/:projectId/skills', async (request) => {
     const { projectId } = request.params as { projectId: string }

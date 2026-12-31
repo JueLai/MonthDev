@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { flagValue, parseFrontmatter, stringList } from '../../lib/frontmatter.js'
 import { normalizeToolNames } from '../agents/tools.js'
+import { normalizeSkillActions } from './actions.js'
 import type { SkillContextType, SkillDef, SkillMode, SkillSource, SkillSummary } from './types.js'
 
 const BUILTIN_DIR = fileURLToPath(new URL('../../../skills', import.meta.url))
@@ -25,6 +26,7 @@ function buildSkill(text: string, fallbackId: string, source: SkillSource): Skil
   const context = stringList(meta.context).filter((item): item is SkillContextType =>
     (VALID_CONTEXTS as string[]).includes(item)
   )
+  const actions = normalizeSkillActions(stringList(meta.actions))
 
   return {
     id,
@@ -34,6 +36,9 @@ function buildSkill(text: string, fallbackId: string, source: SkillSource): Skil
     mode,
     tools: normalizeToolNames(stringList(meta.tools)),
     context,
+    actions,
+    // 声明了内置动作的技能默认只执行动作、不请求模型；显式写 send 时以它为准
+    send: meta.send === undefined ? actions.length === 0 : flagValue(meta.send),
     instructions: body,
     source,
     enabled: flagValue(meta.enabled ?? true),
@@ -99,6 +104,8 @@ export function toSkillSummary(skill: SkillDef): SkillSummary {
     mode: skill.mode,
     tools: skill.tools,
     context: skill.context,
+    actions: skill.actions,
+    send: skill.send,
     source: skill.source,
   }
 }
