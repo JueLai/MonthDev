@@ -174,8 +174,10 @@ export function streamTerminalChat(
 export interface TerminalCommandResult {
   command: string
   output: string
-  /** 等待超过最长等待，已向终端写 Ctrl+C 打断 */
-  interrupted?: boolean
+  /** 命令还在终端里跑（没回到提示符）：超时不再打断，它本来就该继续跑 */
+  still_running?: boolean
+  /** 常驻命令：写进终端就返回，没等它结束 */
+  background?: boolean
 }
 
 export function runTerminalCommand(

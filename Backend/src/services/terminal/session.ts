@@ -94,6 +94,8 @@ export class TerminalSession {
   private busyListeners = new Set<SessionBusyListener>()
   private passwordSent = false
   private promptTail = ''
+  /** 「停止」的兜底定时器：Ctrl+C 对某些程序无效，到点就强杀 Shell 下的子进程 */
+  private stopEscalation: ReturnType<typeof setTimeout> | null = null
 
   constructor(options: SessionOptions) {
     this.id = randomUUID().replace(/-/g, '')
@@ -198,6 +200,7 @@ export class TerminalSession {
   }
 
   terminate(): void {
+    this.cancelStopEscalation()
     const proc = this.proc
     if (proc) {
       // 先杀进程树：脚本会话的 npm/node 子进程挂在 PTY 下面，
@@ -331,7 +334,36 @@ export class TerminalSession {
   /** 用户在终端里手动输入：先标记为已接管，再写入。 */
   writeUser(data: string): void {
     this.touchedByUser = true
+    // 用户自己敲了新命令，说明上一次「停止」已经结束，不该再被兜底强杀
+    this.cancelStopEscalation()
     this.write(data)
+  }
+
+  /** 取消还没执行的「强杀子进程」兜底（新命令进来了、或会话要关了）。 */
+  cancelStopEscalation(): void {
+    if (!this.stopEscalation) return
+    clearTimeout(this.stopEscalation)
+    this.stopEscalation = null
+  }
+
+  /**
+   * 「停止」的兜底：Ctrl+C 对一些程序无效（自己接管了 SIGINT 的进程、
+   * pg_ctl 这类拉起子进程再等的启动器），隔一小段时间还没回到 Shell 提示符，
+   * 就强杀 Shell 下的子进程——Shell 本身保留，终端还能接着用。
+   * SSH 会话不在此列：命令跑在远端，本地只负责把 Ctrl+C 送过去。
+   */
+  scheduleStopEscalation(delayMs: number): void {
+    this.cancelStopEscalation()
+    if (this.kind === 'ssh') return
+    const timer = setTimeout(() => {
+      this.stopEscalation = null
+      if (this.state !== 'running' || !this.proc) return
+      // 已经回到提示符说明 Ctrl+C 生效了，不能连新命令一起误杀
+      if (!isAwaitingInput(this)) return
+      killChildProcesses(this.proc.pid)
+    }, delayMs)
+    timer.unref?.()
+    this.stopEscalation = timer
   }
 
   resize(rows: number, cols: number): void {
@@ -431,6 +463,44 @@ export function safeSliceStart(text: string, desired: number): number {
   return end > limit ? Math.min(end, text.length) : limit
 }
 
+/**
+ * 强杀某个进程的直接子进程（父 Shell 保留）：taskkill 带 /t 会连子进程自己的进程树一起清掉。
+ * 用于「停止」的兜底——Ctrl+C 无效时不能让命令一直挂在终端里。
+ */
+function killChildProcesses(shellPid: number | undefined): void {
+  if (!shellPid) return
+  try {
+    if (process.platform === 'win32') {
+      spawnSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `Get-CimInstance Win32_Process -Filter "ParentProcessId=${shellPid}" | ForEach-Object { & taskkill /pid $($_.ProcessId) /f /t | Out-Null }`,
+        ],
+        { windowsHide: true, stdio: 'ignore', timeout: 8_000 }
+      )
+      return
+    }
+    const listed = spawnSync('ps', ['-o', 'pid=', '--ppid', String(shellPid)], {
+      encoding: 'utf8',
+      timeout: 3_000,
+    })
+    for (const line of String(listed.stdout ?? '').split(/\r?\n/)) {
+      const pid = Number(line.trim())
+      if (!Number.isInteger(pid) || pid <= 0) continue
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch {
+        /* 子进程可能已退出 */
+      }
+    }
+  } catch {
+    /* 没有子进程，或系统命令不可用：这一次停止就只生效到 Ctrl+C 为止 */
+  }
+}
+
 export function killTree(pid: number | undefined): void {
   if (!pid) return
   try {
@@ -500,8 +570,10 @@ export interface SessionCommandResult {
   awaitingInput: boolean
   /** 等待超过 waitSeconds 仍未静默，命令可能仍在输出 */
   timedOut: boolean
-  /** 等待超过 maxWaitSeconds 仍未结束，已向 PTY 写 Ctrl+C 打断 */
-  interrupted: boolean
+  /** 命令还在终端里跑（没回到 Shell 提示符）：超时不再写 Ctrl+C，常驻进程本来就该一直跑 */
+  stillRunning: boolean
+  /** 后台命令：写进终端就交还，不等它结束（dev server、数据库、`-w` 等待型启动器） */
+  background: boolean
 }
 
 /** 常见交互按键到终端实际写入字符的映射 */
@@ -564,9 +636,16 @@ export function isAwaitingInput(session: TerminalSession): boolean {
  */
 const pendingCommands = new WeakMap<TerminalSession, number>()
 
-/** 向 PTY 写 Ctrl+C：只打断前台进程，Shell 本身保留。 */
+/** Ctrl+C 之后等多久还没回到提示符，就升级成强杀：正常程序几百毫秒就回提示符了 */
+const STOP_ESCALATE_DELAY_MS = 2_000
+
+/**
+ * 打断前台进程：先写 Ctrl+C，只打断前台进程、Shell 本身保留；
+ * 写完再挂一个兜底定时器，Ctrl+C 无效时强杀子进程，避免「长命令停不下来」。
+ */
 export function interrupt(session: TerminalSession): void {
   session.write('\x03')
+  session.scheduleStopEscalation(STOP_ESCALATE_DELAY_MS)
 }
 
 /** 记下命令起点：上一条命令还挂在终端里就沿用它的起点，否则从现在开始计时。 */
@@ -575,6 +654,14 @@ function beginCommand(session: TerminalSession): number {
   const startedAt = previous !== undefined && isAwaitingInput(session) ? previous : Date.now()
   pendingCommands.set(session, startedAt)
   return startedAt
+}
+
+/**
+ * 终端里是否还有我们写进去、尚未回到提示符的命令（常驻进程 / 交互提示 / 超时后仍在跑）。
+ * 往这种终端再写命令只会被当成那个进程的标准输入，所以写新命令前先拦住。
+ */
+export function hasRunningCommand(session: TerminalSession): boolean {
+  return pendingCommands.has(session) && isAwaitingInput(session)
 }
 
 /** 响应窗口：不超过 waitSeconds，也不超过命令最长等待的剩余时间。 */
@@ -625,22 +712,25 @@ function buildResult(
   session: TerminalSession,
   marker: number,
   quiet: boolean,
-  interrupted = false
+  background = false
 ): SessionCommandResult {
+  const running = session.state === 'running' && isAwaitingInput(session)
   return {
     output: session.readAfter(marker).replace(/^\n+|\n+$/g, ''),
     state: session.state,
     exitCode: session.exitCode,
-    // 超时说明命令仍在持续输出，不认为停在交互提示
-    awaitingInput: quiet && isAwaitingInput(session),
+    // 超时说明命令仍在持续输出，不认为停在交互提示；后台命令不算「等待输入」
+    awaitingInput: quiet && running && !background,
     timedOut: !quiet,
-    interrupted,
+    stillRunning: running,
+    background,
   }
 }
 
 /**
  * 等一次响应窗口并收尾：「静默」不等于命令结束（`Start-Sleep`、编译这类命令全程无输出），
- * 只有 Shell 回到提示符才算完。在最长等待内会继续下一轮窗口，直到回到提示符或到点 Ctrl+C。
+ * 只有 Shell 回到提示符才算完。在最长等待内会继续下一轮窗口，直到回到提示符或到点交还控制权
+ * （到点**不**写 Ctrl+C：常驻进程本来就该一直跑，用户点「停止」才真的打断）。
  */
 async function settleCommand(
   session: TerminalSession,
@@ -667,9 +757,9 @@ async function settleCommand(
       // 静默但命令还在跑：没到最长等待就再等一轮窗口
     }
     if (limit > 0 && Date.now() - startedAt >= limit * 1000) {
-      pendingCommands.delete(session)
-      interrupt(session)
-      return buildResult(session, marker, false, true)
+      // 到点只是「不再等」：常驻进程（dev server、postgres、`pg_ctl -w start`）本就该一直跑下去，
+      // 这时写 Ctrl+C 会把用户要的服务打死。启动器留在终端里，后面用停止或 read_terminal 收场。
+      return buildResult(session, marker, false)
     }
     // 窗口结束但未到最长等待：先把控制权交回去，下次轮询沿用同一个起点继续算
     if (!quiet) return buildResult(session, marker, false)
@@ -681,21 +771,29 @@ export async function runSessionCommand(
   session: TerminalSession,
   command: string,
   waitSeconds: number,
-  options: { signal?: AbortSignal; lock?: boolean; maxWaitSeconds?: number } = {}
+  options: { signal?: AbortSignal; lock?: boolean; maxWaitSeconds?: number; background?: boolean } = {}
 ): Promise<SessionCommandResult> {
   const text = (command ?? '').trim()
   if (!text) throw new HttpError(400, '命令不能为空')
   if (session.state !== 'running') throw new HttpError(409, '终端会话已结束，无法执行命令')
   // 已经按了停止：不能再往 PTY 写新命令，否则就是「停了之后又跑起来」
   if (options.signal?.aborted) throw new HttpError(409, '命令已停止')
+  const background = options.background === true
 
   const marker = session.scrollbackSize
   const lock = options.lock ?? true
   if (lock) session.setAgentBusy(true)
   const startedAt = beginCommand(session)
+  // 新命令要写了：上一次停止的兜底强杀必须作废，否则会误杀这条命令
+  session.cancelStopEscalation()
 
   try {
     session.write(`${text}\r`)
+    if (background) {
+      // 常驻进程：写进去就交还，只在 waitSeconds 内收一段启动输出，不应用到 maxWaitSeconds
+      const { quiet } = await waitForOutput(session, marker, waitSeconds, options.signal)
+      return buildResult(session, marker, quiet, true)
+    }
     return await settleCommand(session, marker, waitSeconds, startedAt, options)
   } finally {
     if (lock) session.setAgentBusy(false)
@@ -718,6 +816,7 @@ export async function sendSessionInput(
   const lock = options.lock ?? true
   if (lock) session.setAgentBusy(true)
   const startedAt = beginCommand(session)
+  session.cancelStopEscalation()
 
   try {
     session.write(data)

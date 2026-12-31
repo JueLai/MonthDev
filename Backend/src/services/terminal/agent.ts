@@ -37,6 +37,11 @@ const RUN_COMMAND_TOOL: Dict = {
           maximum: 30,
           description: '等待输出的最长时间，默认 3 秒',
         },
+        background: {
+          type: 'boolean',
+          description:
+            '常驻/长跑命令——启动后一直运行、不会自己退出的那种（看命令本身与项目代码判断，不按语言或示例去猜）——传 true：写进终端立即返回，不等它退出；之后读它的日志文件或 read_terminal 看进度',
+        },
       },
       required: ['command'],
     },
@@ -167,7 +172,8 @@ function systemPrompt(session: TerminalSession, recent: string, mode: string): s
         '3. 删除、覆盖、重启服务、改权限等危险操作，必须先向用户说明并获得同意，除非用户明确要求执行。',
         '4. 一次只执行必要的命令，命令必须适配当前 shell。',
         '5. 命令可能耗时较长时，设置更大的 wait_seconds；输出不完整就再次调用 read_terminal 查看进展。',
-        '6. 最终用中文简要说明你做了什么、结果如何，不要重复大段命令输出。',
+        '6. 常驻/长跑命令——启动后一直运行、不会自己退出的那种（具体是哪条命令，由项目当下的代码与命令本身判断，不要按语言或示例去猜）——传 background: true：写进终端立即返回，不要等它退出，也不要再往这个终端写别的命令；之后读它的日志文件或用 read_terminal 看进度。',
+        '7. 最终用中文简要说明你做了什么、结果如何，不要重复大段命令输出。',
       ]
 
   const rendered = renderPrompt(
@@ -199,7 +205,7 @@ async function runCommand(
   session: TerminalSession,
   command: string,
   waitSeconds: number,
-  options: { signal?: AbortSignal; maxWaitSeconds?: number } = {}
+  options: { signal?: AbortSignal; maxWaitSeconds?: number; background?: boolean } = {}
 ): Promise<Dict> {
   const text = (command ?? '').trim()
   if (!text) return { error: '命令不能为空' }
@@ -207,17 +213,20 @@ async function runCommand(
   if (verdict.decision === 'deny') {
     return { error: `命令被策略禁止：${verdict.reason}` }
   }
+  const background = options.background === true
 
   try {
     const result = await runSessionCommand(session, text, waitSeconds, {
       signal: options.signal,
-      maxWaitSeconds: options.maxWaitSeconds ?? settings.agentCommandTimeout,
+      background,
+      ...(background ? {} : { maxWaitSeconds: options.maxWaitSeconds ?? settings.agentCommandTimeout }),
     })
     return {
       command: text,
       output: result.output.slice(0, MAX_OUTPUT),
       truncated: result.output.length > MAX_OUTPUT,
-      ...(result.interrupted ? { interrupted: true } : {}),
+      ...(result.stillRunning ? { still_running: true } : {}),
+      ...(result.background ? { background: true } : {}),
     }
   } catch (error) {
     return {
@@ -262,11 +271,16 @@ async function executeTool(
   if (call.name === 'run_command') {
     const command = String(args.command ?? '')
     const started = Date.now()
-    const result = await runCommand(session, command, Number(args.wait_seconds ?? 3), { signal })
+    const result = await runCommand(session, command, Number(args.wait_seconds ?? 3), {
+      signal,
+      background: args.background === true,
+    })
     const step = {
       command,
       output: String(result.output ?? result.error ?? ''),
-      error: String(result.error ?? (result.interrupted ? '等待超过最长等待，已发送 Ctrl+C 打断' : '')),
+      error: String(
+        result.error ?? (result.still_running && !result.background ? '等待超过最长等待，命令仍在终端里运行' : '')
+      ),
       duration_ms: Date.now() - started,
     }
     return { result, step }
@@ -441,7 +455,8 @@ export async function runOnce(
   session: TerminalSession,
   command: string,
   waitSeconds = 5,
-  maxWaitSeconds?: number
+  maxWaitSeconds?: number,
+  background = false
 ): Promise<Dict> {
   const text = (command ?? '').trim()
   if (!text) throw new HttpError(400, '命令不能为空')
@@ -451,12 +466,13 @@ export async function runOnce(
 
   busySessions.add(session.id)
   try {
-    const result = await runCommand(session, text, waitSeconds, { maxWaitSeconds })
+    const result = await runCommand(session, text, waitSeconds, { maxWaitSeconds, background })
     if (result.error) throw new HttpError(409, String(result.error))
     return {
       command: text,
       output: String(result.output ?? ''),
-      interrupted: Boolean(result.interrupted),
+      still_running: Boolean(result.still_running),
+      background: Boolean(result.background),
     }
   } finally {
     busySessions.delete(session.id)

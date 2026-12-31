@@ -6,6 +6,10 @@ export interface SelfStatus {
   project_id: string
   /** 已排定（含排队中）的后端重启：前端据此显示遮罩，直到后端重新就绪 */
   restart_pending?: boolean
+  /** 重启走到哪一步：排队等 Agent 结束 / 已开始重建 */
+  restart_stage?: 'idle' | 'waiting' | 'restarting'
+  /** 排队时在阻挡重启的 Agent 名称（仅 waiting 阶段有值） */
+  blocking?: string[]
 }
 
 export function fetchSelfStatus(): Promise<SelfStatus> {

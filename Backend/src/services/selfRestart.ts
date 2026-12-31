@@ -24,6 +24,8 @@ const LEGACY_RESUME_KEY = 'self.restart_resume'
 const RESUME_TTL_MS = 10 * 60_000
 /** 排队等其它 Agent 结束时的轮询间隔。 */
 const DEFER_POLL_MS = 2_000
+/** 给「其它 Agent」的宽限：这么久还没结束就不再等，别的项目的长任务不该拖住重启。 */
+const DEFER_OTHERS_GRACE_MS = 15_000
 /** 排队期间刷新续接请求时间戳的间隔，避免长时间等待后记录过期。 */
 const DEFER_TOUCH_MS = 30_000
 /** 排队等待的上限：其它 Agent 一直不结束（例如卡在等用户审批）时，到点仍然重启。 */
@@ -137,6 +139,23 @@ export function listRunningAgents(options: { excludeSessionId?: string } = {}): 
 
 let restartTimer: NodeJS.Timeout | null = null
 let deferTimer: NodeJS.Timeout | null = null
+/** 排队期间真正在挡重启的 Agent：供界面显示「在等谁」，也是给用户的解释。 */
+let deferBlocking: RunningAgent[] = []
+
+export type RestartStage = 'idle' | 'waiting' | 'restarting'
+
+export interface RestartState {
+  stage: RestartStage
+  /** waiting 阶段在阻挡重启的 Agent；其它阶段为空 */
+  blocking: RunningAgent[]
+}
+
+/** 重启走到哪一步了：没排定 / 还在等 Agent 结束 / 已经开始重建。 */
+export function restartState(): RestartState {
+  if (restartTimer) return { stage: 'restarting', blocking: [] }
+  if (deferTimer) return { stage: 'waiting', blocking: deferBlocking }
+  return { stage: 'idle', blocking: [] }
+}
 
 /** 是否已经排定了重启（含正在排队等其它 Agent 结束的情况）。 */
 export function isRestartScheduled(): boolean {
@@ -150,6 +169,7 @@ export function scheduleSelfRestart(delayMs = 150): void {
     clearInterval(deferTimer)
     deferTimer = null
   }
+  deferBlocking = []
   touchPendingResumes()
   restartTimer = setTimeout(() => {
     process.send?.({ type: 'restart' })
@@ -157,31 +177,52 @@ export function scheduleSelfRestart(delayMs = 150): void {
   }, delayMs)
 }
 
+export interface DeferredRestartOptions {
+  /** 发起重启的会话：它自己这一轮必须写完再重启，否则落库的是半截回答 */
+  selfSessionId?: string
+  /** 是否给其它 Agent 宽限（默认给，最多 DEFER_OTHERS_GRACE_MS）；false 表示只等发起方自己 */
+  waitForOthers?: boolean
+}
+
 /**
- * 排队等待重启：轮询到没有任何 Agent 在运行时再真正排定重启。
- * 包括发起方自己这一轮回答——必须等它把回答写完（否则落库的就是半截消息），
- * 再去重建进程。每个节拍刷新一次续接请求的时间戳；超过等待上限仍不空闲就强制重启。
+ * 排队等待重启。只死等两件事：
+ * - 发起方自己这一轮回答（不能把刚落库的回答截成半截）；
+ * - 其它 Agent 的一小段宽限（DEFER_OTHERS_GRACE_MS），超时后直接重启。
+ * 别的项目、别的会话跑着长任务，不该让 MonthDev 的重启无限期挂着。
+ * 每个节拍刷新一次续接请求的时间戳；发起方自己卡住（如等用户审批）超过上限也强制重启。
  */
-export function scheduleDeferredRestart(): void {
+export function scheduleDeferredRestart(options: DeferredRestartOptions = {}): void {
   if (restartTimer || deferTimer) return
+  const selfSessionId = options.selfSessionId ?? ''
+  const waitForOthers = options.waitForOthers ?? true
   const startedAt = Date.now()
   let lastTouch = startedAt
-  deferTimer = setInterval(() => {
+  const tick = (): void => {
     if (restartTimer) return
+    const now = Date.now()
     const running = listRunningAgents()
-    if (!running.length) {
+    const own = selfSessionId
+      ? running.filter((item) => item.kind === 'chat' && item.id === selfSessionId)
+      : []
+    const others = running.filter((item) => !own.includes(item))
+    const othersStillWaited = waitForOthers && now - startedAt < DEFER_OTHERS_GRACE_MS
+    const blocking = [...own, ...(othersStillWaited ? others : [])]
+    deferBlocking = blocking
+    if (!blocking.length) {
       scheduleSelfRestart(600)
       return
     }
-    const now = Date.now()
     if (now - lastTouch >= DEFER_TOUCH_MS) {
       lastTouch = now
       touchPendingResumes()
     }
     if (now - startedAt >= DEFER_MAX_WAIT_MS) {
-      // 其它 Agent 迟迟不结束（例如卡在等用户审批）：到点强制重启，避免重启请求被无限拖延
+      // 发起方那一轮迟迟不结束（例如卡在等用户审批）：到点强制重启
       scheduleSelfRestart(600)
     }
-  }, DEFER_POLL_MS)
+  }
+  deferTimer = setInterval(tick, DEFER_POLL_MS)
   deferTimer.unref?.()
+  // 先算一次，状态查询立刻就能看到是谁在挡着
+  tick()
 }

@@ -194,7 +194,7 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'run_in_terminal',
       description:
-        'Write a command into an existing Agent terminal and wait for its output. Check the returned awaiting_input field: if true, the program is waiting for interactive input (e.g. npm create vue prompts), do NOT call run_in_terminal again; use read_terminal to view the prompt and send_terminal_input to answer keys or text. If timed_out is true, the command is still producing output; use read_terminal to check progress.',
+        'Write a command into an existing Agent terminal and wait for its output. Check the returned awaiting_input field: if true, the program is waiting for interactive input (e.g. npm create vue prompts), do NOT call run_in_terminal again; use read_terminal to view the prompt and send_terminal_input to answer keys or text. If timed_out or still_running is true, the command is still running in that terminal (long build, resident service): the wait is over without killing it, keep using read_terminal to check progress, and do NOT write another command into the same terminal - create a new terminal instead. For a resident / long-running command - one that starts up and keeps running instead of exiting on its own (decide from the actual command and the project code, not from a fixed list of tools/languages) - pass background: true so it returns right after writing instead of waiting for the command to finish; then poll its progress with read_terminal or the log file it writes.',
       parameters: {
         type: 'object',
         properties: {
@@ -205,6 +205,11 @@ export const TOOL_DEFS: Dict[] = [
             minimum: 1,
             maximum: 30,
             description: 'Maximum seconds to wait for output, default 5',
+          },
+          background: {
+            type: 'boolean',
+            description:
+              'Write the command and return right away without waiting for it to exit. Use for a resident / long-running command - one that keeps running instead of exiting on its own (judge from the actual command and the project code, not from a fixed list of tools/languages): it is expected to keep running, so never wait for it to finish. The command stays in that terminal; poll its progress with read_terminal or the log file it writes, and create a new terminal for other commands.',
           },
         },
         required: ['session_id', 'command'],
@@ -479,7 +484,7 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'restart_backend',
       description:
-        'Rebuild and restart the running MonthDev backend (self-hosted supervised mode only, i.e. started by start-self.bat). The restart is always queued: it fires by itself once every running agent (including this very turn) has finished, so your reply is NOT cut off; therefore right after calling it, write your conclusion and end the turn without any further tool calls. Once the backend is back up it automatically sends `resume_prompt` back to you in the same session so you can continue. Call it right after self_check passes for Backend changes instead of asking the user to restart manually. Only call it when Backend/src actually changed in this turn (or holds uncommitted changes): for read-only work or when merely reviewing already-committed code, self_check alone is enough - an unneeded restart rebuilds Backend/dist and interrupts running turns and Agent terminals. Do not call it twice for the same change. If other agents (other chat sessions, terminal AI, task agents) are still running, they are waited for as well; your resume_prompt is stored either way, and several sessions asking for a restart are all resumed after the restart.',
+        'Rebuild and restart the running MonthDev backend (self-hosted supervised mode only, i.e. started by start-self.bat). The restart is always queued: it fires by itself once this very turn has finished, so your reply is NOT cut off; therefore right after calling it, write your conclusion and end the turn without any further tool calls. Once the backend is back up it automatically sends `resume_prompt` back to you in the same session so you can continue. Call it right after self_check passes for Backend changes instead of asking the user to restart manually. Only call it when Backend/src actually changed in this turn (or holds uncommitted changes): for read-only work or when merely reviewing already-committed code, self_check alone is enough - an unneeded restart rebuilds Backend/dist and interrupts running turns and Agent terminals. Do not call it twice for the same change. Other agents (other chat sessions, terminal AI, task agents, in any project) get at most a 15s grace period and never block the restart forever; your resume_prompt is stored either way, and several sessions asking for a restart are all resumed after the restart.',
       parameters: {
         type: 'object',
         properties: {
@@ -487,6 +492,11 @@ export const TOOL_DEFS: Dict[] = [
             type: 'string',
             description:
               'Message automatically sent back to you after the restart, e.g. what to verify or do next. Defaults to continuing the interrupted work.',
+          },
+          wait_for_others: {
+            type: 'boolean',
+            description:
+              'Whether to still give other running agents the 15s grace period (default true). Set false to restart as soon as this turn ends, without waiting for anyone else.',
           },
         },
         required: [],

@@ -27,7 +27,12 @@ import {
   scheduleDeferredRestart,
 } from '../selfRestart.js'
 import * as terminalService from '../terminal/index.js'
-import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
+import {
+  hasRunningCommand,
+  isAwaitingInput,
+  runSessionCommand,
+  sendSessionInput,
+} from '../terminal/session.js'
 import { webFetch, webSearch } from './web.js'
 import { runApiTestTool } from './toolsApiTest.js'
 import { checkCommandPolicy } from './commandPolicy.js'
@@ -1018,11 +1023,18 @@ export async function executeTool(
       const verdict = checkCommandPolicy(command, { projectId: ctx.project_id })
       if (verdict.decision === 'deny') throw new ToolError(`命令被策略禁止：${verdict.reason}`)
       const waitSeconds = Math.max(1, Math.min(Number(args.wait_seconds ?? 0) || 5, 30))
+      const background = args.background === true
+      if (hasRunningCommand(session)) {
+        throw new ToolError(
+          '这个终端里有命令还在跑（或停在交互提示）：先用 read_terminal 查看，交互提示用 send_terminal_input 回答，要执行新命令请用 create_terminal 新建终端'
+        )
+      }
       let result: Awaited<ReturnType<typeof runSessionCommand>>
       try {
         result = await runSessionCommand(session, command, waitSeconds, {
           signal: ctx.signal,
-          maxWaitSeconds: settings.agentCommandTimeout,
+          background,
+          ...(background ? {} : { maxWaitSeconds: settings.agentCommandTimeout }),
         })
       } catch (error) {
         throw new ToolError((error as Error).message)
@@ -1042,12 +1054,13 @@ export async function executeTool(
           exit_code: result.exitCode,
           awaiting_input: result.awaitingInput,
           timed_out: result.timedOut,
-          interrupted: result.interrupted,
+          still_running: result.stillRunning,
+          background: result.background,
           output: clipped,
         },
         tool,
         title,
-        summary: `${command.slice(0, 80)}${result.awaitingInput ? ' · 等待输入' : ''}${result.interrupted ? ' · 已中断' : ''}`,
+        summary: `${command.slice(0, 80)}${result.background ? ' · 后台常驻' : result.stillRunning ? ' · 仍在运行' : ''}${result.awaitingInput ? ' · 等待输入' : ''}`,
         detail: {
           terminalId: session.id,
           command,
@@ -1095,12 +1108,12 @@ export async function executeTool(
           exit_code: result.exitCode,
           awaiting_input: result.awaitingInput,
           timed_out: result.timedOut,
-          interrupted: result.interrupted,
+          still_running: result.stillRunning,
           output: clipped,
         },
         tool,
         title,
-        summary: `${preview}${result.awaitingInput ? ' · 等待输入' : ''}${result.interrupted ? ' · 已中断' : ''}`,
+        summary: `${preview}${result.awaitingInput ? ' · 等待输入' : result.stillRunning ? ' · 仍在运行' : ''}`,
         detail: {
           terminalId: session.id,
           output: clipped ? textLines(clipped, 200) : [],
@@ -1479,9 +1492,11 @@ export async function executeTool(
       })
 
       // 一律先排队：重启会杀掉当前进程，包括发起方自己这一轮回答，
-      // 等所有轮次（含本轮）结束后再真正重启，才不会把刚写到一半的回答截成半截消息。
-      const blocking = listRunningAgents({ excludeSessionId: sessionId })
-      scheduleDeferredRestart()
+      // 等「本轮回答写完」再真正重启，才不会把刚写到一半的回答截成半截消息。
+      // 其它 Agent 只给一小段宽限（不等 wait_for_others=false），别的项目的长任务不该拖住重启。
+      const waitForOthers = args.wait_for_others !== false
+      const blocking = waitForOthers ? listRunningAgents({ excludeSessionId: sessionId }) : []
+      scheduleDeferredRestart({ selfSessionId: sessionId, waitForOthers })
       return toolOutcome({
         result: {
           ok: true,
@@ -1492,7 +1507,7 @@ export async function executeTool(
         tool,
         title,
         summary: blocking.length
-          ? `已排队：${blocking.length} 个 Agent 正在运行，全部结束后自动重启`
+          ? `已排队：本轮结束后重启（其它 ${blocking.length} 个 Agent 最多再等 15 秒）`
           : '已排队：本轮回答结束后自动重启',
         detail: {
           output: [
@@ -1500,9 +1515,10 @@ export async function executeTool(
               ? [
                   '当前还有其它 Agent 在运行，现在重启会把它们正在干的话打断：',
                   ...blocking.map((item) => `- ${item.label}`),
+                  '它们最多再等 15 秒；还不结束就照样重启（别的项目的长任务不能拖住重启）。',
                 ]
               : []),
-            '本次重启请求已排队（续接消息已落库）：会等所有正在进行的回答（包括本轮）都结束后，',
+            '本次重启请求已排队（续接消息已落库）：会等本轮回答写完，',
             '自动重新 typecheck + build 并拉起后端，之后自动在对应会话发送续接消息。',
             '本轮不需要再调一次 restart_backend，也不要再发起新的工具调用：',
             '请立即把结论写清楚并结束本轮，让重启尽快开始。',
