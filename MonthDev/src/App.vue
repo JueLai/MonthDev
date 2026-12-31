@@ -3,6 +3,7 @@ import { onErrorCaptured, ref } from 'vue'
 import UiBackendRestartOverlay from './components/ui/UiBackendRestartOverlay.vue'
 import UiMermaidPreview from './components/ui/UiMermaidPreview.vue'
 import UiToastHost from './components/ui/UiToastHost.vue'
+import UiTextEditMenu from './components/ui/UiTextEditMenu.vue'
 import { getErrorMessage } from './api/client'
 
 /**
@@ -43,6 +44,7 @@ function reload() {
   </div>
   <RouterView v-else />
   <UiToastHost />
+  <UiTextEditMenu />
   <UiMermaidPreview />
   <UiBackendRestartOverlay />
 </template>

@@ -128,6 +128,19 @@ items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: 
   - 复制走 `navigator.clipboard`，非安全上下文回退 `execCommand('copy')`（复用各自文件里的复制提示 toast）。
 - 本项无自检探针（菜单交互无法在影子实例里断言），由 `self_check` 的 typecheck + 构建保证；交互需手测。
 
+#### 修订（用户验收反馈）
+
+首轮验收发现三类问题，已收口：
+
+1. **同时出现多个菜单**：`UiContextMenu` 换成模块级单例——用一个 `<script lang="ts">` 块存 `openMenu` 引用，任何实例变成可见时先关掉上一个，同时只存在一个菜单（每处菜单之前只知道自己的开关状态）。
+2. **多处区域右键仍是原生菜单**：新增 `MonthDev/src/utils/globalContextMenu.ts`，`installGlobalContextMenu()` 在 `main.ts` 里装到 window 的**捕获阶段**，统一 `preventDefault()`，浏览器原生菜单全站不再出现（终端画布、目录树、对话框外部、面板背景等没自定义菜单的地方现在静默）；**唯一放行** `.monaco-editor`（它自带一整套右键菜单）。
+3. **输入框、顶栏导航没有拦截**：
+   - 右键落在 `input` / `textarea` / `contenteditable` 上时弹全局编辑菜单 `UiTextEditMenu.vue`（挂在 `App.vue`）：撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选；条目上 `@mousedown.prevent` 保住输入框焦点与选区（否则点菜单会把焦点抢走，`execCommand` 失效）；粘贴在 `execCommand('paste')` 被禁时退回 `navigator.clipboard.readText()` + `setRangeText` + 手动派发 `input`（v-model 同步）。
+   - 例外：`.xterm` 内部的隐藏输入框不算输入框——xterm 的 `rightClickHandler` 会把它连同 20x20 尺寸挪到光标下，否则第二次右键终端会变成编辑菜单。
+   - `WorkBenchView.vue` 顶栏 5 个模块标签加 `@contextmenu.prevent`，菜单 = 切换到该模块（当前模块置灰） / 退出项目。
+   - `TerminalView.vue` 画布右键拦截从 `.terminal-pane__host` 上移到 `.terminal-pane`，工具条 / 只读遮罩 / 状态条上右键也能弹出终端菜单。
+   - 聊天面板消息区的「空白处保留原生菜单」注释同步改为静默。
+
 ---
 
 ## 方案 3：执行中的指令不可见

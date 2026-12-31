@@ -1,3 +1,11 @@
+<script lang="ts">
+/**
+ * 全局唯一：同一时刻只允许一个右键菜单存在。
+ * 任何一处打开新菜单时，先把上一个菜单实例关掉（否则右键另一处会同时看到两个菜单）。
+ */
+let openMenu: { close: () => void } | null = null
+</script>
+
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Check } from 'lucide-vue-next'
@@ -23,6 +31,22 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'select', key: string): void
 }>()
+
+const instance = { close: () => emit('close') }
+
+/** 打开自己时关掉别的菜单；关闭时只清理自己的登记 */
+watch(
+  () => props.visible,
+  (visible) => {
+    if (visible) {
+      if (openMenu && openMenu !== instance) openMenu.close()
+      openMenu = instance
+    } else if (openMenu === instance) {
+      openMenu = null
+    }
+  },
+  { immediate: true },
+)
 
 /** 菜单与视口边缘的最小距离 */
 const VIEWPORT_PADDING = 8
@@ -102,6 +126,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (openMenu === instance) openMenu = null
   window.removeEventListener('click', handleWindowClick)
   window.removeEventListener('resize', handleWindowResize)
   window.removeEventListener('scroll', handleScroll, true)
@@ -130,6 +155,7 @@ onBeforeUnmount(() => {
             :class="{ 'is-danger': entry.danger }"
             role="menuitem"
             :disabled="entry.disabled"
+            @mousedown.prevent
             @click="select(entry.key)"
           >
             <component :is="entry.icon" v-if="entry.icon" :size="13" class="ui-menu__icon" />

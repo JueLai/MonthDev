@@ -1439,7 +1439,7 @@ function messagePlainText(message: AiChatMessage): string {
   return (body || message.text).trim()
 }
 
-/** 右键落在消息正文上才接管，空白处保留浏览器原生菜单 */
+/** 右键落在消息正文上才接管；空白处不弹菜单（原生菜单由全局拦截抑制） */
 function openMessageMenu(event: MouseEvent) {
   const holder = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-msg-id]')
   const messageId = holder?.dataset.msgId

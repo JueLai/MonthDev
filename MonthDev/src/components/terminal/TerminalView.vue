@@ -403,12 +403,9 @@ onBeforeUnmount(() => {
     class="terminal-pane"
     :class="{ 'has-status': finished }"
     :style="{ background: theme.background }"
+    @contextmenu.prevent="openCanvasMenu"
   >
-    <div
-      ref="host"
-      class="terminal-pane__host"
-      @contextmenu.prevent="openCanvasMenu"
-    />
+    <div ref="host" class="terminal-pane__host" />
     <div class="terminal-pane__tools">
       <button
         type="button"
