@@ -44,6 +44,8 @@ const ChatSchema = z.object({
 const RunCommandSchema = z.object({
   command: z.string().min(1).max(4_000),
   wait_seconds: z.number().int().min(1).max(30).default(5),
+  /** 命令最长等待（秒）：到点写 Ctrl+C 打断，缺省取 AGENT_COMMAND_TIMEOUT */
+  max_wait_seconds: z.number().int().min(1).max(600).optional(),
 })
 
 /** 取作用域：项目终端取路由里的 projectId，独立终端为空串。 */
@@ -148,7 +150,16 @@ export async function terminalRoutes(app: FastifyInstance): Promise<void> {
       const { projectId, sessionId } = scopeOf(request)
       const session = service.requireSession(projectId, sessionId)
       const body = parseBody(RunCommandSchema, request.body ?? {})
-      return agent.runOnce(session, body.command, body.wait_seconds)
+      return agent.runOnce(session, body.command, body.wait_seconds, body.max_wait_seconds)
+    })
+
+    // 「停止」只打断本轮对话与前台进程（abort 推理 + 向 PTY 写 Ctrl+C），终端本身保留
+    app.post(`${prefix}/sessions/:sessionId/chat/stop`, async (request, reply) => {
+      const { projectId, sessionId } = scopeOf(request)
+      service.requireSession(projectId, sessionId)
+      agent.abort(sessionId)
+      service.interruptSession(projectId, sessionId)
+      return reply.code(204).send()
     })
 
     app.delete(`${prefix}/sessions/:sessionId/chat`, async (request, reply) => {

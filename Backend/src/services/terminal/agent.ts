@@ -104,6 +104,8 @@ const MANUAL_TOOL_DEFS: Dict[] = [SUGGEST_COMMAND_TOOL, READ_TERMINAL_TOOL, LIST
 const historyBySession = new Map<string, Dict[]>()
 /** 同一会话同时只允许一个 AI 请求。 */
 const busySessions = new Set<string>()
+/** 每个会话当前轮次的 controller：「停止」时用它打断推理与等待。 */
+const activeRuns = new Map<string, AbortController>()
 
 export function reset(sessionId: string): void {
   historyBySession.delete(sessionId)
@@ -112,6 +114,19 @@ export function reset(sessionId: string): void {
 export function forget(sessionId: string): void {
   reset(sessionId)
   busySessions.delete(sessionId)
+  activeRuns.get(sessionId)?.abort()
+  activeRuns.delete(sessionId)
+}
+
+/**
+ * 中断当前轮次：只断开模型推理与命令等待，不关闭终端。
+ * 返回是否真有一轮在跑（没有时端点仍返回成功，保持幂等）。
+ */
+export function abort(sessionId: string): boolean {
+  const controller = activeRuns.get(sessionId)
+  if (!controller) return false
+  controller.abort()
+  return true
 }
 
 /** 当前正在请求 AI 的终端会话：供自举重启前判断是不是还有终端 AI 在跑。 */
@@ -183,7 +198,8 @@ function systemPrompt(session: TerminalSession, recent: string, mode: string): s
 async function runCommand(
   session: TerminalSession,
   command: string,
-  waitSeconds: number
+  waitSeconds: number,
+  options: { signal?: AbortSignal; maxWaitSeconds?: number } = {}
 ): Promise<Dict> {
   const text = (command ?? '').trim()
   if (!text) return { error: '命令不能为空' }
@@ -193,11 +209,15 @@ async function runCommand(
   }
 
   try {
-    const result = await runSessionCommand(session, text, waitSeconds)
+    const result = await runSessionCommand(session, text, waitSeconds, {
+      signal: options.signal,
+      maxWaitSeconds: options.maxWaitSeconds ?? settings.agentCommandTimeout,
+    })
     return {
       command: text,
       output: result.output.slice(0, MAX_OUTPUT),
       truncated: result.output.length > MAX_OUTPUT,
+      ...(result.interrupted ? { interrupted: true } : {}),
     }
   } catch (error) {
     return {
@@ -235,17 +255,18 @@ async function listRemoteFiles(session: TerminalSession, remotePath: string): Pr
 
 async function executeTool(
   session: TerminalSession,
-  call: ToolCall
+  call: ToolCall,
+  signal?: AbortSignal
 ): Promise<{ result: Dict; step: Dict | null }> {
   const args = call.arguments ?? {}
   if (call.name === 'run_command') {
     const command = String(args.command ?? '')
     const started = Date.now()
-    const result = await runCommand(session, command, Number(args.wait_seconds ?? 3))
+    const result = await runCommand(session, command, Number(args.wait_seconds ?? 3), { signal })
     const step = {
       command,
       output: String(result.output ?? result.error ?? ''),
-      error: String(result.error ?? ''),
+      error: String(result.error ?? (result.interrupted ? '等待超过最长等待，已发送 Ctrl+C 打断' : '')),
       duration_ms: Date.now() - started,
     }
     return { result, step }
@@ -303,6 +324,11 @@ async function runChat(
   try {
     let finished = false
     for (let step = 0; step < maxSteps; step += 1) {
+      if (signal.aborted) {
+        status = 'stopped'
+        finished = true
+        break
+      }
       if (Date.now() > deadline) {
         status = 'max_steps'
         error = '处理超时，请缩小指令范围'
@@ -310,7 +336,7 @@ async function runChat(
         break
       }
 
-      const result = await provider.streamComplete(messages, pushDelta)
+      const result = await provider.streamComplete(messages, pushDelta, signal)
       tokensIn += result.input_tokens
       tokensOut += result.output_tokens
       if (result.content) reply = result.content
@@ -340,7 +366,7 @@ async function runChat(
         } else if (mode === 'manual' && call.name === 'run_command') {
           content = { error: '手动模式下不能直接执行命令，请使用 suggest_command' }
         } else {
-          const outcome = await executeTool(session, call)
+          const outcome = await executeTool(session, call, signal)
           content = outcome.result
           toolStep = outcome.step
           if (toolStep) {
@@ -363,11 +389,16 @@ async function runChat(
     }
   } catch (caught) {
     if (caught instanceof AgentConfigError) throw caught
-    status = 'error'
-    error = `AI 调用失败：${(caught as Error).message}`
+    if (signal.aborted) {
+      status = 'stopped'
+      error = ''
+    } else {
+      status = 'error'
+      error = `AI 调用失败：${(caught as Error).message}`
+    }
   }
 
-  if (!reply && !error) {
+  if (!reply && !error && status !== 'stopped') {
     status = 'error'
     error = 'AI 没有返回内容'
   }
@@ -386,7 +417,7 @@ async function runChat(
     commands,
     mode,
     status,
-    error,
+    error: status === 'stopped' ? '' : error,
     /** 本次请求允许的最大步数，界面上在达到上限时提示用 */
     max_steps: maxSteps,
     tokens_in: tokensIn,
@@ -398,7 +429,8 @@ async function runChat(
 export async function runOnce(
   session: TerminalSession,
   command: string,
-  waitSeconds = 5
+  waitSeconds = 5,
+  maxWaitSeconds?: number
 ): Promise<Dict> {
   const text = (command ?? '').trim()
   if (!text) throw new HttpError(400, '命令不能为空')
@@ -408,9 +440,13 @@ export async function runOnce(
 
   busySessions.add(session.id)
   try {
-    const result = await runCommand(session, text, waitSeconds)
+    const result = await runCommand(session, text, waitSeconds, { maxWaitSeconds })
     if (result.error) throw new HttpError(409, String(result.error))
-    return { command: text, output: String(result.output ?? '') }
+    return {
+      command: text,
+      output: String(result.output ?? ''),
+      interrupted: Boolean(result.interrupted),
+    }
   } finally {
     busySessions.delete(session.id)
   }
@@ -479,6 +515,7 @@ async function* stream(
   const controller = new AbortController()
   const onAbort = (): void => controller.abort()
   external?.addEventListener('abort', onAbort, { once: true })
+  activeRuns.set(session.id, controller)
 
   const queue = new AsyncQueue<Dict | null>()
   const emit = (event: Dict | null): void => {
@@ -517,6 +554,7 @@ async function* stream(
     }
   } finally {
     controller.abort()
+    if (activeRuns.get(session.id) === controller) activeRuns.delete(session.id)
     external?.removeEventListener('abort', onAbort)
     busySessions.delete(session.id)
   }

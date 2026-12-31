@@ -1022,6 +1022,7 @@ export async function executeTool(
       try {
         result = await runSessionCommand(session, command, waitSeconds, {
           signal: ctx.signal,
+          maxWaitSeconds: settings.agentCommandTimeout,
         })
       } catch (error) {
         throw new ToolError((error as Error).message)
@@ -1041,11 +1042,12 @@ export async function executeTool(
           exit_code: result.exitCode,
           awaiting_input: result.awaitingInput,
           timed_out: result.timedOut,
+          interrupted: result.interrupted,
           output: clipped,
         },
         tool,
         title,
-        summary: `${command.slice(0, 80)}${result.awaitingInput ? ' · 等待输入' : ''}`,
+        summary: `${command.slice(0, 80)}${result.awaitingInput ? ' · 等待输入' : ''}${result.interrupted ? ' · 已中断' : ''}`,
         detail: {
           terminalId: session.id,
           command,
@@ -1072,7 +1074,10 @@ export async function executeTool(
       const waitSeconds = Math.max(1, Math.min(Number(args.wait_seconds ?? 0) || 5, 30))
       let result: Awaited<ReturnType<typeof sendSessionInput>>
       try {
-        result = await sendSessionInput(session, keys, waitSeconds, { signal: ctx.signal })
+        result = await sendSessionInput(session, keys, waitSeconds, {
+          signal: ctx.signal,
+          maxWaitSeconds: settings.agentCommandTimeout,
+        })
       } catch (error) {
         throw new ToolError((error as Error).message)
       }
@@ -1090,11 +1095,12 @@ export async function executeTool(
           exit_code: result.exitCode,
           awaiting_input: result.awaitingInput,
           timed_out: result.timedOut,
+          interrupted: result.interrupted,
           output: clipped,
         },
         tool,
         title,
-        summary: `${preview}${result.awaitingInput ? ' · 等待输入' : ''}`,
+        summary: `${preview}${result.awaitingInput ? ' · 等待输入' : ''}${result.interrupted ? ' · 已中断' : ''}`,
         detail: {
           terminalId: session.id,
           output: clipped ? textLines(clipped, 200) : [],

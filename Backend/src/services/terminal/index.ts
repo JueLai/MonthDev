@@ -17,6 +17,7 @@ import {
   REAP_INTERVAL,
   TerminalSession,
   isAwaitingInput,
+  interrupt,
   resolveCwd,
   type SshTarget,
 } from './session.js'
@@ -236,6 +237,16 @@ export function closeSession(projectId: string, sessionId: string): void {
 
 export function stopSession(projectId: string, sessionId: string): void {
   requireSession(projectId, sessionId).terminate()
+}
+
+/**
+ * 停止当前前台进程：向 PTY 写 Ctrl+C，不关闭终端（Shell 保留）。
+ * Shell 已经回到提示符时不写，否则提示符上会多一个 ^C。
+ */
+export function interruptSession(projectId: string, sessionId: string): void {
+  const session = requireSession(projectId, sessionId)
+  if (session.state !== 'running' || !isAwaitingInput(session)) return
+  interrupt(session)
 }
 
 /**

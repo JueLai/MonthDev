@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import {
   resetTerminalChat,
   runTerminalCommand,
+  stopTerminalChat,
   streamTerminalChat,
   type TerminalChatMode,
   type TerminalChatStep,
@@ -25,7 +26,7 @@ export interface TerminalChatMessage {
   error: string
   streaming: boolean
   /** 仅助手消息使用：本轮结束时的状态，max_steps 时界面给“继续”按钮 */
-  status?: 'done' | 'error' | 'max_steps'
+  status?: 'done' | 'error' | 'max_steps' | 'stopped'
   /** 仅助手消息使用：本次请求允许的最大步数 */
   maxSteps?: number
 }
@@ -46,6 +47,8 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
   const chats = ref<Record<string, TerminalChatMessage[]>>({})
   const busy = ref<Record<string, boolean>>({})
   const modes = ref<Record<string, TerminalChatMode>>({})
+  /** 每个会话当前轮次的 controller：「停止」时用它断开流 */
+  const controllers = new Map<string, AbortController>()
 
   function messages(sessionId: string) {
     return chats.value[sessionId] ?? []
@@ -95,6 +98,9 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
       error: '',
       streaming: true,
     })
+
+    const controller = new AbortController()
+    controllers.set(sessionId, controller)
 
     try {
       await streamTerminalChat(
@@ -147,15 +153,30 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
             })
           }
         },
-        undefined,
+        controller.signal,
         { images, modelId },
       )
+      if (controller.signal.aborted) {
+        patchMessage(sessionId, id, (message) => {
+          message.status = 'stopped'
+          message.error = ''
+          message.streaming = false
+        })
+      }
     } catch (error) {
+      const aborted = controller.signal.aborted
       patchMessage(sessionId, id, (message) => {
-        message.error = getErrorMessage(error)
+        // 主动停止不是错误：只标 stopped，不弹红字
+        if (aborted) {
+          message.status = 'stopped'
+          message.error = ''
+        } else {
+          message.error = getErrorMessage(error)
+        }
         message.streaming = false
       })
     } finally {
+      if (controllers.get(sessionId) === controller) controllers.delete(sessionId)
       patchMessage(sessionId, id, (message) => {
         message.streaming = false
       })
@@ -214,6 +235,17 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
     }
   }
 
+  /** 停止本轮：通知后端打断推理 + 向终端写 Ctrl+C，再断开流。终端本身不关。 */
+  async function stop(projectId: string, sessionId: string) {
+    if (!busy.value[sessionId]) return
+    try {
+      await stopTerminalChat(projectId, sessionId)
+    } catch {
+      // 会话已结束时后端会 404，前端照常断开本地流
+    }
+    controllers.get(sessionId)?.abort()
+  }
+
   async function reset(projectId: string, sessionId: string) {
     if (busy.value[sessionId]) return
     try {
@@ -226,7 +258,7 @@ export const useTerminalChatStore = defineStore('terminalChat', () => {
     chats.value = next
   }
 
-  return { chats, busy, modes, messages, isBusy, mode, setMode, send, runCommand, reset }
+  return { chats, busy, modes, messages, isBusy, mode, setMode, send, runCommand, stop, reset }
 })
 
 if (import.meta.hot) {

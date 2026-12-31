@@ -1,6 +1,6 @@
 # UX 反馈修改方案（4 项）
 
-> 状态：方案 1 已实施（见文末「实施进展」），方案 2 / 3 / 4 待实施
+> 状态：方案 1 / 4 已实施（见各节「实施进展」）
 > 来源：一轮 UX 反馈核实后的 4 个议题（控制台 Agent 终端 / 右键菜单统一 / 执行中指令不可见 / 命令退出策略与停止失效）
 > 相关代码：`MonthDev/src/components/control/TerminalListCard.vue`、`MonthDev/src/components/settings/SettingsPanels.vue`、`MonthDev/src/components/terminal/*`、`MonthDev/src/components/aichat/*`、`MonthDev/src/stores/idePrefs.ts`（待建）、`Backend/src/services/settings/store.ts`、`Backend/src/services/agents/chat.ts`、`Backend/src/services/terminal/agent.ts`、`Backend/src/services/terminal/session.ts`
 
@@ -145,7 +145,17 @@ items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: 
 2. 停止端点：新增 `POST /terminal|/projects/:projectId/terminal/sessions/:sessionId/chat/stop`（`routes/terminal.ts`，同一个 `for (const prefix ...)` 循环里注册）——先 `agent.abort(sessionId)`（abort 当前轮次的 controller），再向 PTY 写 `\x03`。**不复用** 现有 `POST /sessions/:sessionId/stop`（`services/terminal/index.ts:237` 走的是 `terminate()`，会把整个终端关掉，用户连带丢掉 shell）。
 3. `Backend/src/services/terminal/index.ts` 暴露 `interruptSession(projectId, sessionId)`（写 `\x03`），供上面两处复用。
 4. `Backend/src/services/terminal/session.ts` 的 `runSessionCommand` 增加 `maxWaitSeconds`：到点写 `\x03` 并在返回值里标 `interrupted: true`；`tools.ts` 的 `run_in_terminal` / `send_terminal_input` 与 `agent.ts` 的 `runCommand` 都接上（默认取 `settings.agentCommandTimeout`，`AGENT_COMMAND_TIMEOUT` 可调）。这样「死等」变成「到点 Ctrl+C」。
-5. 前端：`MonthDev/src/stores/terminalChat.ts` 保存 `AbortController` 并把它传给 `streamTerminalChat(..., signal)`（该参数已存在，`api/terminal.ts:150`），新增 `stop(sessionId)`：先调后端停止端点、再 abort；`TerminalChatPanel.vue` 在 `busy` 时把发送按钮换成「停止」（对齐 `AiChatPanel.vue:2309-2314`）。
+5. 前端：`MonthDev/src/stores/terminalChat.ts` 保存 `AbortController` 并把它传给 `streamTerminalChat(..., signal)`（该参数已存在，`api/terminal.ts:150`），新增 `stop(sessionId)`：先调后端停止端点、再 abort；`TerminalChatPanel.vue` 在 `busy` 时把发送按钮换成「停止」（对齐 `AiChatPanel.vue`）。
+
+### 实施进展（方案 4）
+
+- `Backend/src/services/terminal/session.ts`：新增 `interrupt(session)`（向 PTY 写 `\x03`）与每条命令的起点记账 `pendingCommands`（WeakMap）。`runSessionCommand` / `sendSessionInput` 收 `maxWaitSeconds`：响应窗口 `waitBudget()` 取 `min(wait_seconds, 剩余)`，安静返回即清计时；到点仍未结束就写 Ctrl+C 并返回 `interrupted: true`。`waitForOutput` 在 `signal.aborted` 时也写一次 Ctrl+C 再抛 409（原先只中断等待，命令会继续跑）。
+- `Backend/src/services/terminal/index.ts`：新增 `interruptSession(projectId, sessionId)`——只在终端 `running` 且「不在提示符」（`isAwaitingInput`）时写 Ctrl+C，避免提示符上多一个 `^C`；**不复用** `stopSession`（那是 `terminate()`，会关掉终端）。
+- `Backend/src/services/terminal/agent.ts`：`activeRuns` 记每个会话当前轮次的 controller，新增 `abort(sessionId)`（`forget()` 也会顺手 abort）；`streamComplete` / `executeTool` / `runCommand` 全部接上 `signal`，每步循环开头检查 `aborted` 并置 `status = 'stopped'`；被 abort 引起的异常不再报「AI 调用失败」。`runCommand` 默认取 `settings.agentCommandTimeout` 作 `maxWaitSeconds`，返回 `interrupted`。
+- `Backend/src/routes/terminal.ts`：两个前缀下都注册 `POST /sessions/:sessionId/chat/stop`（abort 推理 + 写 Ctrl+C，204，幂等）；`/run` 的 schema 增加可选 `max_wait_seconds`。
+- `Backend/src/services/agents/tools.ts`：`run_in_terminal` / `send_terminal_input` 接 `settings.agentCommandTimeout`，结果与摘要带 `interrupted`（摘要追加「· 已中断」）。
+- 前端：`api/terminal.ts` 增 `stopTerminalChat` 与 `status: 'stopped'` / `interrupted` 类型；`stores/terminalChat.ts` 保存 `AbortController`、`stop(projectId, sessionId)` 先打停止端点再 abort，被主动停止的消息只标 `status = 'stopped'`（不弹错误红字）；`TerminalChatPanel.vue` 在 `busy` 时把发送按钮换成红色「停止」，消息区显示灰字「已停止」。
+- 自检探针：`scripts/selfcheck/terminal-stop.mjs`（停止端点幂等且不关终端、超限命令被 Ctrl+C 打断、打断后 Shell 仍可用、普通命令不误标 interrupted）。
 
 ---
 

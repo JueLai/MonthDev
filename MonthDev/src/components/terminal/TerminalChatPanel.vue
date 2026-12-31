@@ -8,6 +8,7 @@ import {
   Plus,
   SlidersHorizontal,
   Sparkles,
+  Square,
   SquareTerminal,
   Trash2,
 } from 'lucide-vue-next'
@@ -217,6 +218,10 @@ function continueRun() {
   void scrollToBottom()
 }
 
+function stop() {
+  void store.stop(props.projectId, props.sessionId)
+}
+
 function clear() {
   if (busy.value) return
   executed.value = new Set()
@@ -413,6 +418,7 @@ onMounted(async () => {
 
           <span v-if="message.streaming" class="term-chat__caret" aria-hidden="true" />
           <p v-if="message.error" class="term-chat__error">{{ message.error }}</p>
+          <p v-if="message.status === 'stopped'" class="term-chat__stopped">已停止</p>
           <div v-if="canContinue(message)" class="term-chat__continue">
             <button
               type="button"
@@ -517,6 +523,16 @@ onMounted(async () => {
           </div>
 
           <button
+            v-if="busy"
+            type="button"
+            class="term-chat__send is-stop"
+            title="停止（打断推理并向前台进程发送 Ctrl+C）"
+            @click="stop"
+          >
+            <Square :size="11" />
+          </button>
+          <button
+            v-else
             type="submit"
             class="term-chat__send"
             title="发送"
@@ -835,6 +851,13 @@ onMounted(async () => {
   line-height: 1.6;
 }
 
+.term-chat__stopped {
+  align-self: flex-start;
+  margin: 0;
+  color: var(--text-subtle);
+  font-size: 11.5px;
+}
+
 .term-chat__continue {
   display: flex;
   align-items: center;
@@ -1129,6 +1152,10 @@ onMounted(async () => {
 
 .term-chat__send:hover:not(:disabled) {
   opacity: 0.88;
+}
+
+.term-chat__send.is-stop {
+  background: var(--danger);
 }
 
 .term-chat__send:disabled {
