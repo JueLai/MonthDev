@@ -126,6 +126,8 @@ start-self.bat
 
 工具返回里会列出正在阻塞的 Agent（`waiting_for`），并明确要求模型：**不要再调 `restart_backend`、不要再发起新的工具调用，立即写清结论并结束本轮**。
 
+自检探针：`scripts/selfcheck/self-restart-state.mjs`（状态接口形状、非监督模式下手动重启被拒）、`scripts/selfcheck/self-restart-defer.mjs`（直接加载构建产物造假轮次，验证 waiting 阶段带阻挡者、别的会话结束后只剩自己、15s 宽限用尽、自己写完立刻排定重启）。
+
 ### 6.1.1 界面怎么解释「在等谁」
 
 `GET /api/self/status` 除了 `restart_pending`，还给出 `restart_stage`（`idle` / `waiting` / `restarting`）与 `blocking`（阻挡重启的 Agent 名称）。前端 `backendRestartGuard` 据此区分两种完全不同耗时的情况：
