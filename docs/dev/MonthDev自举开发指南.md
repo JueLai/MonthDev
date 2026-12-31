@@ -117,12 +117,23 @@ start-self.bat
 重启会杀掉后端进程，包括**发起重启的这个会话当前这一轮**。如果立刻重启，刚写到一半的回答落库后就是半截消息。因此 `restart_backend` **一律先排队**：
 
 - 续接请求先落库，再调 `scheduleDeferredRestart()`。
-- 每 2s（`DEFER_POLL_MS`）轮询 `listRunningAgents()`，为空才真正排定重启（延迟 600ms）。
+- 每 2s（`DEFER_POLL_MS`）轮询 `listRunningAgents()`，只剩「无法等待的」为空时才真正排定重启（延迟 600ms）。
 - 统计范围：其它 July 会话的活动轮次（`listActiveTurns`）、忙碌的终端 AI（`listBusyTerminalSessions`）、运行中的任务卡 Agent（`listActiveRuns`）。**发起方自己那一轮也计入**，必须等它把回答写完。
+- **只死等发起方自己这一轮**；其它 Agent（别的项目、别的会话、终端 AI、任务卡）只给 `DEFER_OTHERS_GRACE_MS = 15s` 宽限，到点就重启——它们的长任务不该把 MonthDev 的重启无限期拖住。`wait_for_others=false` 时连这 15s 也不要。
 - 等待期间每 30s（`DEFER_TOUCH_MS`）刷新续接记录时间戳，避免长时间排队后记录过期。
-- 5 分钟（`DEFER_MAX_WAIT_MS`）仍未空闲（例如其它 Agent 卡在等用户审批）则强制重启。
+- 5 分钟（`DEFER_MAX_WAIT_MS`）仍未空闲（发起方自己卡在等用户审批）则强制重启。
+- 手动重启（界面「重启后端」按钮 → `POST /api/self/restart`）是**强制**的：直接 `scheduleSelfRestart()`，接管并取消正在排队的等待，不等任何 Agent。
 
 工具返回里会列出正在阻塞的 Agent（`waiting_for`），并明确要求模型：**不要再调 `restart_backend`、不要再发起新的工具调用，立即写清结论并结束本轮**。
+
+### 6.1.1 界面怎么解释「在等谁」
+
+`GET /api/self/status` 除了 `restart_pending`，还给出 `restart_stage`（`idle` / `waiting` / `restarting`）与 `blocking`（阻挡重启的 Agent 名称）。前端 `backendRestartGuard` 据此区分两种完全不同耗时的情况：
+
+- `waiting`：遮罩标题「等待正在运行的 Agent 结束后重启后端」，列出阻挡者，并给一个「不等了，立即重启」按钮（`forceRestartNow()` → `POST /api/self/restart`，会中断这些 Agent 当前的工作）；
+- `restarting`（后端已掉线重建，或手动重启）：遮罩标题「后端正在重启，请稍后」，没有按钮。
+
+以前只有一个 `restart_pending` 布尔值，界面上永远是「后端正在重启」，实际却卡在排队等别的 Agent，于是看起来像「重启卡住了」。
 
 ### 6.2 重启执行链
 

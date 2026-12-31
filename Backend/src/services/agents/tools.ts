@@ -1492,9 +1492,11 @@ export async function executeTool(
       })
 
       // 一律先排队：重启会杀掉当前进程，包括发起方自己这一轮回答，
-      // 等所有轮次（含本轮）结束后再真正重启，才不会把刚写到一半的回答截成半截消息。
-      const blocking = listRunningAgents({ excludeSessionId: sessionId })
-      scheduleDeferredRestart()
+      // 等「本轮回答写完」再真正重启，才不会把刚写到一半的回答截成半截消息。
+      // 其它 Agent 只给一小段宽限（不等 wait_for_others=false），别的项目的长任务不该拖住重启。
+      const waitForOthers = args.wait_for_others !== false
+      const blocking = waitForOthers ? listRunningAgents({ excludeSessionId: sessionId }) : []
+      scheduleDeferredRestart({ selfSessionId: sessionId, waitForOthers })
       return toolOutcome({
         result: {
           ok: true,
@@ -1505,7 +1507,7 @@ export async function executeTool(
         tool,
         title,
         summary: blocking.length
-          ? `已排队：${blocking.length} 个 Agent 正在运行，全部结束后自动重启`
+          ? `已排队：本轮结束后重启（其它 ${blocking.length} 个 Agent 最多再等 15 秒）`
           : '已排队：本轮回答结束后自动重启',
         detail: {
           output: [
@@ -1513,9 +1515,10 @@ export async function executeTool(
               ? [
                   '当前还有其它 Agent 在运行，现在重启会把它们正在干的话打断：',
                   ...blocking.map((item) => `- ${item.label}`),
+                  '它们最多再等 15 秒；还不结束就照样重启（别的项目的长任务不能拖住重启）。',
                 ]
               : []),
-            '本次重启请求已排队（续接消息已落库）：会等所有正在进行的回答（包括本轮）都结束后，',
+            '本次重启请求已排队（续接消息已落库）：会等本轮回答写完，',
             '自动重新 typecheck + build 并拉起后端，之后自动在对应会话发送续接消息。',
             '本轮不需要再调一次 restart_backend，也不要再发起新的工具调用：',
             '请立即把结论写清楚并结束本轮，让重启尽快开始。',

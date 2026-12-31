@@ -11,7 +11,7 @@
  */
 
 import { ref } from 'vue'
-import { fetchSelfStatus } from '../api/self'
+import { fetchSelfStatus, restartSelfBackend } from '../api/self'
 
 /** 空闲时的检查间隔：自举模式要尽快发现重启；非自举只偶尔确认一次是否切到了自举 */
 const POLL_SUPERVISED_MS = 2_000
@@ -22,6 +22,10 @@ const POLL_PENDING_MS = 800
 const HEALTHY_STREAK_DONE = 3
 
 const visible = ref(false)
+/** 重启走到哪一步：排队等 Agent 结束 / 已开始重建；遮罩文案据此区分，不能把「排队中」说成「重启中」 */
+const stage = ref<'idle' | 'waiting' | 'restarting'>('idle')
+/** 排队阶段在阻挡重启的 Agent 名称，给用户一个「在等谁」的交代 */
+const blocking = ref<string[]>([])
 
 let started = false
 let timer: number | undefined
@@ -75,15 +79,28 @@ function showOverlay(): void {
 function hideOverlay(): void {
   if (!visible.value) return
   visible.value = false
+  stage.value = 'idle'
+  blocking.value = []
   blockKeyboard(false)
   document.body.classList.remove('is-backend-restarting')
 }
 
-/** 一次状态查询：返回重启是否挂起，后端不可达时返回 null。 */
-async function checkStatus(): Promise<{ pending: boolean; supervised: boolean } | null> {
+/** 一次状态查询：返回重启是否挂起（含阶段与阻挡者），后端不可达时返回 null。 */
+async function checkStatus(): Promise<{
+  pending: boolean
+  supervised: boolean
+  stage: 'waiting' | 'restarting'
+  blocking: string[]
+} | null> {
   try {
     const status = await fetchSelfStatus()
-    return { pending: Boolean(status.restart_pending), supervised: Boolean(status.supervised) }
+    const pending = Boolean(status.restart_pending)
+    return {
+      pending,
+      supervised: Boolean(status.supervised),
+      stage: status.restart_stage === 'waiting' ? 'waiting' : 'restarting',
+      blocking: status.blocking ?? [],
+    }
   } catch {
     return null
   }
@@ -99,6 +116,8 @@ async function step(): Promise<void> {
 
   if (!visible.value) {
     if (status?.pending) showOverlay()
+    stage.value = status?.pending ? status.stage : 'idle'
+    blocking.value = status?.pending ? status.blocking : []
     const supervised = status?.supervised ?? true
     await sleep(visible.value ? POLL_PENDING_MS : supervised ? POLL_SUPERVISED_MS : POLL_UNSUPERVISED_MS)
     return
@@ -108,10 +127,15 @@ async function step(): Promise<void> {
   if (!status) {
     downSeen = true
     healthyStreak = 0
+    // 后端已掉线：这时才是真的在重建
+    stage.value = 'restarting'
+    blocking.value = []
     await sleep(POLL_PENDING_MS)
     return
   }
   if (status.pending) {
+    stage.value = status.stage
+    blocking.value = status.blocking
     healthyStreak = 0
     await sleep(POLL_PENDING_MS)
     return
@@ -146,6 +170,8 @@ async function loop(): Promise<void> {
  */
 export function beginManualRestart(): void {
   manualHold = true
+  stage.value = 'restarting'
+  blocking.value = []
   showOverlay()
 }
 
@@ -157,7 +183,6 @@ export function endManualRestart(): void {
   healthyStreak = 0
   hideOverlay()
 }
-
 /** 启动全局重启看守（幂等，在根组件挂载时调用一次）。 */
 export function startBackendRestartGuard(): void {
   if (started) return
@@ -178,5 +203,12 @@ export function stopBackendRestartGuard(): void {
 }
 
 export function useBackendRestartGuard() {
-  return { visible, start: startBackendRestartGuard, stop: stopBackendRestartGuard }
+  return { visible, stage, blocking, start: startBackendRestartGuard, stop: stopBackendRestartGuard }
+}
+
+/** 排队阶段直接催一下：请求后端立即排定重启，不再等任何 Agent */
+export async function forceRestartNow(): Promise<void> {
+  await restartSelfBackend()
+  stage.value = 'restarting'
+  blocking.value = []
 }
