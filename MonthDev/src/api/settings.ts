@@ -96,6 +96,30 @@ export interface FileGuardResponse extends FileGuardPolicy {
   project?: FileGuardPolicy & { is_custom: boolean }
 }
 
+/** 工具卡片的默认折叠策略：仅写入/删除类展开（默认）/ 全部展开 / 全部收起 */
+export type ToolBlockExpandMode = 'writes' | 'all' | 'none'
+
+/** 界面偏好（IDE 配置）：白名单字段，新增偏好必须同步后端 UiPrefsSchema */
+export interface UiPrefs {
+  /** 控制台「终端」卡片是否列出 Agent 自动打开的终端 */
+  showAgentTerminals: boolean
+  /** 对话区正文字号（px）：11–18，默认 13 */
+  chatFontSize: number
+  /** 对话里工具卡片（命令 / 读文件 / 写入…）的默认展开策略 */
+  toolBlockExpand: ToolBlockExpandMode
+}
+
+export interface UiPrefsState {
+  prefs: UiPrefs
+  /** 库里最后一次写入的时间；空串表示还没写过 */
+  updated_at: string
+}
+
+export interface UiPrefsSaveResult extends UiPrefsState {
+  /** false = 库里有更新的写入，本次覆盖被放弃，prefs 是库里的最新值 */
+  applied: boolean
+}
+
 /** 项目级连接字段覆盖：缺键 = 继承全局；null = 显式清空 */
 export interface ProjectConnectionOverride {
   model?: string | null
@@ -317,4 +341,59 @@ export function saveProjectFileGuard(
 
 export function resetProjectFileGuard(projectId: string): Promise<FileGuardResponse> {
   return api.delete<FileGuardResponse>(`/projects/${encodeURIComponent(projectId)}/file-guard`)
+}
+
+// ------------------------------------------------------------ 界面偏好（IDE 配置）
+
+export function getUiPrefs(): Promise<UiPrefsState> {
+  return api.get<UiPrefsState>('/settings/ui-prefs')
+}
+
+/** updatedAt 是改动前的基线时间戳（空串 = 本地还没写过） */
+export function saveUiPrefs(
+  patch: Partial<UiPrefs>,
+  updatedAt: string,
+): Promise<UiPrefsSaveResult> {
+  return api.put<UiPrefsSaveResult>('/settings/ui-prefs', { patch, updated_at: updatedAt })
+}
+
+// ------------------------------------------------------------ 技能可见性偏好
+
+/**
+ * 技能多了以后斜杠菜单不该平铺全部：这份偏好决定每个技能的位置。
+ * 字段白名单在后端 SkillPrefsSchema，改这里时两边一起改。
+ */
+export interface SkillPrefs {
+  /** 完全隐藏：不进菜单、不进提示词里的技能目录，手敲 /slash 也不执行 */
+  hidden: string[]
+  /** 仅手敲：不进菜单列表，输入完整 /slash 才可选中 */
+  typedOnly: string[]
+  /** 置顶：排在菜单最前，数组顺序即显示顺序 */
+  pinned: string[]
+}
+
+export interface SkillPrefsState {
+  prefs: SkillPrefs
+  /** 库里最后一次写入的时间；空串表示还没写过 */
+  updated_at: string
+}
+
+export interface SkillPrefsSaveResult extends SkillPrefsState {
+  /** false = 库里有更新的写入，本次覆盖被放弃，prefs 是库里的最新值 */
+  applied: boolean
+}
+
+export function getSkillPrefs(): Promise<SkillPrefsState> {
+  return api.get<SkillPrefsState>('/settings/skill-prefs')
+}
+
+/** updatedAt 是改动前的基线时间戳（空串 = 本地还没写过） */
+export function saveSkillPrefs(
+  patch: Partial<SkillPrefs>,
+  updatedAt: string,
+): Promise<SkillPrefsSaveResult> {
+  return api.put<SkillPrefsSaveResult>('/settings/skill-prefs', {
+    patch,
+    updated_at: updatedAt,
+  })
 }

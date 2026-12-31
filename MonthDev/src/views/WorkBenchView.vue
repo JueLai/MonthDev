@@ -10,6 +10,7 @@ import {
   FlaskConical,
   GitBranch,
   RotateCw,
+  SquarePen,
   Terminal,
   X,
   Upload,
@@ -35,8 +36,11 @@ import ApiTestWorkspace from '../components/apitest/ApiTestWorkspace.vue'
 import AiChatPanel from '../components/aichat/AiChatPanel.vue'
 import ScratchPad from '../components/workspace/ScratchPad.vue'
 import ThemeToggle from '../components/ui/ThemeToggle.vue'
+import IdeSettingsButton from '../components/ui/IdeSettingsButton.vue'
 import UiAvatar from '../components/ui/UiAvatar.vue'
 import UiConfirmDialog from '../components/ui/UiConfirmDialog.vue'
+import UiContextMenu from '../components/ui/UiContextMenu.vue'
+import { SEPARATOR, type UiMenuEntry } from '../components/ui/contextMenu'
 import { useEditorStore } from '../stores/editor'
 import { useTerminalStore } from '../stores/terminal'
 import { useWorkspaceStore } from '../stores/workspace'
@@ -51,6 +55,7 @@ import {
 import { collapseHeight, collapseWidth } from '../utils/collapse'
 import { useTreeFileDrop } from '../utils/treeFileDrop'
 import { previewUrl, revealInExplorer } from '../api/files'
+import { previewCopyItems, runPreviewCopy } from '../utils/previewMenu'
 import { useSelfBackendRestart } from '../utils/selfBackend'
 import { getErrorMessage } from '../api/client'
 import { useToastStore } from '../stores/toast'
@@ -272,6 +277,63 @@ watch(
     }
   },
 )
+
+/** 顶栏模块标签的右键菜单（代码 / 文档 / 测试 / 版本管理 / 终端） */
+const navMenu = ref<{ x: number; y: number; key: (typeof sections)[number]['key'] } | null>(null)
+
+const navMenuItems = computed<UiMenuEntry[]>(() => {
+  const target = navMenu.value
+  const section = target && sections.find((item) => item.key === target.key)
+  if (!section) return []
+  const active = activeSection.value === section.key
+  return [
+    {
+      key: 'switch',
+      label: active ? `${section.label}（当前模块）` : `切换到${section.label}`,
+      icon: section.icon,
+      disabled: active,
+    },
+    SEPARATOR,
+    { key: 'exit', label: '退出项目', icon: ArrowLeft, danger: true },
+  ]
+})
+
+function openNavMenu(event: MouseEvent, key: (typeof sections)[number]['key']) {
+  navMenu.value = { x: event.clientX, y: event.clientY, key }
+}
+
+function handleNavMenuSelect(key: string) {
+  const target = navMenu.value
+  if (!target) return
+  if (key === 'switch') selectSection(target.key)
+  else if (key === 'exit') void router.push('/')
+}
+
+/** 代码 tab 的 Markdown 预览区右键菜单（预览是渲染出的 DOM，没有输入控件，得自己接管） */
+const previewMenu = ref<{ x: number; y: number; selection: string } | null>(null)
+
+const previewMenuItems = computed<UiMenuEntry[]>(() => [
+  ...previewCopyItems(previewMenu.value?.selection ?? '', store.activeContent),
+  { key: 'edit', label: '编辑视图', icon: SquarePen },
+])
+
+function openPreviewMenu(event: MouseEvent) {
+  previewMenu.value = {
+    x: event.clientX,
+    y: event.clientY,
+    // 选区不是响应式的，右键当场记下
+    selection: window.getSelection()?.toString() ?? '',
+  }
+}
+
+function handlePreviewMenuSelect(key: string) {
+  const copied = runPreviewCopy(key, previewMenu.value?.selection ?? '', store.activeContent)
+  if (copied) {
+    toast.success(copied)
+    return
+  }
+  if (key === 'edit') previewMode.value = false
+}
 
 async function enterProject(id: string) {
   if (!id) return
@@ -633,11 +695,20 @@ onBeforeUnmount(() => {
             :class="{ 'is-active': activeSection === section.key }"
             :aria-selected="activeSection === section.key"
             @click="selectSection(section.key)"
+            @contextmenu.prevent="openNavMenu($event, section.key)"
           >
             <component :is="section.icon" :size="14" />
             {{ section.label }}
           </button>
         </nav>
+        <UiContextMenu
+          :visible="Boolean(navMenu)"
+          :x="navMenu?.x ?? 0"
+          :y="navMenu?.y ?? 0"
+          :items="navMenuItems"
+          @select="handleNavMenuSelect"
+          @close="navMenu = null"
+        />
       </div>
 
       <div class="editor-header__right">
@@ -669,6 +740,7 @@ onBeforeUnmount(() => {
             {{ restartingBackend ? '重启中…' : '重启后端' }}
           </button>
         </template>
+        <IdeSettingsButton />
         <ThemeToggle />
         <RouterLink to="/" class="editor-header__back" title="退出项目">
           <ArrowLeft :size="14" />
@@ -816,6 +888,7 @@ onBeforeUnmount(() => {
               :path="store.activePath"
               :project-id="projectId"
               @open-link="openPreviewLink"
+              @contextmenu.prevent="openPreviewMenu"
             />
             <MonacoEditor
               v-show="!isImage && !(isMarkdown && previewMode)"
@@ -832,6 +905,15 @@ onBeforeUnmount(() => {
               @quote-selection="handleQuoteSelection"
               @add-reference="handleAddReference"
               @cursor-change="handleCursorChange"
+            />
+            <!-- Markdown 预览区右键菜单：复制选中 / 复制全文 / 切回编辑视图 -->
+            <UiContextMenu
+              :visible="Boolean(previewMenu)"
+              :x="previewMenu?.x ?? 0"
+              :y="previewMenu?.y ?? 0"
+              :items="previewMenuItems"
+              @select="handlePreviewMenuSelect"
+              @close="previewMenu = null"
             />
           </template>
           <div v-else class="editor-empty">从左侧选择文件</div>

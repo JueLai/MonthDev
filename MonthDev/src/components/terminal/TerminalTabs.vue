@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronDown, ListTree, Server, SquareTerminal, X } from 'lucide-vue-next'
 import UiConfirmDialog from '../ui/UiConfirmDialog.vue'
+import UiContextMenu from '../ui/UiContextMenu.vue'
+import { SEPARATOR, type UiMenuEntry } from '../ui/contextMenu'
 import { getErrorMessage } from '../../api/client'
 import { useTerminalStore } from '../../stores/terminal'
 import { useToastStore } from '../../stores/toast'
@@ -17,7 +19,7 @@ const scroller = ref<HTMLElement | null>(null)
 const moreButton = ref<HTMLElement | null>(null)
 const canScrollLeft = ref(false)
 const canScrollRight = ref(false)
-const overflowMenu = ref<{ top: number; right: number } | null>(null)
+const overflowMenu = ref<{ x: number; y: number } | null>(null)
 const contextMenu = ref<{ x: number; y: number; sessionId: string } | null>(null)
 let resizeObserver: ResizeObserver | null = null
 
@@ -76,20 +78,38 @@ function toggleOverflowMenu() {
   }
   const rect = moreButton.value?.getBoundingClientRect()
   if (!rect) return
-  overflowMenu.value = {
-    top: rect.bottom + 4,
-    right: Math.max(8, window.innerWidth - rect.right),
-  }
+  // 菜单靠右下对齐按钮；越界由 UiContextMenu 自己夹回视口
+  overflowMenu.value = { x: Math.max(8, rect.right - 280), y: rect.bottom + 4 }
 }
 
 function openContextMenu(event: MouseEvent, sessionId: string) {
   event.preventDefault()
   overflowMenu.value = null
-  contextMenu.value = {
-    x: Math.min(event.clientX, window.innerWidth - 180),
-    y: Math.min(event.clientY, window.innerHeight - 180),
-    sessionId,
-  }
+  contextMenu.value = { x: event.clientX, y: event.clientY, sessionId }
+}
+
+/** 菜单项：关闭类批量操作的可用性跟着会话列表变 */
+const batchItems = computed<UiMenuEntry[]>(() => [
+  { key: 'others', label: '关闭其他终端', disabled: store.sessions.length < 2 },
+  { key: 'exited', label: '关闭已退出终端', disabled: !hasExited.value },
+  { key: 'agent', label: '关闭 Agent 终端', disabled: !hasAgent.value },
+])
+
+const contextItems = computed<UiMenuEntry[]>(() => [
+  { key: 'close', label: '关闭' },
+  SEPARATOR,
+  ...batchItems.value,
+])
+
+function handleOverflowSelect(key: string) {
+  requestBatchClose(key as BatchKind)
+}
+
+function handleContextSelect(key: string) {
+  const sessionId = contextMenu.value?.sessionId
+  if (!sessionId) return
+  if (key === 'close') void handleClose(sessionId)
+  else requestBatchClose(key as BatchKind, sessionId)
 }
 
 function selectSession(sessionId: string) {
@@ -162,10 +182,6 @@ async function confirmBatchClose() {
   if (failed) toast.error(`有 ${failed} 个终端关闭失败`)
 }
 
-function handleGlobalKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') closeMenus()
-}
-
 function handleWindowResize() {
   closeMenus()
   updateScrollState()
@@ -194,17 +210,13 @@ onMounted(() => {
     resizeObserver = new ResizeObserver(() => updateScrollState())
     resizeObserver.observe(scroller.value)
   }
-  window.addEventListener('click', closeMenus)
   window.addEventListener('resize', handleWindowResize)
-  window.addEventListener('keydown', handleGlobalKeydown)
 })
 
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   resizeObserver = null
-  window.removeEventListener('click', closeMenus)
   window.removeEventListener('resize', handleWindowResize)
-  window.removeEventListener('keydown', handleGlobalKeydown)
 })
 </script>
 
@@ -269,37 +281,38 @@ onBeforeUnmount(() => {
     </button>
   </div>
 
-  <Teleport to="body">
-    <div
-      v-if="overflowMenu"
-      class="terminal-menu"
-      role="menu"
-      :style="{ top: `${overflowMenu.top}px`, right: `${overflowMenu.right}px` }"
-      @click.stop
-      @contextmenu.prevent
-    >
-      <div class="terminal-menu__list">
+  <UiContextMenu
+    :visible="Boolean(overflowMenu)"
+    :x="overflowMenu?.x ?? 0"
+    :y="overflowMenu?.y ?? 0"
+    :items="batchItems"
+    :min-width="280"
+    @close="closeMenus"
+    @select="handleOverflowSelect"
+  >
+    <template #before>
+      <div class="terminal-pick__list">
         <div
           v-for="tab in store.sessions"
           :key="tab.id"
-          class="terminal-menu__session"
+          class="terminal-pick__row"
           :class="{ 'is-active': tab.id === store.activeId }"
         >
           <button
             type="button"
-            class="terminal-menu__switch"
+            class="ui-menu__item terminal-pick__switch"
             role="menuitem"
             @click="selectSession(tab.id)"
           >
-            <Server v-if="tab.kind === 'ssh'" :size="13" class="terminal-menu__icon" />
-            <SquareTerminal v-else :size="13" class="terminal-menu__icon" />
-            <span class="terminal-menu__name">{{ store.label(tab) }}</span>
+            <Server v-if="tab.kind === 'ssh'" :size="13" class="terminal-pick__icon" />
+            <SquareTerminal v-else :size="13" class="terminal-pick__icon" />
+            <span class="ui-menu__label">{{ store.label(tab) }}</span>
             <span v-if="tab.owner === 'agent'" class="terminal-tabs__badge">Agent</span>
-            <span v-if="tab.state === 'exited'" class="terminal-menu__state">已退出</span>
+            <span v-if="tab.state === 'exited'" class="terminal-pick__state">已退出</span>
           </button>
           <button
             type="button"
-            class="terminal-menu__close"
+            class="terminal-pick__close"
             title="关闭终端"
             @click.stop="handleClose(tab.id)"
           >
@@ -307,82 +320,18 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
-      <div class="terminal-menu__separator" />
-      <button
-        type="button"
-        class="terminal-menu__action"
-        role="menuitem"
-        :disabled="store.sessions.length < 2"
-        @click="requestBatchClose('others')"
-      >
-        关闭其他终端
-      </button>
-      <button
-        type="button"
-        class="terminal-menu__action"
-        role="menuitem"
-        :disabled="!hasExited"
-        @click="requestBatchClose('exited')"
-      >
-        关闭已退出终端
-      </button>
-      <button
-        type="button"
-        class="terminal-menu__action"
-        role="menuitem"
-        :disabled="!hasAgent"
-        @click="requestBatchClose('agent')"
-      >
-        关闭 Agent 终端
-      </button>
-    </div>
+      <div class="ui-menu__separator" />
+    </template>
+  </UiContextMenu>
 
-    <div
-      v-if="contextMenu"
-      class="terminal-menu terminal-menu--context"
-      role="menu"
-      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
-      @click.stop
-      @contextmenu.prevent
-    >
-      <button
-        type="button"
-        class="terminal-menu__action"
-        role="menuitem"
-        @click="handleClose(contextMenu.sessionId)"
-      >
-        关闭
-      </button>
-      <div class="terminal-menu__separator" />
-      <button
-        type="button"
-        class="terminal-menu__action"
-        role="menuitem"
-        :disabled="store.sessions.length < 2"
-        @click="requestBatchClose('others', contextMenu.sessionId)"
-      >
-        关闭其他终端
-      </button>
-      <button
-        type="button"
-        class="terminal-menu__action"
-        role="menuitem"
-        :disabled="!hasExited"
-        @click="requestBatchClose('exited')"
-      >
-        关闭已退出终端
-      </button>
-      <button
-        type="button"
-        class="terminal-menu__action"
-        role="menuitem"
-        :disabled="!hasAgent"
-        @click="requestBatchClose('agent')"
-      >
-        关闭 Agent 终端
-      </button>
-    </div>
-  </Teleport>
+  <UiContextMenu
+    :visible="Boolean(contextMenu)"
+    :x="contextMenu?.x ?? 0"
+    :y="contextMenu?.y ?? 0"
+    :items="contextItems"
+    @close="closeMenus"
+    @select="handleContextSelect"
+  />
 
   <UiConfirmDialog
     v-model:visible="confirmOpen"
@@ -575,31 +524,13 @@ onBeforeUnmount(() => {
   line-height: 1;
 }
 
-.terminal-menu {
-  position: fixed;
-  z-index: 100;
-  display: flex;
-  flex-direction: column;
-  width: 280px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-  box-shadow: var(--shadow-2);
-  font-family: 'Inter', -apple-system, 'Segoe UI', 'PingFang SC', sans-serif;
-}
-
-.terminal-menu--context {
-  width: auto;
-  min-width: 168px;
-}
-
-.terminal-menu__list {
+/* 菜单外壳与菜单项样式统一由 UiContextMenu 提供，这里只管会话行特有部分 */
+.terminal-pick__list {
   max-height: 280px;
   overflow-y: auto;
 }
 
-.terminal-menu__session {
+.terminal-pick__row {
   display: flex;
   align-items: center;
   min-width: 0;
@@ -607,50 +538,37 @@ onBeforeUnmount(() => {
   transition: background-color 120ms ease;
 }
 
-.terminal-menu__session:hover {
+.terminal-pick__row:hover {
   background: var(--surface-hover);
 }
 
-.terminal-menu__session.is-active {
+.terminal-pick__row.is-active {
   background: var(--accent-soft);
   color: var(--accent-text);
 }
 
-.terminal-menu__switch {
-  display: flex;
+.terminal-pick__switch {
   flex: 1;
-  align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 5px 8px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
 }
 
-.terminal-menu__icon {
+/* 会话行自己控制底色，菜单项的 hover 不参与 */
+.terminal-pick__switch:hover:not(:disabled) {
+  background: transparent;
+}
+
+.terminal-pick__icon {
   flex-shrink: 0;
 }
 
-.terminal-menu__name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.terminal-menu__state {
+.terminal-pick__state {
   flex-shrink: 0;
   color: var(--text-subtle);
   font-size: 10px;
 }
 
-.terminal-menu__close {
+.terminal-pick__close {
   display: flex;
   flex-shrink: 0;
   align-items: center;
@@ -666,45 +584,12 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.terminal-menu__close:hover {
+.terminal-pick__close:hover {
   background: var(--surface-active);
   color: var(--text);
 }
 
-.terminal-menu__separator {
-  height: 1px;
-  margin: 4px 0;
-  background: var(--border);
-}
-
-.terminal-menu__action {
-  display: block;
-  width: 100%;
-  padding: 5px 8px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text);
-  font-family: inherit;
-  font-size: 12px;
-  line-height: 1.5;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.terminal-menu__action:hover:not(:disabled) {
-  background: var(--surface-hover);
-}
-
-.terminal-menu__action:disabled {
-  color: var(--text-disabled);
-  cursor: default;
-}
-
-.terminal-menu__action:focus-visible,
-.terminal-menu__switch:focus-visible,
-.terminal-menu__close:focus-visible {
+.terminal-pick__close:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
@@ -713,8 +598,7 @@ onBeforeUnmount(() => {
   .terminal-tabs__tab,
   .terminal-tabs__more,
   .terminal-tabs-scroll::before,
-  .terminal-tabs-scroll::after,
-  .terminal-menu__session {
+  .terminal-tabs-scroll::after {
     transition: none;
   }
 }

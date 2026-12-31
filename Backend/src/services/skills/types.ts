@@ -22,6 +22,24 @@ export interface SkillDef {
   instructions: string
   source: SkillSource
   enabled: boolean
+  /** 用户能否在输入框用 /slash 调用（false = 只能由后端按 skill_id 指定，不进斜杠菜单） */
+  userInvocable: boolean
+  /** 是否列入系统提示词里的「可用技能」目录（false = 相当于只能手敲的暗技能） */
+  modelInvocable: boolean
 }
 
-export type SkillSummary = Omit<SkillDef, 'instructions' | 'enabled'>
+/** 接口返回给前端的技能摘要（不含正文与 enabled，字段用 snake_case） */
+export interface SkillSummary {
+  id: string
+  name: string
+  description: string
+  slash: string
+  mode: SkillMode
+  tools: string[]
+  context: SkillContextType[]
+  source: SkillSource
+  /** 用户能否在斜杠菜单里看到并用 /slash 调用 */
+  user_invocable: boolean
+  /** 是否列入系统提示词里的「可用技能」目录 */
+  model_invocable: boolean
+}

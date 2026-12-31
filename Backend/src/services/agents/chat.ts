@@ -36,6 +36,7 @@ import {
   buildChatPrompt,
   buildDocsChatPrompt,
   buildSkillPromptSection,
+  buildSkillCatalogSection,
 } from './prompts.js'
 import { checkCommandPolicy } from './commandPolicy.js'
 import { buildRulesPromptSection } from '../rules/loader.js'
@@ -61,7 +62,8 @@ import {
   type ToolOutcome,
 } from './types.js'
 import { buildSkillContext } from '../skills/context.js'
-import { getSkill } from '../skills/loader.js'
+import { getSkill, listSkillCatalog } from '../skills/loader.js'
+import { getSkillPrefs } from '../skills/prefs.js'
 import { writeRoots as docsWriteRoots } from '../docs.js'
 import { getAgentBySlug, defaultPermissions, maxStepsOf, type AgentConfig, type AgentPermissions } from './registry.js'
 import { normalizeChatScope } from './scopes.js'
@@ -223,6 +225,10 @@ function estimateContextBreakdown(messages: Dict[]): {
 function resolveSkill(root: string, key: string): SkillDef {
   const skill = getSkill(root, key)
   if (!skill) throw new HttpError(400, '技能不存在或已停用')
+  // 在「管理技能」里隐藏的技能：不进菜单、不进提示词，直接按 skill_id 指定也不执行
+  if (getSkillPrefs().prefs.hidden.includes(skill.id)) {
+    throw new HttpError(400, '技能已被隐藏，请在「管理技能」里恢复')
+  }
   return skill
 }
 
@@ -450,6 +456,31 @@ function toolSummary(call: ToolCall): string {
   return call.name
 }
 
+/**
+ * 工具卡片「执行中」就带上的信息：命令类工具先给出命令与工作目录，
+ * 等 tool_end 再把输出与退出码补上（否则执行中的卡片展不开，看不到正在跑什么）。
+ */
+function toolStartDetail(name: string, args: Dict): Dict | null {
+  const sessionId = String(args.session_id ?? '').trim()
+  const terminal = sessionId ? { terminalId: sessionId } : {}
+  if (name === 'run_command') {
+    return { command: String(args.command ?? ''), cwd: String(args.cwd ?? '.') }
+  }
+  if (name === 'run_in_terminal') {
+    return { command: String(args.command ?? ''), ...terminal }
+  }
+  if (name === 'send_terminal_input') {
+    const keys = Array.isArray(args.keys)
+      ? (args.keys as unknown[])
+          .map((item) => String(item))
+          .join(' ')
+          .trim()
+      : ''
+    return { command: keys, ...terminal }
+  }
+  return null
+}
+
 function approvalDetail(name: string, args: Dict): Dict {
   if (name.startsWith('apitest_')) {
     const method = String(args.method ?? '').trim().toUpperCase()
@@ -550,7 +581,7 @@ function applyAssistantEvent(blocks: Dict[], event: Dict): void {
       title: event.title,
       summary: event.summary,
       state: 'running',
-      detail: null,
+      detail: event.detail ?? null,
       approval: null,
     })
     return
@@ -824,7 +855,16 @@ async function runChat(options: TurnOptions): Promise<Dict> {
       : buildChatPrompt(mode, environment, root, git.stable, selfProject, projectId)
   const rulesSection = buildRulesPromptSection(root)
   const promptWithRules = rulesSection ? `${basePrompt}\n\n${rulesSection}` : basePrompt
-  const systemText = skill ? `${promptWithRules}\n\n${buildSkillPromptSection(skill)}` : promptWithRules
+  // 可用技能目录只给代码页（对话面板）：告诉模型项目里有哪些技能可以被用户用 /slash 调用，
+  // 只放名字与描述（受预算裁剪），技能正文仍在选中后才加载。
+  const skillCatalog =
+    scope === 'code' ? buildSkillCatalogSection(listSkillCatalog(root)) : ''
+  const basePromptWithCatalog = skillCatalog
+    ? `${promptWithRules}\n\n${skillCatalog}`
+    : promptWithRules
+  const systemText = skill
+    ? `${basePromptWithCatalog}\n\n${buildSkillPromptSection(skill)}`
+    : basePromptWithCatalog
   /** 单条工具结果的 token 上限，随模型触发阈值收紧 */
   const toolResultTokenLimit = Math.min(
     settings.chatContextToolResultTokens,
@@ -1129,12 +1169,14 @@ async function runChat(options: TurnOptions): Promise<Dict> {
         })
       const emitToolStart = (call: ToolCall): void => {
         const [tool, title] = TOOL_META[call.name] ?? ['read', call.name]
+        const detail = toolStartDetail(call.name, call.arguments ?? {})
         emitEvent({
           type: 'tool_start',
           id: call.id,
           tool,
           title,
           summary: toolSummary(call),
+          ...(detail ? { detail } : {}),
         })
       }
       const emitToolEnd = (call: ToolCall, outcome: ToolOutcome): void => {

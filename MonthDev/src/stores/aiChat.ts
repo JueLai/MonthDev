@@ -8,6 +8,7 @@ import {
   forkAiChatSession,
   getAiChatSession,
   getLiveAiChatTurn,
+  listAiChatCommands,
   listAiChatSessions,
   listAiChatSkills,
   listAiModels,
@@ -24,6 +25,7 @@ import {
   streamAiChatTurn,
   updateAiModel,
   type AiApprovalMode,
+  type AiChatCommand,
   type AiChatCompactResult,
   type AiChatEvent,
   type AiChatLiveTurn,
@@ -141,6 +143,7 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
     const selectedModelId = sharedSelectedModelId
   const sessions = ref<Record<string, AiChatSession[]>>({})
   const skills = ref<Record<string, AiChatSkill[]>>({})
+  const commands = ref<AiChatCommand[]>([])
   const activeSessionIds = ref<Record<string, string>>(readStringMap(ACTIVE_SESSIONS_KEY))
   const chats = ref<Record<string, AiChatMessage[]>>({})
   const modes = ref<Record<string, AiChatMode>>(readRecord(MODES_KEY, ['agent', 'chat']))
@@ -256,7 +259,7 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
     writeMapEntry(APPROVAL_MODES_KEY, slot(projectId), value)
   }
 
-  // ------------------------------------------------------------ 技能
+  // ------------------------------------------------------------ 技能与内置指令
 
   /** 拉取项目可用技能，供输入框 / 菜单使用 */
   async function loadSkills(projectId: string): Promise<AiChatSkill[]> {
@@ -267,6 +270,13 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
 
   function projectSkills(projectId: string): AiChatSkill[] {
     return skills.value[slot(projectId)] ?? []
+  }
+
+  /** 拉取内置指令列表（全局，与项目无关） */
+  async function loadCommands(): Promise<AiChatCommand[]> {
+    const list = await listAiChatCommands()
+    commands.value = list
+    return list
   }
 
   // ------------------------------------------------------------ 会话
@@ -583,6 +593,7 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
         if (existing) {
           existing.title = event.title
           existing.summary = event.summary
+          if (event.detail) existing.detail = event.detail
           return
         }
         message.blocks.push({
@@ -592,7 +603,7 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
           title: event.title,
           summary: event.summary,
           state: 'running',
-          detail: null,
+          detail: event.detail ?? null,
           approval: null,
           question: null,
         })
@@ -1354,6 +1365,8 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
     skills,
     loadSkills,
     projectSkills,
+    commands,
+    loadCommands,
     sessionList,
     activeSessionId,
     loadSessions,

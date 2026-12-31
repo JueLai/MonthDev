@@ -2,6 +2,7 @@ import vue from '@vitejs/plugin-vue'
 import { defineConfig, loadEnv } from 'vite'
 
 // https://vite.dev/config/
+// 注意：这里的改动会触发 dev server 自动重启（可用于让浏览器拿到最新模块）。
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   // 默认指向本地 Node 后端（8100）；可用 VITE_PROXY_TARGET 覆盖

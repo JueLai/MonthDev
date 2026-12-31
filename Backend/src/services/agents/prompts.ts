@@ -171,6 +171,44 @@ export function initialUserMessage(): string {
   return '开始执行这个任务。先读相关代码，再按验收项推进；完成后调用 finish。'
 }
 
+/** 「可用技能」目录的字符预算：超出后先丢描述只留名字，再超出就不再列出（对齐 Agent Skills 的渐进披露：目录只占小头，正文才在激活时加载） */
+const SKILL_CATALOG_BUDGET = 1200
+
+/**
+ * 「可用技能」目录：只放名字与描述，告诉模型项目里有哪些技能可以被用户调用。
+ * 未选技能时拼入系统提示词；选中的技能用 buildSkillPromptSection 加载正文。
+ */
+export function buildSkillCatalogSection(
+  skills: ReadonlyArray<{ slash: string; name: string; description: string }>,
+): string {
+  if (!skills.length) return ''
+  const lines: string[] = []
+  let used = 0
+  let omitted = 0
+  for (const skill of skills) {
+    const head = `- /${skill.slash} ${skill.name}`
+    const description = skill.description.trim()
+    const full = description ? `${head}：${description}` : head
+    if (used + full.length <= SKILL_CATALOG_BUDGET) {
+      lines.push(full)
+      used += full.length
+      continue
+    }
+    if (used + head.length <= SKILL_CATALOG_BUDGET) {
+      lines.push(head)
+      used += head.length
+      continue
+    }
+    omitted += 1
+  }
+  if (omitted > 0) lines.push(`- 另有 ${omitted} 个技能未列出`)
+  return [
+    '## 可用技能（用户可在输入框用 /斜杠 调用）',
+    '这些技能只能由用户主动调用，你自己调不了；用户没选技能时，必要时可以建议用户用哪一个。',
+    lines.join('\n'),
+  ].join('\n\n')
+}
+
 /** 技能提示词段落：在基础提示词之后追加技能说明与执行方法。 */
 export function buildSkillPromptSection(skill: {
   id?: string

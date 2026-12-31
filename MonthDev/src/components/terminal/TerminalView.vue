@@ -2,8 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Terminal, type ILink } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { ClipboardPaste, Copy, RotateCcw } from 'lucide-vue-next'
+import { ClipboardPaste, Copy, Eraser, RotateCcw, TextSelect } from 'lucide-vue-next'
 import '@xterm/xterm/css/xterm.css'
+import UiContextMenu from '../ui/UiContextMenu.vue'
+import { SEPARATOR, type UiMenuEntry } from '../ui/contextMenu'
 import { terminalStreamUrl } from '../../api/terminal'
 import { isDark } from '../../utils/theme'
 
@@ -42,6 +44,9 @@ const aiLocked = computed(() => props.locked || props.readonly || remoteLocked.v
 
 /** 终端里是否有选中内容：决定顶部「复制」按钮是否可用 */
 const hasSelection = ref(false)
+
+/** 画布右键菜单（复制选中 / 粘贴 / 全选 / 清空） */
+const canvasMenu = ref<{ x: number; y: number } | null>(null)
 
 /** 已结束（正常退出或连接断开）：底部状态条代替整屏遮罩，保证输出可读 */
 const finished = computed(() => status.value === 'exited' || status.value === 'closed')
@@ -185,6 +190,39 @@ function handleTerminalKey(event: KeyboardEvent): boolean {
   return false
 }
 
+const canvasItems = computed<UiMenuEntry[]>(() => [
+  {
+    key: 'copy',
+    label: '复制选中',
+    icon: Copy,
+    disabled: !hasSelection.value,
+  },
+  {
+    key: 'paste',
+    label: '粘贴',
+    icon: ClipboardPaste,
+    disabled: aiLocked.value || status.value !== 'open',
+  },
+  SEPARATOR,
+  { key: 'select-all', label: '全选', icon: TextSelect },
+  { key: 'clear', label: '清空屏幕', icon: Eraser },
+])
+
+function openCanvasMenu(event: MouseEvent) {
+  canvasMenu.value = { x: event.clientX, y: event.clientY }
+}
+
+/** 菜单动作：都作用于当前 xterm 实例，清空只清屏不清缓冲区历史以外的状态 */
+function handleCanvasMenu(key: string) {
+  const instance = term
+  if (!instance) return
+  if (key === 'copy') void copySelection()
+  else if (key === 'paste') void pasteFromClipboard()
+  else if (key === 'select-all') instance.selectAll()
+  else if (key === 'clear') instance.clear()
+  if (!aiLocked.value) instance.focus()
+}
+
 const URL_RE = /https?:\/\/[^\s"'`<>]+/g
 
 /** 去掉 URL 末尾常见的标点，保留结尾的斜杠。 */
@@ -289,6 +327,8 @@ onMounted(() => {
     fontFamily: "'JetBrains Mono', 'Cascadia Mono', Consolas, 'PingFang SC', monospace",
     fontSize: props.fontSize,
     lineHeight: 1.35,
+    // xterm 自带的右键选词会和我们自己的菜单抢事件
+    rightClickSelectsWord: false,
     cursorBlink: !props.readonly,
     // 行数给得宽一些：跑一次 git log 这类长输出时，前面的历史不被挤出自己的缓冲
     scrollback: 20000,
@@ -363,6 +403,7 @@ onBeforeUnmount(() => {
     class="terminal-pane"
     :class="{ 'has-status': finished }"
     :style="{ background: theme.background }"
+    @contextmenu.prevent="openCanvasMenu"
   >
     <div ref="host" class="terminal-pane__host" />
     <div class="terminal-pane__tools">
@@ -404,6 +445,14 @@ onBeforeUnmount(() => {
         重启终端
       </button>
     </div>
+    <UiContextMenu
+      :visible="Boolean(canvasMenu)"
+      :x="canvasMenu?.x ?? 0"
+      :y="canvasMenu?.y ?? 0"
+      :items="canvasItems"
+      @select="handleCanvasMenu"
+      @close="canvasMenu = null"
+    />
   </div>
 </template>
 

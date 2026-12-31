@@ -497,17 +497,31 @@ export async function runSelfCheck(
     const backendOk = steps.every((step) => step.ok)
     const checkFrontend = scope !== 'backend' && existsSync(frontendDir)
     if (checkFrontend && backendOk && !signal?.aborted) {
-      steps.push(
-        await runStep(
-          runner,
-          repositoryRoot,
-          frontendDir,
-          typecheckOnly ? 'frontend.typecheck' : 'frontend.build',
-          typecheckOnly ? 'node node_modules/vue-tsc/bin/vue-tsc.js -b' : 'npm run build',
-          typecheckOnly ? TYPE_CHECK_TIMEOUT : FRONTEND_BUILD_TIMEOUT,
-          signal
-        )
+      // 前端先过一遍 vue-tsc 再做构建：vite build 不做类型检查，未导入的标识符之类
+      // 只会在运行时炸掉，整个工作台白屏（组件 setup 抛错），自举时就再也进不去了。
+      const typecheck = await runStep(
+        runner,
+        repositoryRoot,
+        frontendDir,
+        'frontend.typecheck',
+        'node node_modules/vue-tsc/bin/vue-tsc.js -b',
+        TYPE_CHECK_TIMEOUT,
+        signal
       )
+      steps.push(typecheck)
+      if (!typecheckOnly && typecheck.ok && !signal?.aborted) {
+        steps.push(
+          await runStep(
+            runner,
+            repositoryRoot,
+            frontendDir,
+            'frontend.build',
+            'npm run build',
+            FRONTEND_BUILD_TIMEOUT,
+            signal
+          )
+        )
+      }
     }
   } finally {
     await rm(distDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})

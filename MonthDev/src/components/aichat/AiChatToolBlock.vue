@@ -15,6 +15,7 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import type { AiChatBlock as ChatBlock } from '../../stores/aiChat'
+import { useIdePrefsStore } from '../../stores/idePrefs'
 import { collapseHeight } from '../../utils/collapse'
 import { vStickBottom } from '../../utils/stickBottom'
 
@@ -36,15 +37,23 @@ const emit = defineEmits<{
   (e: 'open-terminal', sessionId: string): void
 }>()
 
-/** 写入 / 删除类工具会真的改动文件，默认展开让人直接看到改了什么；读取、搜索等其余工具默认收起 */
+/** 写入 / 删除类工具会真的改动文件，在「仅写入类」策略下默认展开让人直接看到改了什么 */
 const DEFAULT_EXPANDED_TOOLS = new Set(['write', 'delete'])
 
-const defaultExpanded = computed(() => DEFAULT_EXPANDED_TOOLS.has(props.block.tool))
+const idePrefs = useIdePrefsStore()
 
-/** 块内折叠状态：写入类默认展开，其余默认收起，点击 header 切换 */
+/** 默认展开状态由界面偏好「工具卡片默认展开」决定（仅写入类 / 全部展开 / 全部收起） */
+const defaultExpanded = computed(() => {
+  const mode = idePrefs.prefs.toolBlockExpand
+  if (mode === 'all') return true
+  if (mode === 'none') return false
+  return DEFAULT_EXPANDED_TOOLS.has(props.block.tool)
+})
+
+/** 块内折叠状态：按上面的默认状态初始化，点击 header 切换 */
 const expanded = ref(defaultExpanded.value)
 
-/** 用户手动点过折叠开关后，不再被流式输出的自动展开/收起覆盖 */
+/** 用户手动点过折叠开关后，不再被流式输出的自动展开/收起与偏好变更覆盖 */
 const userToggled = ref(false)
 
 function toolIcon(tool: string) {
@@ -165,6 +174,11 @@ watch(
   },
   { immediate: true },
 )
+
+/** 在设置里改了「工具卡片默认展开」：没手动折过的块立即跟着变（手动折过的保持用户选择） */
+watch(defaultExpanded, (next) => {
+  if (!userToggled.value) expanded.value = next
+})
 </script>
 
 <template>
@@ -184,7 +198,10 @@ watch(
     >
       <component :is="toolIcon(block.tool)" :size="12" class="ai-chat__tool-icon" />
       <span class="ai-chat__tool-title">{{ block.title }}</span>
-      <span class="ai-chat__tool-summary">
+      <span
+        class="ai-chat__tool-summary"
+        :title="block.state === 'running' ? block.summary : undefined"
+      >
         <template v-if="summaryView.path">
           <button
             type="button"

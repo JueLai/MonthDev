@@ -83,7 +83,7 @@ export interface TerminalChatResult {
   steps: TerminalChatStep[]
   commands: string[]
   mode: TerminalChatMode
-  status: 'done' | 'error' | 'max_steps'
+  status: 'done' | 'error' | 'max_steps' | 'stopped'
   error: string
   /** 本次请求允许的最大步数 */
   max_steps?: number
@@ -92,6 +92,8 @@ export interface TerminalChatResult {
 }
 
 export type TerminalChatEvent =
+  /** 命令已写入终端，输出还没回来 */
+  | { type: 'step_start'; command: string }
   | { type: 'delta'; text: string }
   | { type: 'step'; step: TerminalChatStep }
   | { type: 'command'; command: string }
@@ -172,6 +174,8 @@ export function streamTerminalChat(
 export interface TerminalCommandResult {
   command: string
   output: string
+  /** 等待超过最长等待，已向终端写 Ctrl+C 打断 */
+  interrupted?: boolean
 }
 
 export function runTerminalCommand(
@@ -187,6 +191,11 @@ export function runTerminalCommand(
 
 export function resetTerminalChat(projectId: string, sessionId: string): Promise<void> {
   return api.delete<void>(`${terminalBase(projectId)}/sessions/${sessionId}/chat`)
+}
+
+/** 停止本轮：后端打断推理并向前台进程写 Ctrl+C，终端本身不关。 */
+export function stopTerminalChat(projectId: string, sessionId: string): Promise<void> {
+  return api.post<void>(`${terminalBase(projectId)}/sessions/${sessionId}/chat/stop`)
 }
 
 /** WebSocket 地址，与 HTTP 请求指向同一个后端。 */

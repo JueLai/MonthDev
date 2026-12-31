@@ -500,6 +500,8 @@ export interface SessionCommandResult {
   awaitingInput: boolean
   /** 等待超过 waitSeconds 仍未静默，命令可能仍在输出 */
   timedOut: boolean
+  /** 等待超过 maxWaitSeconds 仍未结束，已向 PTY 写 Ctrl+C 打断 */
+  interrupted: boolean
 }
 
 /** 常见交互按键到终端实际写入字符的映射 */
@@ -556,6 +558,34 @@ export function isAwaitingInput(session: TerminalSession): boolean {
   return !endsWithShellPrompt(session)
 }
 
+/**
+ * 每条 Agent 命令的起点：Wait 窗口只有 waitSeconds（≤30s），模型可能反复轮询，
+ * 所以跨多次调用记一个起点，到 maxWaitSeconds 就写 Ctrl+C 收场，而不是一直等下去。
+ */
+const pendingCommands = new WeakMap<TerminalSession, number>()
+
+/** 向 PTY 写 Ctrl+C：只打断前台进程，Shell 本身保留。 */
+export function interrupt(session: TerminalSession): void {
+  session.write('\x03')
+}
+
+/** 记下命令起点：上一条命令还挂在终端里就沿用它的起点，否则从现在开始计时。 */
+function beginCommand(session: TerminalSession): number {
+  const previous = pendingCommands.get(session)
+  const startedAt = previous !== undefined && isAwaitingInput(session) ? previous : Date.now()
+  pendingCommands.set(session, startedAt)
+  return startedAt
+}
+
+/** 响应窗口：不超过 waitSeconds，也不超过命令最长等待的剩余时间。 */
+function waitBudget(waitSeconds: number, startedAt: number, maxWaitSeconds?: number): number {
+  const window = Math.max(1, Number(waitSeconds) || 3)
+  const limit = Number(maxWaitSeconds ?? 0)
+  if (limit <= 0) return window
+  const remaining = Math.ceil((startedAt + limit * 1000 - Date.now()) / 1000)
+  return Math.max(1, Math.min(window, remaining))
+}
+
 /** 静默等待终端输出：持续有新输出则继续等，静默约 800ms 或超时后返回。 */
 async function waitForOutput(
   session: TerminalSession,
@@ -570,7 +600,12 @@ async function waitForOutput(
   let quietSince: number | null = null
 
   while (Date.now() < deadline) {
-    if (signal?.aborted) throw new HttpError(409, '命令已停止')
+    if (signal?.aborted) {
+      // 「停止」= 中断等待 + 向 PTY 写 Ctrl+C，否则命令会继续在终端里跑
+      interrupt(session)
+      pendingCommands.delete(session)
+      throw new HttpError(409, '命令已停止')
+    }
     await sleep(200)
     const size = session.scrollbackSize
     if (size !== lastSize) {
@@ -589,7 +624,8 @@ async function waitForOutput(
 function buildResult(
   session: TerminalSession,
   marker: number,
-  quiet: boolean
+  quiet: boolean,
+  interrupted = false
 ): SessionCommandResult {
   return {
     output: session.readAfter(marker).replace(/^\n+|\n+$/g, ''),
@@ -598,6 +634,45 @@ function buildResult(
     // 超时说明命令仍在持续输出，不认为停在交互提示
     awaitingInput: quiet && isAwaitingInput(session),
     timedOut: !quiet,
+    interrupted,
+  }
+}
+
+/**
+ * 等一次响应窗口并收尾：「静默」不等于命令结束（`Start-Sleep`、编译这类命令全程无输出），
+ * 只有 Shell 回到提示符才算完。在最长等待内会继续下一轮窗口，直到回到提示符或到点 Ctrl+C。
+ */
+async function settleCommand(
+  session: TerminalSession,
+  marker: number,
+  waitSeconds: number,
+  startedAt: number,
+  options: { signal?: AbortSignal; maxWaitSeconds?: number }
+): Promise<SessionCommandResult> {
+  const limit = Number(options.maxWaitSeconds ?? 0)
+  while (true) {
+    const { quiet } = await waitForOutput(
+      session,
+      marker,
+      waitBudget(waitSeconds, startedAt, options.maxWaitSeconds),
+      options.signal
+    )
+    if (quiet) {
+      const stillRunning = isAwaitingInput(session)
+      // 回到提示符说明命令结束了；没配最长等待时沿用旧行为，静默即返回
+      if (!stillRunning || limit <= 0) {
+        if (!stillRunning) pendingCommands.delete(session)
+        return buildResult(session, marker, true)
+      }
+      // 静默但命令还在跑：没到最长等待就再等一轮窗口
+    }
+    if (limit > 0 && Date.now() - startedAt >= limit * 1000) {
+      pendingCommands.delete(session)
+      interrupt(session)
+      return buildResult(session, marker, false, true)
+    }
+    // 窗口结束但未到最长等待：先把控制权交回去，下次轮询沿用同一个起点继续算
+    if (!quiet) return buildResult(session, marker, false)
   }
 }
 
@@ -606,20 +681,22 @@ export async function runSessionCommand(
   session: TerminalSession,
   command: string,
   waitSeconds: number,
-  options: { signal?: AbortSignal; lock?: boolean } = {}
+  options: { signal?: AbortSignal; lock?: boolean; maxWaitSeconds?: number } = {}
 ): Promise<SessionCommandResult> {
   const text = (command ?? '').trim()
   if (!text) throw new HttpError(400, '命令不能为空')
   if (session.state !== 'running') throw new HttpError(409, '终端会话已结束，无法执行命令')
+  // 已经按了停止：不能再往 PTY 写新命令，否则就是「停了之后又跑起来」
+  if (options.signal?.aborted) throw new HttpError(409, '命令已停止')
 
   const marker = session.scrollbackSize
   const lock = options.lock ?? true
   if (lock) session.setAgentBusy(true)
+  const startedAt = beginCommand(session)
 
   try {
     session.write(`${text}\r`)
-    const { quiet } = await waitForOutput(session, marker, waitSeconds, options.signal)
-    return buildResult(session, marker, quiet)
+    return await settleCommand(session, marker, waitSeconds, startedAt, options)
   } finally {
     if (lock) session.setAgentBusy(false)
   }
@@ -630,20 +707,21 @@ export async function sendSessionInput(
   session: TerminalSession,
   keys: string[],
   waitSeconds: number,
-  options: { signal?: AbortSignal; lock?: boolean } = {}
+  options: { signal?: AbortSignal; lock?: boolean; maxWaitSeconds?: number } = {}
 ): Promise<SessionCommandResult> {
   if (session.state !== 'running') throw new HttpError(409, '终端会话已结束，无法输入')
   const data = resolveInputKeys(keys)
   if (!data) throw new HttpError(400, 'keys 不能为空')
+  if (options.signal?.aborted) throw new HttpError(409, '命令已停止')
 
   const marker = session.scrollbackSize
   const lock = options.lock ?? true
   if (lock) session.setAgentBusy(true)
+  const startedAt = beginCommand(session)
 
   try {
     session.write(data)
-    const { quiet } = await waitForOutput(session, marker, waitSeconds, options.signal)
-    return buildResult(session, marker, quiet)
+    return await settleCommand(session, marker, waitSeconds, startedAt, options)
   } finally {
     if (lock) session.setAgentBusy(false)
   }

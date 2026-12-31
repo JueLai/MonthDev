@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 
 import { flagValue, parseFrontmatter, stringList } from '../../lib/frontmatter.js'
 import { normalizeToolNames } from '../agents/tools.js'
+import { BUILTIN_COMMANDS } from '../commands/builtin.js'
+import { getSkillPrefs } from './prefs.js'
 import type { SkillContextType, SkillDef, SkillMode, SkillSource, SkillSummary } from './types.js'
 
 const BUILTIN_DIR = fileURLToPath(new URL('../../../skills', import.meta.url))
@@ -25,6 +27,13 @@ function buildSkill(text: string, fallbackId: string, source: SkillSource): Skil
   const context = stringList(meta.context).filter((item): item is SkillContextType =>
     (VALID_CONTEXTS as string[]).includes(item)
   )
+  // 内置动作已拆成独立的内置指令（见 services/commands/builtin.ts），技能不再带动作
+  if (meta.actions !== undefined || meta.send !== undefined) {
+    console.warn(`[skills] 技能 ${id} 里的 actions / send 已废弃并被忽略：内置动作已改为内置指令`)
+  }
+  if (BUILTIN_COMMANDS.some((command) => command.slash.toLowerCase() === slash.toLowerCase())) {
+    console.warn(`[skills] 技能 ${id} 的斜杠名 /${slash} 与内置指令重名，输入该指令时会优先执行内置指令`)
+  }
 
   return {
     id,
@@ -37,6 +46,9 @@ function buildSkill(text: string, fallbackId: string, source: SkillSource): Skil
     instructions: body,
     source,
     enabled: flagValue(meta.enabled ?? true),
+    // 两个可见性开关默认都是 true；写成 false 才关
+    userInvocable: flagValue(meta['user-invocable'] ?? true),
+    modelInvocable: flagValue(meta['model-invocable'] ?? true),
   }
 }
 
@@ -79,6 +91,12 @@ export function listSkills(root: string): SkillDef[] {
   return [...merged.values()].filter((skill) => skill.enabled)
 }
 
+/** 系统提示词里的「可用技能」目录：排除 model-invocable: false 与用户隐藏掉的技能。 */
+export function listSkillCatalog(root: string): SkillDef[] {
+  const { hidden } = getSkillPrefs().prefs
+  return listSkills(root).filter((skill) => skill.modelInvocable && !hidden.includes(skill.id))
+}
+
 /** 按技能 id 或斜杠命令查找可用技能。 */
 export function getSkill(root: string, key: string): SkillDef | null {
   const wanted = key.trim().replace(/^\/+/, '').toLowerCase()
@@ -100,5 +118,7 @@ export function toSkillSummary(skill: SkillDef): SkillSummary {
     tools: skill.tools,
     context: skill.context,
     source: skill.source,
+    user_invocable: skill.userInvocable,
+    model_invocable: skill.modelInvocable,
   }
 }

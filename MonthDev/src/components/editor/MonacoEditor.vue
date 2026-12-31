@@ -5,6 +5,9 @@ import { getMonacoTheme } from '../../utils/monaco'
 import { isDark } from '../../utils/theme'
 import { isHtmlFile } from '../../utils/language'
 import { revealLabel } from '../../utils/platform'
+import UiContextMenu from '../ui/UiContextMenu.vue'
+import type { UiMenuEntry } from '../ui/contextMenu'
+import { monacoMenuItems, placeCursorAtPointer, runMonacoMenuAction } from '../../utils/monacoMenu'
 
 interface SelectionPayload {
   path: string
@@ -49,6 +52,9 @@ const emit = defineEmits<{
 }>()
 
 const container = ref<HTMLDivElement | null>(null)
+/** 右键菜单（Monaco 自带的被关掉了，统一用 UiContextMenu） */
+const menu = ref<{ x: number; y: number } | null>(null)
+const menuItems = ref<UiMenuEntry[]>([])
 const quoteVisible = ref(false)
 const quotePosition = ref({ left: 0, top: 0 })
 const models = new Map<string, monaco.editor.ITextModel>()
@@ -186,6 +192,8 @@ onMounted(() => {
     theme: getMonacoTheme(),
     readOnly: props.readOnly ?? false,
     automaticLayout: true,
+    // 右键菜单用全站统一的 UiContextMenu，不用 Monaco 自带的
+    contextmenu: false,
     fontSize: 13,
     lineHeight: 21,
     fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
@@ -298,6 +306,22 @@ watch(
   (readOnly) => editor?.updateOptions({ readOnly: readOnly ?? false }),
 )
 
+function openEditorMenu(event: MouseEvent) {
+  if (!editor) return
+  hideQuoteButton()
+  placeCursorAtPointer(editor, event)
+  menuItems.value = monacoMenuItems(editor, props.readOnly ?? false, {
+    referenceable: props.referenceable,
+    htmlFile: isHtmlFile(props.path),
+    revealLabel: revealLabel(),
+  })
+  menu.value = { x: event.clientX, y: event.clientY }
+}
+
+function handleMenuSelect(key: string) {
+  if (editor) runMonacoMenuAction(editor, key)
+}
+
 function insertSnippet(text: string) {
   if (!editor) return
 
@@ -333,7 +357,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="monaco-editor-wrap">
+  <div class="monaco-editor-wrap" @contextmenu.prevent.stop="openEditorMenu">
     <div ref="container" class="monaco-editor" />
     <button
       v-if="quotable && quoteVisible"
@@ -345,6 +369,14 @@ onBeforeUnmount(() => {
     >
       引用
     </button>
+    <UiContextMenu
+      :visible="Boolean(menu)"
+      :x="menu?.x ?? 0"
+      :y="menu?.y ?? 0"
+      :items="menuItems"
+      @select="handleMenuSelect"
+      @close="menu = null"
+    />
   </div>
 </template>
 
