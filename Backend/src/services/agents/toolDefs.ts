@@ -194,7 +194,7 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'run_in_terminal',
       description:
-        'Write a command into an existing Agent terminal and wait for its output. Check the returned awaiting_input field: if true, the program is waiting for interactive input (e.g. npm create vue prompts), do NOT call run_in_terminal again; use read_terminal to view the prompt and send_terminal_input to answer keys or text. If timed_out is true, the command is still producing output; use read_terminal to check progress.',
+        'Write a command into an existing Agent terminal and wait for its output. Check the returned awaiting_input field: if true, the program is waiting for interactive input (e.g. npm create vue prompts), do NOT call run_in_terminal again; use read_terminal to view the prompt and send_terminal_input to answer keys or text. If timed_out or still_running is true, the command is still running in that terminal (long build, resident service): the wait is over without killing it, keep using read_terminal to check progress, and do NOT write another command into the same terminal - create a new terminal instead. For resident / long-running commands that never exit on their own (dev server, database, watcher, `pg_ctl -w start`), pass background: true so it returns right after writing instead of waiting for the command to finish.',
       parameters: {
         type: 'object',
         properties: {
@@ -205,6 +205,11 @@ export const TOOL_DEFS: Dict[] = [
             minimum: 1,
             maximum: 30,
             description: 'Maximum seconds to wait for output, default 5',
+          },
+          background: {
+            type: 'boolean',
+            description:
+              'Write the command and return right away without waiting for it to exit. Use for resident / long-running commands (dev server, database, watcher, `pg_ctl -w start`): they are expected to keep running, so never wait for them to finish. The command stays in that terminal; use read_terminal to see its log and create a new terminal for other commands.',
           },
         },
         required: ['session_id', 'command'],

@@ -104,4 +104,6 @@
 - 终端画布仍保留 xterm 自己的选词行为（`rightClickSelectsWord: false`），右键纯由站点菜单接管
 - Monaco 内部的查找框、重命名框等编辑器内小控件不弹全局编辑菜单，交给编辑器自己的菜单
 - `stores/editor.ts` 的标签页 / 展开目录、各面板宽度等仍按项目 / 本地 localStorage 存，没进 `ui.prefs`（宽度类调节不当作设置项）
-- 「停止」只中断等待并向 PTY 写 Ctrl+C，不会 `terminate()` 终端；单条命令最长等待仍为 `AGENT_COMMAND_TIMEOUT`（默认 120s）
+- 「停止」只中断等待并向 PTY 写 Ctrl+C（2s 还没回到提示符就强杀 Shell 的子进程树），不会 `terminate()` 终端；
+- 单条命令最长等待为 `AGENT_COMMAND_TIMEOUT`（默认 120s），**到点只是不再等**，不再写 Ctrl+C（常驻服务不会被误杀）；
+  常驻/长跑命令（dev server、数据库、`pg_ctl -w start`）由 `run_in_terminal` 的 `background: true` 写进去就直接交还，不等它退出

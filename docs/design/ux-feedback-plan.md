@@ -230,6 +230,12 @@ items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: 
   - SSH 会话不升级强杀（命令在远端）；
   - 实测：强杀后 PowerShell 不会再执行同一行里排在后面的语句（`… ; Write-Output "exit=$LASTEXITCODE"` 不跑），即「停止」真的是停止。
   - 自检夹具：`scripts/selfcheck/fixtures/pg-like-launcher.mjs`（不吃 Ctrl+C 的启动器 + 脱钩子进程）与 `ignore-sigint.mjs`。
+- 收尾修正三（回应「服务是常驻进程，不该等它返回」）：常驻进程（dev server、postgres、watcher、`pg_ctl -w start`）本质上不会自己退出，问题不在停不下来，而在「一开始就不应该等」。两处改成一致：
+  - **新增 `background` 参数**（`runSessionCommand({ background })` / `run_in_terminal` 工具的 `background` 布尔参数 / 终端面板 `POST /run` 的 `background` 字段）：写进终端就交还，只在 `wait_seconds` 内收一段启动输出，**不应用** `maxWaitSeconds`；返回 `background: true`、`still_running: true`，且 `awaiting_input` 置 false（常驻命令不是在等人输入）。
+  - **超时不再打断**：`settleCommand` 到 `maxWaitSeconds` 只是不再等（返回 `still_running: true`），不再写 Ctrl+C——否则 `pg_ctl -w start` 这种命令一等超时就把刚拉起的服务打死。真正打断只由「停止」触发。结果字段 `interrupted` 随之移除，换成 `still_running`（`still_running: true` 只表示「没回到提示符，还在跑」）。
+  - **忙碌终端不再叠写命令**：`hasRunningCommand(session)` = 「我们写进去的命令还没回到提示符」；`run_in_terminal` 碰到它就报错提示先用 `read_terminal`、交互提示用 `send_terminal_input`、新命令另开 `create_terminal`（以前往这种终端写只会被当成那个进程的 stdin）。
+  - 提示词同步：`prompts.ts` 规则 7 补 `background: true` 的用法与「一个终端只跑一件常驻事」，规则 8 补「超时不打断，`still_running` 说明还在跑」；终端面板 agent 的 `run_command` 工具定义与规则同步加上 `background`。
+  - 自检探针 `terminal-stop.mjs` 随之改写：常驻命令 `background` 立即交还且进程确实在跑、停止能清掉启动器与脱钩子进程且同一条命令里后面的语句不执行、超时只交还控制权不打断、普通命令不误标。
 
 ---
 

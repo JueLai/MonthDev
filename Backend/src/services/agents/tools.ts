@@ -27,7 +27,12 @@ import {
   scheduleDeferredRestart,
 } from '../selfRestart.js'
 import * as terminalService from '../terminal/index.js'
-import { isAwaitingInput, runSessionCommand, sendSessionInput } from '../terminal/session.js'
+import {
+  hasRunningCommand,
+  isAwaitingInput,
+  runSessionCommand,
+  sendSessionInput,
+} from '../terminal/session.js'
 import { webFetch, webSearch } from './web.js'
 import { runApiTestTool } from './toolsApiTest.js'
 import { checkCommandPolicy } from './commandPolicy.js'
@@ -1018,11 +1023,18 @@ export async function executeTool(
       const verdict = checkCommandPolicy(command, { projectId: ctx.project_id })
       if (verdict.decision === 'deny') throw new ToolError(`命令被策略禁止：${verdict.reason}`)
       const waitSeconds = Math.max(1, Math.min(Number(args.wait_seconds ?? 0) || 5, 30))
+      const background = args.background === true
+      if (hasRunningCommand(session)) {
+        throw new ToolError(
+          '这个终端里有命令还在跑（或停在交互提示）：先用 read_terminal 查看，交互提示用 send_terminal_input 回答，要执行新命令请用 create_terminal 新建终端'
+        )
+      }
       let result: Awaited<ReturnType<typeof runSessionCommand>>
       try {
         result = await runSessionCommand(session, command, waitSeconds, {
           signal: ctx.signal,
-          maxWaitSeconds: settings.agentCommandTimeout,
+          background,
+          ...(background ? {} : { maxWaitSeconds: settings.agentCommandTimeout }),
         })
       } catch (error) {
         throw new ToolError((error as Error).message)
@@ -1042,12 +1054,13 @@ export async function executeTool(
           exit_code: result.exitCode,
           awaiting_input: result.awaitingInput,
           timed_out: result.timedOut,
-          interrupted: result.interrupted,
+          still_running: result.stillRunning,
+          background: result.background,
           output: clipped,
         },
         tool,
         title,
-        summary: `${command.slice(0, 80)}${result.awaitingInput ? ' · 等待输入' : ''}${result.interrupted ? ' · 已中断' : ''}`,
+        summary: `${command.slice(0, 80)}${result.background ? ' · 后台常驻' : result.stillRunning ? ' · 仍在运行' : ''}${result.awaitingInput ? ' · 等待输入' : ''}`,
         detail: {
           terminalId: session.id,
           command,
@@ -1095,12 +1108,12 @@ export async function executeTool(
           exit_code: result.exitCode,
           awaiting_input: result.awaitingInput,
           timed_out: result.timedOut,
-          interrupted: result.interrupted,
+          still_running: result.stillRunning,
           output: clipped,
         },
         tool,
         title,
-        summary: `${preview}${result.awaitingInput ? ' · 等待输入' : ''}${result.interrupted ? ' · 已中断' : ''}`,
+        summary: `${preview}${result.awaitingInput ? ' · 等待输入' : result.stillRunning ? ' · 仍在运行' : ''}`,
         detail: {
           terminalId: session.id,
           output: clipped ? textLines(clipped, 200) : [],
