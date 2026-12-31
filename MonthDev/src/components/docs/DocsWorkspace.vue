@@ -17,6 +17,7 @@ import { DOC_EXTENSIONS, categoryLabel, extensionOf } from '../../utils/docs'
 import { detectLanguage, isImageFile } from '../../utils/language'
 import { collapseWidth } from '../../utils/collapse'
 import { basename, dirname, relativePath } from '../../utils/path'
+import { previewCopyItems, runPreviewCopy } from '../../utils/previewMenu'
 
 const props = defineProps<{
   projectId: string
@@ -31,7 +32,7 @@ const chatOpen = ref(true)
 /** 对话面板全宽模式：隐藏文档区，仅保留目录与对话面板 */
 const chatExpanded = ref(false)
 const fullWidth = ref(false)
-const contextMenu = ref<{ x: number; y: number } | null>(null)
+const contextMenu = ref<{ x: number; y: number; selection: string } | null>(null)
 const activeImage = ref<string | null>(null)
 const editorRef = ref<{ insertSnippet: (text: string) => void } | null>(null)
 /** 跨文档跳转后要对齐的锚点，预览完成滚动后清空 */
@@ -174,15 +175,21 @@ async function initRepo(repo: string) {
 }
 
 function openContextMenu(event: MouseEvent) {
-  contextMenu.value = { x: event.clientX, y: event.clientY }
+  contextMenu.value = {
+    x: event.clientX,
+    y: event.clientY,
+    // 选区不是响应式的，右键当场记下
+    selection: window.getSelection()?.toString() ?? '',
+  }
 }
 
 function closeContextMenu() {
   contextMenu.value = null
 }
 
-/** 文档区右键菜单：预览 / 编辑模式与页宽（与全站同一套 UiContextMenu） */
+/** 文档区右键菜单：预览区复制 + 预览/编辑模式与页宽（与全站同一套 UiContextMenu） */
 const contextMenuItems = computed<UiMenuEntry[]>(() => [
+  ...previewCopyItems(contextMenu.value?.selection ?? '', store.docsActiveContent),
   { key: 'preview', label: '预览模式', checked: mode.value === 'preview' },
   { key: 'edit', label: '编辑模式', checked: mode.value === 'edit' },
   SEPARATOR,
@@ -190,6 +197,11 @@ const contextMenuItems = computed<UiMenuEntry[]>(() => [
 ])
 
 function handleContextMenuSelect(key: string) {
+  const copied = runPreviewCopy(key, contextMenu.value?.selection ?? '', store.docsActiveContent)
+  if (copied) {
+    toast.success(copied)
+    return
+  }
   if (key === 'preview') mode.value = 'preview'
   else if (key === 'edit') mode.value = 'edit'
   else if (key === 'width') fullWidth.value = !fullWidth.value

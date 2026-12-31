@@ -10,6 +10,7 @@ import {
   FlaskConical,
   GitBranch,
   RotateCw,
+  SquarePen,
   Terminal,
   X,
   Upload,
@@ -54,6 +55,7 @@ import {
 import { collapseHeight, collapseWidth } from '../utils/collapse'
 import { useTreeFileDrop } from '../utils/treeFileDrop'
 import { previewUrl, revealInExplorer } from '../api/files'
+import { previewCopyItems, runPreviewCopy } from '../utils/previewMenu'
 import { useSelfBackendRestart } from '../utils/selfBackend'
 import { getErrorMessage } from '../api/client'
 import { useToastStore } from '../stores/toast'
@@ -305,6 +307,32 @@ function handleNavMenuSelect(key: string) {
   if (!target) return
   if (key === 'switch') selectSection(target.key)
   else if (key === 'exit') void router.push('/')
+}
+
+/** 代码 tab 的 Markdown 预览区右键菜单（预览是渲染出的 DOM，没有输入控件，得自己接管） */
+const previewMenu = ref<{ x: number; y: number; selection: string } | null>(null)
+
+const previewMenuItems = computed<UiMenuEntry[]>(() => [
+  ...previewCopyItems(previewMenu.value?.selection ?? '', store.activeContent),
+  { key: 'edit', label: '编辑视图', icon: SquarePen },
+])
+
+function openPreviewMenu(event: MouseEvent) {
+  previewMenu.value = {
+    x: event.clientX,
+    y: event.clientY,
+    // 选区不是响应式的，右键当场记下
+    selection: window.getSelection()?.toString() ?? '',
+  }
+}
+
+function handlePreviewMenuSelect(key: string) {
+  const copied = runPreviewCopy(key, previewMenu.value?.selection ?? '', store.activeContent)
+  if (copied) {
+    toast.success(copied)
+    return
+  }
+  if (key === 'edit') previewMode.value = false
 }
 
 async function enterProject(id: string) {
@@ -860,6 +888,7 @@ onBeforeUnmount(() => {
               :path="store.activePath"
               :project-id="projectId"
               @open-link="openPreviewLink"
+              @contextmenu.prevent="openPreviewMenu"
             />
             <MonacoEditor
               v-show="!isImage && !(isMarkdown && previewMode)"
@@ -876,6 +905,15 @@ onBeforeUnmount(() => {
               @quote-selection="handleQuoteSelection"
               @add-reference="handleAddReference"
               @cursor-change="handleCursorChange"
+            />
+            <!-- Markdown 预览区右键菜单：复制选中 / 复制全文 / 切回编辑视图 -->
+            <UiContextMenu
+              :visible="Boolean(previewMenu)"
+              :x="previewMenu?.x ?? 0"
+              :y="previewMenu?.y ?? 0"
+              :items="previewMenuItems"
+              @select="handlePreviewMenuSelect"
+              @close="previewMenu = null"
             />
           </template>
           <div v-else class="editor-empty">从左侧选择文件</div>

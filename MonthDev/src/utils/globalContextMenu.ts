@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { ClipboardPaste, Copy, Redo2, Scissors, TextSelect, Undo2 } from 'lucide-vue-next'
 import { SEPARATOR, type UiMenuEntry } from '../components/ui/contextMenu'
+import { writeClipboard } from './clipboard'
 
 /**
  * 全局右键拦截：
@@ -109,24 +110,6 @@ export function textEditMenuItems(state: TextEditMenuState): UiMenuEntry[] {
     { key: 'paste', label: '粘贴', icon: ClipboardPaste, disabled: state.readOnly },
     { key: 'selectAll', label: '全选', icon: TextSelect },
   ]
-}
-
-async function writeClipboard(text: string): Promise<void> {
-  if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-    return
-  } catch {
-    // 非安全上下文 / 无权限：退回 execCommand
-  }
-  const area = document.createElement('textarea')
-  area.value = text
-  area.style.position = 'fixed'
-  area.style.opacity = '0'
-  document.body.appendChild(area)
-  area.select()
-  document.execCommand('copy')
-  area.remove()
 }
 
 /** 用剪贴板内容替换控件选区，并触发 input 让 v-model 同步 */

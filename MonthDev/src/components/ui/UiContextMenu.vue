@@ -102,8 +102,12 @@ function handleWindowClick(event: MouseEvent): void {
   emit('close')
 }
 
-/** 菜单内部滚动不算「页面滚动」，只有外部滚动才关 */
-function handleScroll(event: Event): void {
+/**
+ * 只有用户主动滚动（滚轮 / 触摸）才关菜单：程序性滚动不算。
+ * AI 流式输出时聊天面板会在每个分片后自动跟到底部（el.scrollTop = ...），
+ * 监听 scroll 的话菜单刚弹出来就被下一次自动滚动收掉了。菜单内部滚动也不关。
+ */
+function handleUserScroll(event: Event): void {
   if (!props.visible) return
   const target = event.target as Node | null
   if (target && menu.value?.contains(target)) return
@@ -121,7 +125,8 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
 onMounted(() => {
   window.addEventListener('click', handleWindowClick)
   window.addEventListener('resize', handleWindowResize)
-  window.addEventListener('scroll', handleScroll, true)
+  window.addEventListener('wheel', handleUserScroll, { capture: true, passive: true })
+  window.addEventListener('touchmove', handleUserScroll, { capture: true, passive: true })
   window.addEventListener('keydown', handleGlobalKeydown)
 })
 
@@ -129,7 +134,8 @@ onBeforeUnmount(() => {
   if (openMenu === instance) openMenu = null
   window.removeEventListener('click', handleWindowClick)
   window.removeEventListener('resize', handleWindowResize)
-  window.removeEventListener('scroll', handleScroll, true)
+  window.removeEventListener('wheel', handleUserScroll, true)
+  window.removeEventListener('touchmove', handleUserScroll, true)
   window.removeEventListener('keydown', handleGlobalKeydown)
 })
 </script>

@@ -151,6 +151,14 @@ items: Array<{ key, label, icon?, danger?, disabled?, checked? } | { separator: 
 - `DocsWorkspace.vue` 的文档区右键从 `@contextmenu.capture.prevent.stop` 改成 `@contextmenu.prevent`：编辑器区域由 `MonacoEditor` 的 `.stop` 接管，其余（预览 / 空白）仍是文档自己的「预览模式 / 编辑模式 / 固定页宽」。
 - 同时把文档区自己那套自绘 `.docs-menu` 也换成了 `UiContextMenu`（`checked` 展示模式与页宽），全库再无第二套菜单外壳。
 
+#### 修订三（流式输出时菜单被收、md 预览接管）
+
+1. **AI 输出时右键菜单刚弹就被收**：`UiContextMenu` 之前用 `scroll`（捕获）关菜单，而流式输出时聊天面板每个分片后都会 `el.scrollTop = el.scrollHeight` 自动跟到底部——这个程序性滚动也会触发 `scroll`，菜单弹出来就被下一次自动滚动收掉。现在改为只听用户手势：`wheel` / `touchmove`（捕获、passive），菜单内部滚动仍不关；键盘滚动与程序性滚动不再影响菜单。
+2. **Markdown 预览区右键没有接管**：预览区是渲染出的 DOM（不是 input / textarea / contenteditable），全局编辑菜单管不到，原生菜单又被抑制，右键就静默了。新增 `utils/previewMenu.ts`：`previewCopyItems(selection, content)` → 「复制选中 / 复制全文」+ 分隔线，`runPreviewCopy()` 执行并返回提示文案；剪贴板写入抽到共用 `utils/clipboard.ts`（`globalContextMenu.ts` 改用）。两个预览入口都接：
+   - 「代码」tab 的 md 预览（`WorkBenchView.vue`）：菜单 = 复制选中 / 复制全文 / 编辑视图（`previewMode = false`）。
+   - 「文档」tab 的预览（`DocsWorkspace.vue`）：菜单 = 复制选中 / 复制全文 / 预览模式 / 编辑模式 / 固定页宽，与上面一致。
+   - 两处都在右键那一刻记下 `window.getSelection()`（选区不是响应式的，菜单弹出后可能丢）。
+
 ---
 
 ## 方案 3：执行中的指令不可见
