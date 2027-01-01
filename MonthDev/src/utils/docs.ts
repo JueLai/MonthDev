@@ -2,6 +2,11 @@
 export const DOC_ROOT = 'md-docs'
 export const LEGACY_DOC_ROOT = 'docs'
 export const DOC_ASSETS_DIR = 'assets'
+/**
+ * 不属于 md-docs 的 Markdown 文档（代码树里打开的）粘贴图片的存放目录：项目根 assets/。
+ * md-docs 里的文档仍用各自的文档根下的 assets/（见 uploadDocAsset）。
+ */
+export const PROJECT_ASSETS_DIR = 'assets'
 
 export const DOC_EXTENSIONS = ['.md', '.txt']
 
@@ -10,6 +15,14 @@ const CATEGORY_LABELS: Record<string, string> = {
   dev: '开发文档',
   api: '接口文档',
   test: '测试文档',
+}
+
+/** 路径位于 md-docs 文档根下时返回它所属的仓库路径（项目根仓库为 ''），否则返回 null。 */
+export function docsRepoOfPath(path: string): string | null {
+  const parts = path.split('/')
+  const index = parts.indexOf(DOC_ROOT)
+  if (index === -1) return null
+  return parts.slice(0, index).join('/')
 }
 
 export function categoryLabel(name: string): string {

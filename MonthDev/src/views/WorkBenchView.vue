@@ -51,7 +51,11 @@ import {
 } from '../utils/language'
 import { collapseHeight, collapseWidth } from '../utils/collapse'
 import { useTreeFileDrop } from '../utils/treeFileDrop'
-import { previewUrl, revealInExplorer } from '../api/files'
+import { previewUrl, revealInExplorer, uploadFile, createEntry } from '../api/files'
+import { uploadDocAsset } from '../api/docs'
+import { basename, dirname, relativePath } from '../utils/path'
+import { imageMarkdown } from '../utils/markdownEdit'
+import { PROJECT_ASSETS_DIR, docsRepoOfPath } from '../utils/docs'
 import { previewCopyItems, runPreviewCopy } from '../utils/previewMenu'
 import { useSelfBackendRestart } from '../utils/selfBackend'
 import { getErrorMessage } from '../api/client'
@@ -301,6 +305,8 @@ const previewMenuItems = computed<UiMenuEntry[]>(() => [
 ])
 
 function openPreviewMenu(event: MouseEvent) {
+  // 可编辑预览里右键交给全局编辑菜单（撤销 / 剪切 / 复制 / 粘贴），不再叠第二套菜单
+  if ((event.target as HTMLElement | null)?.closest('.doc-preview__body.is-editable')) return
   previewMenu.value = {
     x: event.clientX,
     y: event.clientY,
@@ -498,6 +504,50 @@ const activeLanguageLabel = computed(() =>
 
 function handleUpdate(value: string) {
   if (store.activePath) store.updateContent(store.activePath, value)
+}
+
+/** 预览区（可编辑状态）：粘贴的图片上传后从光标处插回正文 */
+const previewRef = ref<{ insertMarkdown: (text: string) => void } | null>(null)
+
+/** 确保项目根 assets/ 存在（图片统一存这里，不存在就建一个） */
+async function ensureProjectAssets(): Promise<void> {
+  const id = projectId.value
+  if (!id) return
+  if (store.nodeAt(PROJECT_ASSETS_DIR)?.type === 'directory') return
+  try {
+    await createEntry(id, '', PROJECT_ASSETS_DIR, 'directory')
+    await store.refreshTree()
+  } catch {
+    // 已经存在（目录树还没加载到这一层等）：忽略，真建不出来时后续上传会报错
+  }
+}
+
+async function insertPreviewImages(files: File[]) {
+  const id = projectId.value
+  const path = store.activePath
+  if (!id || !path) return
+
+  // md-docs 里的文档走文档页那套（文档根/assets + 时间戳命名），
+  // 其它 Markdown 文档的图片统一放到项目根 assets/ 下
+  const docsRepo = docsRepoOfPath(path)
+  if (docsRepo === null) await ensureProjectAssets()
+  const dir = dirname(path)
+
+  for (const file of files) {
+    try {
+      const saved =
+        docsRepo === null
+          ? await uploadFile(id, PROJECT_ASSETS_DIR, file)
+          : await uploadDocAsset(id, docsRepo, file)
+      previewRef.value?.insertMarkdown(
+        imageMarkdown(basename(saved.path), relativePath(dir, saved.path)),
+      )
+      await store.refreshTree()
+      if (docsRepo !== null) await store.refreshDocs()
+    } catch (err) {
+      toast.error(getErrorMessage(err))
+    }
+  }
 }
 
 function openInBrowser(path: string) {
@@ -821,6 +871,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="code-switch__item"
                   :class="{ 'is-active': previewMode }"
+                  title="预览（可直接在渲染结果上编辑）"
                   @click="previewMode = true"
                 >
                   预览
@@ -861,9 +912,14 @@ onBeforeUnmount(() => {
             />
             <DocPreview
               v-else-if="isMarkdown && previewMode"
+              ref="previewRef"
               :content="store.activeContent"
               :path="store.activePath"
               :project-id="projectId"
+              editable
+              @update:content="handleUpdate"
+              @save="store.saveFile()"
+              @paste-images="insertPreviewImages"
               @open-link="openPreviewLink"
               @contextmenu.prevent="openPreviewMenu"
             />

@@ -21,6 +21,7 @@ import { detectLanguage, isImageFile } from '../../utils/language'
 import { collapseWidth } from '../../utils/collapse'
 import { basename, dirname, relativePath } from '../../utils/path'
 import { previewCopyItems, runPreviewCopy } from '../../utils/previewMenu'
+import { imageMarkdown } from '../../utils/markdownEdit'
 
 const props = defineProps<{
   projectId: string
@@ -48,6 +49,8 @@ const fullWidth = ref(false)
 const contextMenu = ref<{ x: number; y: number; selection: string } | null>(null)
 const activeImage = ref<string | null>(null)
 const editorRef = ref<{ insertSnippet: (text: string) => void } | null>(null)
+/** 预览区（可编辑状态）：上传完的图片从光标处插回去 */
+const previewRef = ref<{ insertMarkdown: (text: string) => void } | null>(null)
 const chatRef = ref<InstanceType<typeof AiChatPanel> | null>(null)
 /** 跨文档跳转后要对齐的锚点，预览完成滚动后清空 */
 const docAnchor = ref('')
@@ -224,6 +227,8 @@ async function initRepo(repo: string) {
 }
 
 function openContextMenu(event: MouseEvent) {
+  // 可编辑预览里右键交给全局编辑菜单（撤销 / 剪切 / 复制 / 粘贴），不再叠第二套菜单
+  if ((event.target as HTMLElement | null)?.closest('.doc-preview__body.is-editable')) return
   contextMenu.value = {
     x: event.clientX,
     y: event.clientY,
@@ -295,7 +300,10 @@ async function insertImages(files: File[]) {
     try {
       const asset = await uploadDocAsset(target.projectId, repo, file)
       const relative = relativePath(dirname(target.path), asset.path)
-      editorRef.value?.insertSnippet(`![${basename(asset.path)}](${relative})`)
+      const snippet = imageMarkdown(basename(asset.path), relative)
+      // 预览模式下预览区自己插到光标处，编辑模式插到 Monaco
+      if (mode.value === 'preview') previewRef.value?.insertMarkdown(snippet)
+      else editorRef.value?.insertSnippet(snippet)
       await store.refreshDocs()
     } catch (err) {
       toast.error(getErrorMessage(err))
@@ -569,6 +577,7 @@ watch(
                 type="button"
                 class="docs-switch__item"
                 :class="{ 'is-active': mode === 'preview' }"
+                title="预览（可直接在渲染结果上编辑）"
                 @click="mode = 'preview'"
               >
                 预览
@@ -589,11 +598,16 @@ watch(
         <div v-else class="docs__content" @contextmenu.prevent="openContextMenu">
           <DocPreview
             v-if="mode === 'preview'"
+            ref="previewRef"
             :content="store.docsActiveContent"
             :path="activeDocPath"
             :project-id="activeDocProjectId"
             :full-width="fullWidth"
             :anchor="docAnchor"
+            editable
+            @update:content="handleUpdate"
+            @save="store.saveDocFile()"
+            @paste-images="insertImages"
             @open-link="openDocLink"
             @anchor-done="docAnchor = ''"
           />
