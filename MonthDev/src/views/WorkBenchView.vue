@@ -35,8 +35,7 @@ import TerminalPanel from '../components/terminal/TerminalPanel.vue'
 import ApiTestWorkspace from '../components/apitest/ApiTestWorkspace.vue'
 import AiChatPanel from '../components/aichat/AiChatPanel.vue'
 import ScratchPad from '../components/workspace/ScratchPad.vue'
-import ThemeToggle from '../components/ui/ThemeToggle.vue'
-import IdeSettingsButton from '../components/ui/IdeSettingsButton.vue'
+import AppHeader from '../components/layout/AppHeader.vue'
 import UiAvatar from '../components/ui/UiAvatar.vue'
 import UiConfirmDialog from '../components/ui/UiConfirmDialog.vue'
 import UiContextMenu from '../components/ui/UiContextMenu.vue'
@@ -680,11 +679,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="editor-page">
-    <header class="editor-header">
-      <div class="editor-header__left">
+    <AppHeader>
+      <!-- 项目上下文：项目名 + 项目模块 tab（全局导航由 AppHeader 常驻） -->
+      <template #context>
         <UiAvatar class="editor-header__logo" :src="projectLogo" :name="projectName" :size="20" />
-        <span class="editor-header__brand">Workbench</span>
-        <span class="editor-header__divider" aria-hidden="true" />
+        <span class="editor-header__project">{{ projectName }}</span>
         <nav class="editor-header__nav" role="tablist" aria-label="项目模块">
           <button
             v-for="section in sections"
@@ -709,9 +708,9 @@ onBeforeUnmount(() => {
           @select="handleNavMenuSelect"
           @close="navMenu = null"
         />
-      </div>
+      </template>
 
-      <div class="editor-header__right">
+      <template #actions>
         <LayoutToggles
           v-if="activeSection === 'code'"
           :sidebar-open="!sidebarCollapsed"
@@ -740,14 +739,15 @@ onBeforeUnmount(() => {
             {{ restartingBackend ? '重启中…' : '重启后端' }}
           </button>
         </template>
-        <IdeSettingsButton />
-        <ThemeToggle />
+      </template>
+
+      <template #back>
         <RouterLink to="/" class="editor-header__back" title="退出项目">
           <ArrowLeft :size="14" />
           退出项目
         </RouterLink>
-      </div>
-    </header>
+      </template>
+    </AppHeader>
 
     <div
       class="editor-body"
@@ -1038,27 +1038,6 @@ onBeforeUnmount(() => {
   letter-spacing: normal;
 }
 
-.editor-header {
-  position: relative;
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: space-between;
-  height: 42px;
-  padding: 0 16px;
-  background: var(--banner-bg);
-  border-bottom: 1px solid var(--banner-border);
-  box-shadow: var(--banner-shadow);
-}
-
-.editor-header__left {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
 .editor-header__back {
   display: flex;
   flex-shrink: 0;
@@ -1089,14 +1068,6 @@ onBeforeUnmount(() => {
 .editor-header__back:focus-visible {
   outline: 1px solid var(--banner-focus);
   outline-offset: -1px;
-}
-
-.editor-header__right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
-  min-width: 0;
 }
 
 .editor-header__self-badge {
@@ -1161,7 +1132,8 @@ onBeforeUnmount(() => {
   }
 }
 
-.editor-header .editor-header__logo {
+/* 项目上下文（AppHeader 的插槽内容）：项目 logo + 项目名 */
+.editor-header__logo {
   flex-shrink: 0;
   width: 20px;
   height: 20px;
@@ -1172,18 +1144,15 @@ onBeforeUnmount(() => {
   color: var(--banner-text-muted);
 }
 
-.editor-header__brand {
+.editor-header__project {
   flex-shrink: 0;
+  max-width: 180px;
+  overflow: hidden;
   color: var(--banner-text);
   font-size: 13px;
   font-weight: 600;
-}
-
-.editor-header__divider {
-  flex-shrink: 0;
-  width: 1px;
-  height: 16px;
-  background: var(--banner-divider);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .editor-header__nav {
