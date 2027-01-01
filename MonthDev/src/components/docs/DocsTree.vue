@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ChevronRight, Folder, FolderGit2, FolderOpen } from 'lucide-vue-next'
+import { ChevronRight, Folder, FolderOpen } from 'lucide-vue-next'
 import { useEditorStore } from '../../stores/editor'
 import { categoryLabel } from '../../utils/docs'
 import FileTypeIcon from '../editor/FileTypeIcon.vue'
@@ -51,8 +51,6 @@ function displayName(node: FileNode, depth: number) {
 
 interface TreeGroup {
   key: string
-  /** 分组标题；空串表示不分组、直接渲染 */
-  label: string
   nodes: FileNode[]
 }
 
@@ -63,12 +61,12 @@ function inDocsRoot(path: string, docsRoot: string) {
 }
 
 /**
- * 仓库节点的子项分组：仓库根的 README 与文档根目录下的内容原本混在同一层，
- * 同时看到多个同名 README 时分不清层级，这里按路径分开并加分组标题。
+ * 仓库节点的子项分组：仓库根的文件（README 等）排在前面，文档根目录下的内容跟在后面。
+ * 不再显示「根目录 / 文档目录」分组标题，只保留先后顺序。
  */
 const groups = computed<TreeGroup[]>(() => {
   const repo = props.repo
-  const all: TreeGroup[] = [{ key: 'all', label: '', nodes: props.nodes }]
+  const all: TreeGroup[] = [{ key: 'all', nodes: props.nodes }]
   if (!repo || repo.kind !== 'repo') return all
 
   const docsRoot = repo.docsRoot ?? ''
@@ -77,14 +75,9 @@ const groups = computed<TreeGroup[]>(() => {
   // 只有一类时不必分组（例如文档库、仓库根没有 README）
   if (!rootNodes.length || !docNodes.length) return all
 
-  const repoPath = repo.repoPath ?? ''
-  const prefix = repoPath ? `${repoPath}/` : ''
-  const docsLabel =
-    prefix && docsRoot.startsWith(prefix) ? docsRoot.slice(prefix.length) : docsRoot
-
   return [
-    { key: 'root', label: '根目录', nodes: rootNodes },
-    { key: 'docs', label: docsLabel ? `文档目录 ${docsLabel}` : '文档目录', nodes: docNodes },
+    { key: 'root', nodes: rootNodes },
+    { key: 'docs', nodes: docNodes },
   ]
 })
 
@@ -124,29 +117,15 @@ function rowStyle(depth: number) {
     </li>
 
     <template v-for="group in groups" :key="group.key">
-      <li v-if="group.label" class="docs-tree__group" :style="rowStyle(depth)">
-        {{ group.label }}
-      </li>
-
       <li v-for="node in group.nodes" :key="node.path">
         <div v-if="node.kind === 'repo'" class="docs-tree__repo" :style="rowStyle(depth)">
+          <!-- 仓库根节点永远展开，不可收起 -->
           <button
             type="button"
-            class="docs-tree__item docs-tree__item--repo"
-            @click="store.toggleDocsExpanded(node.path)"
+            class="docs-tree__item docs-tree__item--repo docs-tree__item--static"
             @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
           >
-            <ChevronRight
-              class="docs-tree__chevron"
-              :class="{ 'is-open': store.docsExpandedPaths.has(node.path) }"
-              :size="13"
-            />
-            <FolderOpen
-              v-if="store.docsExpandedPaths.has(node.path)"
-              class="docs-tree__folder"
-              :size="15"
-            />
-            <FolderGit2 v-else class="docs-tree__folder" :size="15" />
+            <FolderOpen class="docs-tree__folder" :size="15" />
             <span class="docs-tree__name">{{ node.name }}</span>
             <span v-if="node.library" class="docs-tree__badge">项目</span>
           </button>
@@ -222,7 +201,11 @@ function rowStyle(depth: number) {
         </button>
 
         <DocsTree
-          v-if="node.type === 'directory' && store.docsExpandedPaths.has(node.path) && node.children"
+          v-if="
+            node.type === 'directory' &&
+            (node.kind === 'repo' || store.docsExpandedPaths.has(node.path)) &&
+            node.children
+          "
           :nodes="node.children"
           :depth="depth + 1"
           :parent-path="node.path"
@@ -242,17 +225,6 @@ function rowStyle(depth: number) {
   list-style: none;
   margin: 0;
   padding: 0;
-}
-
-/* 分组标题：仓库根目录与文档目录分开显示，避免同名 README 混在一起 */
-.docs-tree__group {
-  padding: 6px 8px 2px;
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  line-height: 1.4;
-  user-select: none;
 }
 
 .docs-tree__repo {
@@ -287,6 +259,15 @@ function rowStyle(depth: number) {
 
 .docs-tree__item--repo {
   font-weight: 500;
+}
+
+/* 仓库根节点固定展开：没有折叠交互，也就不要 hover 反馈 */
+.docs-tree__item--static {
+  cursor: default;
+}
+
+.docs-tree__item--static:hover {
+  background: transparent;
 }
 
 .docs-tree__item .docs-tree__chevron {
