@@ -6,8 +6,6 @@ import AppHeader from '../components/layout/AppHeader.vue'
 const route = useRoute()
 
 const fullBleed = computed(() => route.meta.fullBleed === true)
-/** 导航页：顶栏做成半透明磨砂，让壁纸从背后透出来 */
-const translucentBanner = computed(() => route.name === 'nav')
 
 onMounted(() => {
   document.body.classList.add('fullscreen-route')
@@ -20,7 +18,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="workspace">
-    <AppHeader :translucent="translucentBanner" />
+    <AppHeader />
 
     <div class="workspace__content" :class="{ 'is-full': fullBleed }">
       <RouterView />

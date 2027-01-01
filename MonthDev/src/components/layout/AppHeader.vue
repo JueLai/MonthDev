@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
+import type { Component } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Bot, ChevronDown, Compass, Database, GitBranch } from 'lucide-vue-next'
+import {
+  Bot,
+  ChevronDown,
+  Code2,
+  Compass,
+  Database,
+  FileText,
+  FlaskConical,
+  GitBranch,
+  Terminal,
+} from 'lucide-vue-next'
 import IdeSettingsButton from '../ui/IdeSettingsButton.vue'
 import ThemeToggle from '../ui/ThemeToggle.vue'
 import ProjectManagerDialog from '../workspace/ProjectManagerDialog.vue'
@@ -11,27 +22,58 @@ import type { Project } from '../../api/types'
 /**
  * 统一顶栏外壳：WorkspaceLayout（全局页面）与 WorkBenchView（项目内）共用同一条顶栏。
  *
- * 左侧固定为当前项目名（+ 全局导航）；进入项目后由调用方通过插槽追加项目上下文：
- *   #context  项目模块 tab（代码/文档/测试/终端）
- *   #actions  项目专属按钮（布局开关、自举徽标、重启后端…）
+ * 左侧固定为当前项目名 + 导航；导航项与项目模块 tab 按下面的固定顺序混排：
+ *   导航 ·（代码 文档 测试）· Agent ·（终端）· 数据库 · Gitea
+ * 项目模块 tab 直接在这里渲染（链接到「当前项目」的工作台），任何页面看到的顶栏都一模一样；
+ * 全局页面上点它们 = 进上次打开的项目看该模块。
+ * 进入项目后还可通过插槽追加项目专属按钮：
+ *   #actions  布局开关、自举徽标、重启后端…
  * 右侧的设置齿轮与主题切换由顶栏自己渲染，保证两处入口位置一致。
  *
  * 「项目管理」也收在顶栏：点当前项目名开弹窗（项目页已退役，弹窗才是入口）。
- *
- * translucent：导航页的磨砂渐隐（壁纸从顶栏背后透出）。
  */
-const props = defineProps<{ translucent?: boolean }>()
 const route = useRoute()
 const router = useRouter()
 const workspace = useWorkspaceStore()
 const logoUrl = `${import.meta.env.BASE_URL}favicon.svg`
 
-const globalNav = [
-  { label: '导航', name: 'nav', to: '/nav', icon: Compass },
-  { label: 'Agent', name: 'agents', to: '/agents', icon: Bot },
+const navLeading = [{ label: '导航', name: 'nav', to: '/nav', icon: Compass }]
+const navMiddle = [{ label: 'Agent', name: 'agents', to: '/agents', icon: Bot }]
+const navTrailing = [
   { label: '数据库', name: 'database', to: '/database', icon: Database },
   { label: 'Gitea', name: 'gitea', to: '/gitea', icon: GitBranch },
 ]
+
+/** 项目模块 tab；终端的顺序在 Agent 后面，所以拆成前/后两组 */
+interface ModuleTab {
+  key: string
+  label: string
+  icon: Component
+}
+
+const moduleLeading: ModuleTab[] = [
+  { key: 'code', label: '代码', icon: Code2 },
+  { key: 'docs', label: '文档', icon: FileText },
+  { key: 'tests', label: '测试', icon: FlaskConical },
+]
+const moduleTail: ModuleTab[] = [{ key: 'terminal', label: '终端', icon: Terminal }]
+const allModules = [...moduleLeading, ...moduleTail]
+
+/** 当前高亮的项目模块（仅项目内有效；全局页面不高亮） */
+const activeSectionKey = computed(() => {
+  if (route.name !== 'workbench') return ''
+  const value = typeof route.query.section === 'string' ? route.query.section : ''
+  return allModules.some((item) => item.key === value) ? value : 'code'
+})
+
+/** 项目模块 tab 的目标：当前（或上次打开）的项目工作台 + 该模块 */
+function sectionLink(key: string) {
+  return {
+    name: 'workbench',
+    params: { projectId: currentProjectId.value },
+    query: key === 'code' ? {} : { section: key },
+  }
+}
 
 /** 顶栏显示的项目：项目内看当前项目，全局页面看「上次打开的项目」 */
 const currentProjectId = computed(() => {
@@ -64,7 +106,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <header class="app-header" :class="{ 'is-translucent': props.translucent }">
+  <header class="app-header">
     <div class="app-header__left">
       <!-- 当前项目 + 项目管理入口（顶栏最左侧就是项目，不再放 MonthDev 品牌区） -->
       <button
@@ -83,7 +125,53 @@ onMounted(() => {
 
       <nav class="app-header__nav" aria-label="主导航">
         <RouterLink
-          v-for="item in globalNav"
+          v-for="item in navLeading"
+          :key="item.name"
+          :to="item.to"
+          class="app-header__nav-item"
+          :class="{ 'is-active': route.name === item.name }"
+        >
+          <component :is="item.icon" :size="14" />
+          {{ item.label }}
+        </RouterLink>
+
+        <!-- 项目模块 tab 的前半（代码 / 文档 / 测试） -->
+        <RouterLink
+          v-for="item in moduleLeading"
+          :key="item.key"
+          :to="sectionLink(item.key)"
+          class="app-header__nav-item"
+          :class="{ 'is-active': activeSectionKey === item.key }"
+        >
+          <component :is="item.icon" :size="14" />
+          {{ item.label }}
+        </RouterLink>
+
+        <RouterLink
+          v-for="item in navMiddle"
+          :key="item.name"
+          :to="item.to"
+          class="app-header__nav-item"
+          :class="{ 'is-active': route.name === item.name }"
+        >
+          <component :is="item.icon" :size="14" />
+          {{ item.label }}
+        </RouterLink>
+
+        <!-- 项目模块 tab 的后半（终端） -->
+        <RouterLink
+          v-for="item in moduleTail"
+          :key="item.key"
+          :to="sectionLink(item.key)"
+          class="app-header__nav-item"
+          :class="{ 'is-active': activeSectionKey === item.key }"
+        >
+          <component :is="item.icon" :size="14" />
+          {{ item.label }}
+        </RouterLink>
+
+        <RouterLink
+          v-for="item in navTrailing"
           :key="item.name"
           :to="item.to"
           class="app-header__nav-item"
@@ -93,17 +181,12 @@ onMounted(() => {
           {{ item.label }}
         </RouterLink>
       </nav>
-
-      <!-- 项目上下文：进入项目后追加（项目模块 tab），与全局导航之间的间距跟导航项一致 -->
-      <div v-if="$slots.context" class="app-header__context">
-        <slot name="context" />
-      </div>
     </div>
 
     <div class="app-header__right">
       <slot name="actions" />
-      <IdeSettingsButton :solid="props.translucent" />
-      <ThemeToggle :class="{ 'is-solid': props.translucent }" />
+      <IdeSettingsButton />
+      <ThemeToggle />
       <slot name="back" />
     </div>
 
@@ -133,42 +216,8 @@ onMounted(() => {
 }
 
 /*
- * 导航页专用：顶栏半透明磨砂，并且从左到右渐隐（右侧完全透明）。
- *
- * 磨砂层放在 ::before 上：这样 mask-image 只让「底色 + 模糊 + 分隔线」一起渐隐，
- * 而导航项、右侧的主题切换按钮在渐隐区里仍然完全可见（它们不在伪元素里）。
+ * 顶栏全局统一：导航页也不再做半透明磨砂（壁上透出会让顶栏看起来是另一条）。
  */
-.app-header.is-translucent {
-  background: transparent;
-  border-bottom-color: transparent;
-  box-shadow: none;
-}
-
-.app-header.is-translucent::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  /* header 自己带 z-index 会创建层叠上下文，-1 仍在其内部、位于内容之下 */
-  z-index: -1;
-  /**
-   * 左侧 100% 不透明（盖住导航项背后的壁纸，保证文字清晰），
-   * 到 62% 处开始向右淡出，最右侧完全透明露出壁纸。
-   */
-  background: linear-gradient(
-    90deg,
-    var(--banner-bg-fade) 0%,
-    var(--banner-bg-fade) 62%,
-    transparent 100%
-  );
-  border-bottom: 1px solid var(--banner-border-fade);
-  -webkit-backdrop-filter: blur(14px) saturate(1.4);
-  backdrop-filter: blur(14px) saturate(1.4);
-  /* 让上面这层（含模糊与分隔线）随底色一起向右淡出 */
-  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 62%, transparent 100%);
-  mask-image: linear-gradient(90deg, #000 0%, #000 62%, transparent 100%);
-  pointer-events: none;
-}
-
 .app-header__left {
   display: flex;
   flex: 1;
@@ -177,15 +226,7 @@ onMounted(() => {
   min-width: 0;
 }
 
-/* 左侧 flex 的 4px 间距减去 2px，让项目 tab 与全局导航之间只剩 2px（与导航项间距一致） */
-.app-header__context {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  margin-left: -2px;
-}
-
+/* 左侧 flex 的 4px 间距已在导航内统一为 2px（与导航项间距一致），插槽内容无需再偏移 */
 /* 当前项目名：顶栏最左侧的项目入口，点开是项目管理弹窗 */
 .app-header__project {
   display: flex;
@@ -301,21 +342,6 @@ onMounted(() => {
   align-items: center;
   gap: 12px;
   min-width: 0;
-}
-
-/* 导航页的顶栏右侧是透明的，图标直接浮在壁纸上会看不清：给一个不透明的圆角底。
-   子组件根元素会带上父组件的 scoped 属性，所以能直接选中。 */
-.app-header .theme-toggle.is-solid {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--text-muted);
-}
-
-.app-header .theme-toggle.is-solid:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-  color: var(--text);
 }
 
 @media (max-width: 720px) {

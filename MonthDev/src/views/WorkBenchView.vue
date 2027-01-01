@@ -292,34 +292,6 @@ watch(
   },
 )
 
-/** 顶栏模块标签的右键菜单（代码 / 文档 / 测试 / 终端） */
-const navMenu = ref<{ x: number; y: number; key: (typeof sections)[number]['key'] } | null>(null)
-
-const navMenuItems = computed<UiMenuEntry[]>(() => {
-  const target = navMenu.value
-  const section = target && sections.find((item) => item.key === target.key)
-  if (!section) return []
-  const active = activeSection.value === section.key
-  return [
-    {
-      key: 'switch',
-      label: active ? `${section.label}（当前模块）` : `切换到${section.label}`,
-      icon: section.icon,
-      disabled: active,
-    },
-  ]
-})
-
-function openNavMenu(event: MouseEvent, key: (typeof sections)[number]['key']) {
-  navMenu.value = { x: event.clientX, y: event.clientY, key }
-}
-
-function handleNavMenuSelect(key: string) {
-  const target = navMenu.value
-  if (!target) return
-  if (key === 'switch') selectSection(target.key)
-}
-
 /** 代码 tab 的 Markdown 预览区右键菜单（预览是渲染出的 DOM，没有输入控件，得自己接管） */
 const previewMenu = ref<{ x: number; y: number; selection: string } | null>(null)
 
@@ -702,34 +674,6 @@ onBeforeUnmount(() => {
 <template>
   <div class="editor-page">
     <AppHeader>
-      <!-- 项目上下文：项目模块 tab（全局导航由 AppHeader 常驻） -->
-      <template #context>
-        <nav class="editor-header__nav" role="tablist" aria-label="项目模块">
-          <button
-            v-for="section in sections"
-            :key="section.key"
-            type="button"
-            role="tab"
-            class="editor-header__nav-item"
-            :class="{ 'is-active': activeSection === section.key }"
-            :aria-selected="activeSection === section.key"
-            @click="selectSection(section.key)"
-            @contextmenu.prevent="openNavMenu($event, section.key)"
-          >
-            <component :is="section.icon" :size="14" />
-            {{ section.label }}
-          </button>
-        </nav>
-        <UiContextMenu
-          :visible="Boolean(navMenu)"
-          :x="navMenu?.x ?? 0"
-          :y="navMenu?.y ?? 0"
-          :items="navMenuItems"
-          @select="handleNavMenuSelect"
-          @close="navMenu = null"
-        />
-      </template>
-
       <template #actions>
         <LayoutToggles
           v-if="activeSection === 'code'"
@@ -1169,59 +1113,6 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 项目上下文（AppHeader 的插槽内容）：仅项目模块 tab */
-.editor-header__nav {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  margin-left: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.editor-header__nav::-webkit-scrollbar {
-  display: none;
-}
-
-.editor-header__nav-item {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--banner-text-muted);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color 150ms ease,
-    color 150ms ease,
-    box-shadow 150ms ease;
-}
-
-.editor-header__nav-item:hover {
-  background: var(--banner-surface);
-  color: var(--banner-text);
-}
-
-.editor-header__nav-item.is-active {
-  background: var(--banner-surface-strong);
-  color: var(--banner-surface-strong-text);
-  box-shadow: var(--banner-surface-strong-shadow);
-}
-
-.editor-header__nav-item:focus-visible {
-  outline: 1px solid var(--banner-focus);
-  outline-offset: -1px;
-}
-
 .editor-body {
   display: flex;
   flex: 1;
@@ -1581,7 +1472,6 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .editor-header__nav-item,
   .diff-header__close,
   .code-switch__item {
     transition: none;
