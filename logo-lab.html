@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MonthDev · Logo 设计草案（第 6 轮 · 断笔 M + 落点）</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --border: #e3e6ec;
+    --text: #0f1115;
+    --muted: #4a5160;
+    --subtle: #6b7280;
+    --accent: #2563eb;
+    --ink: #0f1115;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 44px 28px 80px;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.65 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+
+  .hd h1 { margin: 0 0 10px; font-size: 27px; letter-spacing: -0.015em; }
+  .hd p { margin: 0 0 6px; color: var(--muted); max-width: 76em; }
+  .hd code {
+    padding: 1px 5px; border-radius: 4px;
+    background: #eef1f6; font-family: Consolas, ui-monospace, monospace; font-size: 12.5px;
+  }
+
+  /* ── 真实尺寸对比条 ── */
+  .strip {
+    margin: 28px 0 40px;
+    padding: 20px;
+    display: grid; gap: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+  }
+  .strip__item { display: grid; gap: 9px; }
+  .strip__name { font-size: 12.5px; color: var(--subtle); }
+  .strip__row { display: flex; align-items: center; gap: 11px; }
+  .strip__row--light { color: var(--ink); }
+  .strip__row--onlight { padding: 7px 9px; border-radius: 9px; background: #e9ecf1; }
+  .strip__row svg { display: block; }
+
+  /* ── 方案卡片 ── */
+  .grid { display: grid; gap: 24px; }
+  .card {
+    padding: 26px 28px 20px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+  }
+  .card--pick { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,99,235,0.08); }
+  .card__head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .card__idx {
+    font: 700 11.5px/1 Consolas, ui-monospace, monospace;
+    color: var(--accent);
+    letter-spacing: 0.1em;
+  }
+  .card__head h2 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
+  .card__tag {
+    padding: 2px 9px; border-radius: 999px;
+    background: #eef4ff; color: var(--accent); font-size: 11.5px;
+  }
+  .card__meaning {
+    margin: 10px 0 4px; padding-left: 12px;
+    border-left: 2px solid var(--accent);
+    color: var(--text); font-size: 13.5px;
+    max-width: 58em;
+  }
+  .card__note { margin: 8px 0 20px; color: var(--muted); max-width: 60em; }
+
+  .stage { display: flex; flex-wrap: wrap; gap: 14px; }
+  .stage__cell {
+    flex: 0 0 176px;
+    display: grid; justify-items: center; gap: 10px;
+    padding: 22px 12px 12px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+  }
+  .stage__cell--light { background: #ffffff; color: var(--ink); }
+  .stage__cell--dark { background: #14161a; border-color: #1e2127; color: #e8eaee; }
+  .stage__cell--big { flex: 0 0 232px; }
+  .stage__cell span { font-size: 11.5px; color: var(--subtle); }
+  .stage__cell--dark span { color: #7f8794; }
+  .stage__cell svg { display: block; }
+
+  .sizes {
+    margin-top: 18px; padding-top: 18px;
+    border-top: 1px dashed var(--border);
+    display: flex; align-items: flex-end; flex-wrap: wrap; gap: 20px;
+    color: var(--ink);
+  }
+  .sizes__cell { display: grid; justify-items: center; gap: 5px; }
+  .sizes__cell b { font: 400 10.5px/1 Consolas, ui-monospace, monospace; color: var(--subtle); }
+  .sizes__onlight {
+    padding: 9px 14px; border-radius: 11px; background: #e9ecf1; color: var(--ink);
+    display: flex; align-items: flex-end; gap: 20px;
+  }
+
+  .lockup {
+    margin-top: 18px;
+    display: inline-flex; align-items: center; gap: 10px;
+    color: var(--ink);
+  }
+  .lockup--dark {
+    margin-top: 12px; padding: 11px 15px; border-radius: 11px;
+    background: #14161a; color: #e8eaee;
+  }
+  .lockup__name {
+    font-size: 21px; font-weight: 650; letter-spacing: -0.015em;
+    font-family: "Segoe UI", system-ui, sans-serif;
+  }
+  .lockup__name em { font-style: normal; color: var(--accent); }
+  .lockup--dark .lockup__name em { color: #5b8def; }
+
+  details {
+    margin-top: 20px; padding-top: 15px;
+    border-top: 1px solid var(--border);
+  }
+  summary {
+    cursor: pointer; font-size: 12.5px; color: var(--subtle);
+    user-select: none;
+  }
+  details[open] summary { margin-bottom: 11px; }
+  pre {
+    margin: 0 0 11px; padding: 15px 17px;
+    border-radius: 11px; overflow-x: auto;
+    background: #0f1115; color: #dfe4ee;
+    font: 12.5px/1.7 Consolas, ui-monospace, monospace;
+  }
+  .copy {
+    padding: 6px 15px; border-radius: 9px; cursor: pointer;
+    border: 1px solid var(--border); background: #fff; color: var(--muted);
+    font-size: 12.5px;
+  }
+  .copy:hover { border-color: var(--accent); color: var(--accent); }
+  .copy:active { transform: translateY(1px); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hd">
+    <h1>MonthDev · Logo 设计草案（第 6 轮 · 断笔 M + 落点）</h1>
+    <p>
+      你选了：<b>蓝色再亮一点</b>，蓝块换成 <code>#8FB8FF</code>（深色主题的 <code>--accent-text</code>）：
+      右竖回收到 <b>11</b>（圆头下缘 11.95），断口净间距 0.45。已写进 <code>MonthDev/public/favicon.svg</code>。
+    </p>
+    <p>
+      基准几何：左竖 <code>x=6.6</code> 全高 6.6→17.4（视觉底端 18.35），谷底 <code>(12, 12.4)</code>，
+      右竖 <code>x=17.4</code> 画到 <code>y=11</code>（圆头下缘 11.95）；蓝块 <code>x 16.25→18.55</code>（与右竖中心对齐）、
+      <code>y 12.4→18.4</code>（高 6），断口净间距 0.45，底端 18.4 与左竖对齐。
+      下面是「腿长」三档，方便回退对比。
+    </p>
+  </header>
+
+  <section class="strip" id="strip"></section>
+  <main class="grid" id="grid"></main>
+</div>
+
+<script>
+const BG = `<rect width="24" height="24" rx="5" fill="#37352F"/>`;
+const STROKE = `fill="none" stroke="#F7F6F3" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"`;
+const DOT_LIGHT = '#9AD4F5';   // 旧版太淡的浅蓝，仅留作对照
+const DOT_ACCENT = '#8FB8FF';  // 深色主题 --accent-text（tokens.css），在 #37352F 上最亮
+/** 蓝块 x 16.25→18.55（中心 17.4 = 右竖 x），底端固定 18.4，只调 y / h / rx */
+const BLOCK = (y, h, rx) => `<rect x="16.25" y="${y}" width="2.3" height="${h}" rx="${rx}" fill="${DOT_ACCENT}"/>`;
+
+/** 每个方案：key、名称、是否推荐、寓意、设计说明、SVG 源码 */
+/** 腿长三档：右竖终点 yLeg + 蓝块（BLOCK 的 y / h / rx），改这几个数就能调 */
+const CANDIDATES = [
+  {
+    key: 'blk60',
+    pick: true,
+    name: '01 块高 6（已写入）',
+    meaning: '"!" 的读法最强：腿停在半路，蓝块接到底，像一枚真正的句点。',
+    note: '右竖到 y=11（圆头下缘 11.95），蓝块 x 16.25→18.55（宽 2.3，中心 17.4 与右竖对齐）、y 12.4→18.4（高 6，rx 1.15），断口净间距 0.45，颜色 #8FB8FF。这是已写入 favicon 的版本。',
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="MonthDev">
+  ${BG}
+  <path d="M6.6 17.4V6.6L12 12.4L17.4 6.6V11" ${STROKE}/>
+  ${BLOCK(12.4, 6, 1.15)}
+</svg>`,
+  },
+  {
+    key: 'blk50',
+    name: '02 块高 5（上一版）',
+    meaning: '块适中的一档，腿可以留得长一点。',
+    note: '右竖到 y=12（圆头下缘 12.95），蓝块 y 13.4→18.4（高 5，rx 1.15），断口净间距 0.45。即上一版。',
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="MonthDev">
+  ${BG}
+  <path d="M6.6 17.4V6.6L12 12.4L17.4 6.6V12" ${STROKE}/>
+  ${BLOCK(13.4, 5, 1.15)}
+</svg>`,
+  },
+  {
+    key: 'blk31',
+    name: '03 块高 3.1（更早一版）',
+    meaning: '块最短、腿最长，便于对比。',
+    note: '右竖到 y=13.8（圆头下缘 14.75），蓝块 y 15.3→18.4（高 3.1，rx 0.95），断口净间距 0.55。',
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="MonthDev">
+  ${BG}
+  <path d="M6.6 17.4V6.6L12 12.4L17.4 6.6V13.8" ${STROKE}/>
+  ${BLOCK(15.3, 3.1, 0.95)}
+</svg>`,
+  },
+];
+
+let uid = 0;
+function renderSvg(c, size) {
+  const id = `lg${++uid}`;
+  return c.svg.replace(/%ID%/g, id).replace('<svg ', `<svg width="${size}" height="${size}" `);
+}
+function sourceSvg(c) { return c.svg; }
+
+/* ── 真实尺寸对比条 ── */
+document.getElementById('strip').innerHTML = CANDIDATES.map((c) => `
+  <div class="strip__item">
+    <div class="strip__name">${c.name}</div>
+    <div class="strip__row strip__row--light">
+      ${[16, 24, 32].map((s) => renderSvg(c, s)).join('')}
+    </div>
+    <div class="strip__row strip__row--onlight">
+      ${[16, 24, 32].map((s) => renderSvg(c, s)).join('')}
+    </div>
+  </div>
+`).join('');
+
+/* ── 方案卡片 ── */
+document.getElementById('grid').innerHTML = CANDIDATES.map((c) => `
+  <article class="card${c.pick ? ' card--pick' : ''}">
+    <div class="card__head">
+      <span class="card__idx">${c.name.slice(0, 2)}</span>
+      <h2>${c.name.slice(3)}</h2>
+      ${c.pick ? '<span class="card__tag">已写入 favicon.svg</span>' : ''}
+    </div>
+    <p class="card__meaning">${c.meaning}</p>
+    <p class="card__note">${c.note}</p>
+    <div class="stage">
+      <div class="stage__cell stage__cell--big stage__cell--light">${renderSvg(c, 160)}<span>放大 · 浅色背景</span></div>
+      <div class="stage__cell stage__cell--big stage__cell--dark">${renderSvg(c, 160)}<span>放大 · 深色背景</span></div>
+      <div class="stage__cell stage__cell--dark">${renderSvg(c, 96)}<span>深色页头 96px</span></div>
+    </div>
+    <div class="sizes">
+      ${[16, 20, 24, 32, 48].map((s) => `
+        <div class="sizes__cell">${renderSvg(c, s)}<b>${s}</b></div>
+      `).join('')}
+      <div class="sizes__onlight">
+        ${[16, 20, 24, 32, 48].map((s) => `
+          <div class="sizes__cell">${renderSvg(c, s)}<b>${s}</b></div>
+        `).join('')}
+      </div>
+    </div>
+    <div class="lockup">
+      ${renderSvg(c, 28)}
+      <span class="lockup__name">Month<em>Dev</em></span>
+    </div>
+    <div class="lockup lockup--dark">
+      ${renderSvg(c, 28)}
+      <span class="lockup__name">Month<em>Dev</em></span>
+    </div>
+    <details>
+      <summary>查看 SVG 源码</summary>
+      <pre><code></code></pre>
+      <button class="copy" type="button">复制 SVG</button>
+    </details>
+  </article>
+`).join('');
+
+/* 源码展示 + 复制（textContent 写入，避免转义问题） */
+document.querySelectorAll('.card').forEach((card, i) => {
+  const c = CANDIDATES[i];
+  const code = card.querySelector('pre code');
+  code.textContent = sourceSvg(c);
+  const btn = card.querySelector('.copy');
+  btn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(sourceSvg(c));
+      btn.textContent = '已复制';
+    } catch {
+      btn.textContent = '复制失败，请手动选择';
+    }
+    setTimeout(() => { btn.textContent = '复制 SVG'; }, 1600);
+  });
+});
+</script>
+</body>
+</html>
