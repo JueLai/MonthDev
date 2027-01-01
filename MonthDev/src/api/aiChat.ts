@@ -175,6 +175,19 @@ export interface AiToolDetail {
   deletions?: number
   /** Agent 终端工具关联的终端会话 ID */
   terminalId?: string
+  /** web_search：结构化搜索结果，渲染成可点击的链接列表 */
+  webResults?: AiWebSearchResult[]
+}
+
+/** web_search 的一条结果 */
+export interface AiWebSearchResult {
+  title: string
+  url: string
+  snippet?: string
+  /** 发布时间（YYYY-MM-DD），抽不到时不给 */
+  publishedAt?: string
+  /** 命中该结果的搜索引擎（bing / so） */
+  engines?: string[]
 }
 
 export type AiChatEvent =

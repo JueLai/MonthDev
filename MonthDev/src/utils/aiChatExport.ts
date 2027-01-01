@@ -84,6 +84,23 @@ function formatAssistantBlocks(blocks: unknown[]) {
     if (typeof data.command === 'string' && data.command.trim()) {
       parts.push(`\n命令：\n${codeFence(data.command, 'bash')}`)
     }
+    if (Array.isArray(data.webResults) && data.webResults.length) {
+      const links = data.webResults
+        .map((item, index) => {
+          if (!item || typeof item !== 'object') return ''
+          const row = item as Record<string, unknown>
+          const url = String(row.url ?? '')
+          if (!/^https?:\/\//i.test(url)) return ''
+          const title = String(row.title ?? url).replace(/[\[\]]/g, '')
+          const meta = [String(row.publishedAt ?? ''), Array.isArray(row.engines) ? row.engines.join('/') : '']
+            .filter(Boolean)
+            .join(' · ')
+          return `${index + 1}. [${title}](${url})${meta ? ` — ${meta}` : ''}`
+        })
+        .filter(Boolean)
+      if (links.length) parts.push(`\n结果：\n${links.join('\n')}`)
+      continue
+    }
     if (Array.isArray(data.output) && data.output.length) {
       parts.push(`\n输出：\n${codeFence(data.output.map(String).join('\n'))}`)
     }

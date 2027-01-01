@@ -33,7 +33,7 @@ import {
   runSessionCommand,
   sendSessionInput,
 } from '../terminal/session.js'
-import { webFetch, webSearch } from './web.js'
+import { normalizeSearchOptions, webFetch, webSearch } from './web.js'
 import { runApiTestTool } from './toolsApiTest.js'
 import { checkCommandPolicy } from './commandPolicy.js'
 import { checkFileWrite } from './fileGuard.js'
@@ -1431,13 +1431,22 @@ export async function executeTool(
       const query = String(args.query ?? '').trim()
       if (!query) throw new ToolError('query 不能为空')
       const count = Math.max(1, Math.min(Number(args.count ?? 0) || 5, 10))
-      const results = await webSearch(query, count, ctx.signal)
+      const options = normalizeSearchOptions(args)
+      const results = await webSearch(query, count, ctx.signal, options)
       return toolOutcome({
-        result: { query, results },
+        result: { query, ...(Object.keys(options).length ? { filters: options } : {}), results },
         tool,
         title,
         summary: `${results.length} 条结果`,
         detail: {
+          // 结构化结果给前端渲染成可点击的链接列表（output 保留给导出与旧会话兼容）
+          webResults: results.map((item) => ({
+            title: item.title,
+            url: item.url,
+            snippet: item.snippet,
+            ...(item.published_at ? { publishedAt: item.published_at } : {}),
+            ...(item.engines?.length ? { engines: item.engines } : {}),
+          })),
           output: results.flatMap((item) => [
             item.title,
             item.url,

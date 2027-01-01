@@ -31,16 +31,22 @@ function check(name, run) {
 const item = (url, snippet = '摘要') => ({ title: url, url, snippet })
 const titled = (title, url) => ({ title, url, snippet: '摘要' })
 
-check('裸首页与下载页被降权，官方文档被加权', () => {
-  assert.ok(web.contentWeight('https://www.deepseek.com/') < 0.5)
-  assert.ok(web.contentWeight('https://download.deepseek.com/') < 0.5)
-  assert.ok(web.contentWeight('https://baike.baidu.com/item/xxx') < 0.5)
-  assert.ok(web.contentWeight('https://api-docs.deepseek.com/zh-cn/quick_start/') > 1)
-  assert.equal(web.contentWeight('https://juejin.cn/post/123'), 1)
+check('裸首页与品牌壳页面被降权，权威内容页被加权', () => {
+  assert.ok(web.contentWeight('https://www.example.com/') < 0.5, '裸首页')
+  assert.ok(web.contentWeight('https://download.example.com/') < 0.5, '下载页')
+  assert.ok(web.contentWeight('https://apps.apple.com/us/app/x') < 0.5, '应用商店')
+  assert.ok(web.contentWeight('https://docs.example.com/guide/') > 1, '文档子域')
+  assert.ok(web.contentWeight('https://github.com/x/y') > 1, '代码仓库')
+  assert.ok(web.contentWeight('https://en.wikipedia.org/wiki/x') > 1, '百科（含子域）')
+  assert.ok(web.contentWeight('https://example.com/docs/getting-started') > 1, '/docs/ 路径')
+  assert.equal(web.contentWeight('https://example.com/posts/123'), 1, '普通内容页保持中性')
+  // 领域无关：不因为站点是 AI / 中文站就特殊对待
+  assert.equal(web.contentWeight('https://baike.baidu.com/item/xxx'), 1)
+  assert.equal(web.contentWeight('https://news.example.com/2026/11/26/story'), 1)
 })
 
 check('首页带搜索参数仍算裸首页，带路径的文章不算', () => {
-  assert.ok(web.contentWeight('https://example.com/?q=deepseek') < 0.5)
+  assert.ok(web.contentWeight('https://example.com/?q=keyword') < 0.5)
   assert.equal(web.contentWeight('https://example.com/posts/123'), 1)
 })
 
@@ -103,10 +109,21 @@ check('从摘要与 URL 里抽出发布时间', () => {
   // URL 里的日期：/2026/11/26/ 与 /2026/1126/
   assert.equal(web.publishedAt('没有日期', 'https://www.sspu.edu.cn/2026/1126/c3089a174041/page.htm'), '2026-11-26')
   assert.equal(web.publishedAt('没有日期', 'https://example.com/2026/11/26/post'), '2026-11-26')
+  assert.equal(web.publishedAt('没有日期', 'https://example.com/20261126/post'), '2026-11-26')
+  assert.equal(web.publishedAt('修改于 2026-06-23 11:58:25', 'https://example.com/a'), '2026-06-23')
   // 抽不到就不给，不乱猜
   assert.equal(web.publishedAt('普通摘要，没有日期', 'https://juejin.cn/post/7712561672913813531'), undefined)
   // 非法月日不当作日期
   assert.equal(web.publishedAt('2026-13-45 无意义', 'https://example.com/a'), undefined)
+})
+
+check('正文里的日期不当成发布时间', () => {
+  // 文章内提到的历史日期、只有 6 位的 YYMMDD（news261017）都不猜
+  assert.equal(
+    web.publishedAt('本次新版本发布，早2025-01-20 已上线旧接口，现新增 Search 与 Fetch', 'https://api-docs.example.com/news/news261017/'),
+    undefined
+  )
+  assert.equal(web.publishedAt('摘要中间提到 2026年11月27日 这个日期', 'https://example.com/post'), undefined)
 })
 
 check('镜像站的同一篇文档只留一条', () => {
@@ -140,39 +157,104 @@ check('结果带上命中引擎，且多引擎命中会合并', () => {
   assert.deepEqual(picked.find((entry) => entry.url === 'https://zhihu.com/question/1').engines, ['so'])
 })
 
-check('查询改写：去虚词 + 追文档关键词，最多三路', () => {
-  const variants = web.queryVariants('DeepSeek 最新模型 2026')
-  assert.equal(variants.length, 3)
-  assert.equal(variants[0], 'DeepSeek 最新模型 2026')
-  assert.equal(variants[1], 'DeepSeek 模型 2026')
-  assert.equal(variants[2], 'DeepSeek 最新模型 2026 文档')
-})
-
-check('查询改写：英文查询追 docs，已带文档词时不再重复追', () => {
-  assert.deepEqual(web.queryVariants('fastify sse reconnect'), [
-    'fastify sse reconnect',
-    'fastify sse reconnect docs',
+check('查询改写只去虚词，不自己加领域限定词', () => {
+  assert.deepEqual(web.queryVariants('DeepSeek 最新模型 2026'), [
+    'DeepSeek 最新模型 2026',
+    'DeepSeek 模型 2026',
   ])
-  assert.deepEqual(web.queryVariants('fastify sse docs'), ['fastify sse docs'])
-  assert.deepEqual(web.queryVariants('fastify 文档'), ['fastify 文档'])
+  // 任何领域都一样：没有虚词就不造变体，也不会凭空追 docs / 教程 / 价格
+  assert.deepEqual(web.queryVariants('fastify sse reconnect'), ['fastify sse reconnect'])
+  assert.deepEqual(web.queryVariants('上海 天气'), ['上海 天气'])
+  assert.deepEqual(web.queryVariants('how to cook rice'), ['how to cook rice', 'cook rice'])
   // 空查询不产生变体（上游会报 query 不能为空）
   assert.deepEqual(web.queryVariants('   '), [])
 })
 
 check('查询改写：去虚词后太短则不产生空变体', () => {
-  assert.deepEqual(web.queryVariants('最新'), ['最新', '最新 文档'])
+  assert.deepEqual(web.queryVariants('最新'), ['最新'])
 })
 
 check('多路命中同一结果时得分叠加，单路召回的也能进榜', () => {
-  const query = 'DeepSeek 最新模型 2026'
-  const docsOnly = titled('DeepSeek API 文档', 'https://api-docs.deepseek.com/zh-cn/quick_start/')
-  // 原查询四路里排第三，只有文档变体召回到 docs，但它带官方域加权
-  const original = [titled('首页', 'https://www.deepseek.com/'), item('https://juejin.cn/post/1')]
-  const docs = [docsOnly, item('https://juejin.cn/post/1')]
+  const query = 'example 最新价格 2026'
+  const docsOnly = titled('Example API 文档', 'https://docs.example.com/quick_start/')
+  // 原查询里排第三，另一路（没有首页）才召回到 docs，但它带权威域加权
+  const original = [titled('首页', 'https://www.example.com/'), item('https://news.example.com/post/1')]
+  const docs = [docsOnly, item('https://news.example.com/post/1')]
   const picked = web.fuseResults([original, docs], 10, query, ['bing', 'bing'])
   const docsItem = picked.find((entry) => entry.url === docsOnly.url)
   assert.ok(docsItem, 'docs 结果应该被召回并保留')
   assert.deepEqual(docsItem.engines, ['bing'])
+})
+
+check('搜索选项：域名归一、引擎白名单、非法时间窗丢弃', () => {
+  const options = web.normalizeSearchOptions({
+    include_domains: ['https://www.DeepSeek.com/docs', 'api-docs.deepseek.com', 'API-DOCS.deepseek.com'],
+    exclude_domains: 'csdn.net, baike.baidu.com',
+    time_range: 'month',
+    engines: ['Bing', 'google'],
+  })
+  assert.deepEqual(options.includeDomains, ['deepseek.com', 'api-docs.deepseek.com'])
+  assert.deepEqual(options.excludeDomains, ['csdn.net', 'baike.baidu.com'])
+  assert.equal(options.timeRange, 'month')
+  assert.deepEqual(options.engines, ['bing'])
+})
+
+check('搜索选项：全选引擎与非法值不入选项，空选项为空对象', () => {
+  assert.deepEqual(web.normalizeSearchOptions({ engines: ['bing', 'so'], time_range: 'week' }), {})
+  assert.deepEqual(web.normalizeSearchOptions({}), {})
+  // 同一域名不能既是白名单又是黑名单
+  assert.deepEqual(
+    web.normalizeSearchOptions({ include_domains: ['a.com'], exclude_domains: ['a.com'] }),
+    { includeDomains: ['a.com'] }
+  )
+})
+
+check('域名限定翻译成 site: 语法', () => {
+  assert.equal(web.decorateQuery('deepseek 价格', { includeDomains: ['api-docs.deepseek.com'] }), 'deepseek 价格 site:api-docs.deepseek.com')
+  assert.equal(
+    web.decorateQuery('deepseek 价格', { includeDomains: ['a.com', 'b.com'] }),
+    'deepseek 价格 (site:a.com OR site:b.com)'
+  )
+  assert.equal(web.decorateQuery('deepseek 价格', {}), 'deepseek 价格')
+})
+
+check('域名白/黑名单按含子域匹配，引擎不听话时兜底', () => {
+  const options = { includeDomains: ['deepseek.com'] }
+  const kept = web.applyResultFilters(
+    [
+      item('https://api-docs.deepseek.com/zh-cn/quick_start/'),
+      item('https://www.deepseek.com/'),
+      item('https://deepseekai.com/x'),
+      item('https://juejin.cn/post/1'),
+    ],
+    options
+  )
+  assert.deepEqual(
+    kept.map((entry) => entry.url),
+    ['https://api-docs.deepseek.com/zh-cn/quick_start/', 'https://www.deepseek.com/']
+  )
+  const dropped = web.applyResultFilters(
+    [item('https://blog.csdn.net/a/article/details/1'), item('https://juejin.cn/post/1')],
+    { excludeDomains: ['csdn.net'] }
+  )
+  assert.deepEqual(dropped.map((entry) => entry.url), ['https://juejin.cn/post/1'])
+})
+
+check('时效窗口只过滤已知日期的结果，没日期的不丢', () => {
+  const today = new Date()
+  const recent = new Date(today.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const mid = new Date(today.getTime() - 200 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const old = new Date(today.getTime() - 400 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const results = [
+    { title: 'a', url: 'https://a.com/1', snippet: '', published_at: recent },
+    { title: 'b', url: 'https://b.com/2', snippet: '', published_at: mid },
+    { title: 'c', url: 'https://c.com/3', snippet: '' },
+    { title: 'd', url: 'https://d.com/4', snippet: '', published_at: old },
+  ]
+  const month = web.applyResultFilters(results, { timeRange: 'month' })
+  assert.deepEqual(month.map((entry) => entry.title), ['a', 'c'])
+  const year = web.applyResultFilters(results, { timeRange: 'year' })
+  assert.deepEqual(year.map((entry) => entry.title), ['a', 'b', 'c'])
 })
 
 check('被剔除的垃圾结果不占名额，条数不够时不再补回来', () => {

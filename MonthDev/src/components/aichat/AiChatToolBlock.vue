@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import {
   Check,
   ChevronDown,
+  ExternalLink,
   FileText,
   ListTodo,
   LoaderCircle,
@@ -73,8 +74,32 @@ const questionState = computed(() => props.block.question ?? null)
 const hasDetail = computed(() => {
   if (props.block.question) return false
   const detail = props.block.detail
-  return Boolean(detail?.command || detail?.output?.length || detail?.diff?.length)
+  return Boolean(
+    detail?.command || detail?.output?.length || detail?.diff?.length || detail?.webResults?.length,
+  )
 })
+
+/** 联网搜索结果：只保留 http/https 链接，避免渲染 javascript: 之类的危险地址 */
+const webResults = computed(() => {
+  const items = props.block.detail?.webResults ?? []
+  return items
+    .filter((item) => /^https?:\/\//i.test(item.url))
+    .map((item) => ({
+      ...item,
+      host: hostOf(item.url),
+      meta: [hostOf(item.url), item.publishedAt, item.engines?.join('/')]
+        .filter(Boolean)
+        .join(' · '),
+    }))
+})
+
+function hostOf(raw: string): string {
+  try {
+    return new URL(raw).hostname.replace(/^www\./, '')
+  } catch {
+    return ''
+  }
+}
 
 /** 文件类工具摘要：拆出可点击的文件路径、行号范围与 +/− 行数 */
 const FILE_TITLES = new Set(['读取文件', '写入文件', '修改文件', '删除文件'])
@@ -308,9 +333,30 @@ watch(defaultExpanded, (next) => {
         <pre v-if="block.detail?.command" v-stick-bottom class="ai-chat__cmd">{{
           block.detail.command
         }}</pre>
-        <pre v-if="block.detail?.output?.length" v-stick-bottom class="ai-chat__out">{{
-          block.detail.output.join('\n')
-        }}</pre>
+        <div v-if="webResults.length" v-stick-bottom class="ai-chat__links">
+          <a
+            v-for="(item, index) in webResults"
+            :key="`${index}-${item.url}`"
+            class="ai-chat__link"
+            :href="item.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            :title="item.url"
+          >
+            <span class="ai-chat__link-index">{{ index + 1 }}</span>
+            <span class="ai-chat__link-body">
+              <span class="ai-chat__link-title">{{ item.title || item.url }}</span>
+              <span class="ai-chat__link-meta">{{ item.meta }}</span>
+              <span v-if="item.snippet" class="ai-chat__link-snippet">{{ item.snippet }}</span>
+            </span>
+            <ExternalLink :size="11" class="ai-chat__link-icon" />
+          </a>
+        </div>
+        <pre
+          v-else-if="block.detail?.output?.length"
+          v-stick-bottom
+          class="ai-chat__out"
+        >{{ block.detail.output.join('\n') }}</pre>
         <div v-if="block.detail?.diff?.length" v-stick-bottom class="ai-chat__diff">
           <div
             v-for="(line, lineIndex) in block.detail.diff"
@@ -669,6 +715,100 @@ watch(defaultExpanded, (next) => {
   color: var(--text);
 }
 
+/* 联网搜索结果：一条一张可点击的链接卡片 */
+.ai-chat__links {
+  max-height: 260px;
+  padding: 4px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  background: var(--code-bg);
+}
+
+.ai-chat__link {
+  display: flex;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 4px;
+  color: inherit;
+  text-decoration: none;
+  transition: background-color 120ms ease;
+}
+
+.ai-chat__link:hover {
+  background: var(--surface-hover);
+}
+
+.ai-chat__link:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.ai-chat__link-index {
+  flex-shrink: 0;
+  width: 14px;
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: right;
+}
+
+.ai-chat__link-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-chat__link-title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.ai-chat__link:hover .ai-chat__link-title {
+  text-decoration: underline;
+}
+
+.ai-chat__link-meta {
+  overflow: hidden;
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__link-snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.ai-chat__link-icon {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--text-subtle);
+}
+
+.ai-chat__link:hover .ai-chat__link-icon {
+  color: var(--accent);
+}
+
 .ai-chat__diff {
   max-height: 220px;
   padding: 6px 0;
@@ -721,6 +861,10 @@ watch(defaultExpanded, (next) => {
 
   .ai-chat__approve,
   .ai-chat__reject {
+    transition: none;
+  }
+
+  .ai-chat__link {
     transition: none;
   }
 

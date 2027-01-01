@@ -34,12 +34,26 @@ const BACKFILL_LIMIT = 3
 const BACKFILL_MAX_CHARS = 600
 const BACKFILL_TIMEOUT_MS = 3_000
 
-/** 多路召回：最多把查询拓成几条变体（原句 + 改写）。 */
+/** 多路召回：最多把查询拓成几条变体（原句 + 去虚词）。 */
 const MAX_QUERY_VARIANTS = 3
 
-/** 查询里的虚词：去掉后引擎会对准实体词。“下载 / 官网”这类改变意图的词不动。 */
+/**
+ * 查询里的虚词：去掉后引擎会对准实体词。
+ * 只去跨领域通用的填充词（时间强调、疑问句、教程类后缀），
+ * “下载 / 官网 / 招聘”这类带意图的词一律不动。
+ */
 const FILLER_CJK = /最新|目前|现在|怎么|如何|怎样|为什么|是什么|有哪些|详解|大全|教程|使用方法/g
 const FILLER_LATIN = /\b(latest|newest|how to|what is|what are|best|tutorial|guide|explained)\b/gi
+
+/** 已知引擎名：engines 参数只能在这些里面选。 */
+export const KNOWN_ENGINES = ['bing', 'so'] as const
+
+/** 可选的时效窗口：按 published_at 过滤。 */
+export type TimeRange = 'day' | 'month' | 'year'
+const TIME_RANGE_DAYS: Record<TimeRange, number> = { day: 1, month: 31, year: 366 }
+
+/** 域名限定最多给几个：再多的话 site: 会把查询本身押没。 */
+const MAX_DOMAIN_FILTERS = 8
 
 const SEARCH_CACHE_TTL_MS = 5 * 60_000
 const SEARCH_CACHE_MAX = 50
@@ -324,25 +338,38 @@ function isoDate(year: number, month: number, day: number): string | undefined {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
 
+/** 结果页把日期放在摘要开头时会带上这类前缀（中英文都算）。 */
+const DATE_PREFIX =
+  '(?:发布(?:于|时间)?|发布于|发表于|更新(?:于|时间)?|修改于|编辑于|posted|published|updated|modified)[:：\\s]*'
+
+/** 摘要只扫开头这么长：正文里提到的日期往往不是发布时间。 */
+const DATE_HEAD_CHARS = 40
+
 /**
- * 尽力抽出发布时间：摘要里的日期优先，其次是 URL 里的日期。
- * cleanSnippet 会把日期当杂质删掉（省 token），但「最新 / 发布 / 价格」这类时效查询恰恰需要它，
- * 所以先在这里存成独立字段，摘要就该干净。
+ * 尽力抽出发布时间：摘要开头的日期优先，其次是 URL 里的日期。
+ * cleanSnippet 会把日期当杂质删掉（省 token），但时效查询需要它，所以先存成独立字段。
+ *
+ * 两个刻意保守的地方（宁可没日期，也不要错日期 —— time_range 靠它过滤）：
+ * - 摘要里只看开头（允许「发布于 / 更新于 / Published」这类前缀），不扫正文里的日期；
+ * - URL 只认无歧义的日期形式（/2026/11/26/、/2026/1126/、/20261126/、/2026-11-26/）。
  */
 export function publishedAt(snippet: string, url: string): string | undefined {
-  const head = decodeEntities(snippet).slice(0, 200)
-  const cn = /(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/.exec(head)
+  const head = decodeEntities(snippet).trim().slice(0, DATE_HEAD_CHARS)
+  const atStart = (source: string): RegExpExecArray | null =>
+    new RegExp(`^(?:${DATE_PREFIX})?[\\s·,，\\-|]*${source}`).exec(head)
+
+  const cn = atStart('(20\\d{2})\\s*年\\s*(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*日')
   if (cn) return isoDate(Number(cn[1]), Number(cn[2]), Number(cn[3]))
-  const iso = /(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(head)
+  const iso = atStart('(20\\d{2})[-/.](\\d{1,2})[-/.](\\d{1,2})')
   if (iso) return isoDate(Number(iso[1]), Number(iso[2]), Number(iso[3]))
-  const en = /\b([A-Z][a-z]{2,8})\.? (\d{1,2}),? (20\d{2})\b/.exec(head)
+  const en = atStart('([A-Z][a-z]{2,8})\\.? (\\d{1,2}),? (20\\d{2})')
   if (en) {
     const month = MONTH_NAMES[(en[1] ?? '').slice(0, 3).toLowerCase()]
     if (month) return isoDate(Number(en[3]), month, Number(en[2]))
   }
   // 相对时间：3 days ago / 2天前
-  const relative = /(\d+)\s*(秒|分钟|小时|天|周|个月|年|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s*(?:前|ago)/i.exec(
-    head
+  const relative = atStart(
+    '(\\d+)\\s*(秒|分钟|小时|天|周|个月|年|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\\s*(?:前|ago)'
   )
   if (relative) {
     const count = Number(relative[1])
@@ -360,11 +387,19 @@ export function publishedAt(snippet: string, url: string): string | undefined {
     if (days > 0) at.setDate(at.getDate() - days)
     return isoDate(at.getFullYear(), at.getMonth() + 1, at.getDate())
   }
-  // URL 里的日期：/2026/11/26/ 与 /2026/1126/ （轻的博客/新闻站常用）
-  const pathYmd = /\/(20\d{2})\/(\d{1,2})\/(\d{1,2})(?:\/|$)/.exec(url)
-  if (pathYmd) return isoDate(Number(pathYmd[1]), Number(pathYmd[2]), Number(pathYmd[3]))
-  const pathCompact = /\/(20\d{2})\/(\d{2})(\d{2})\//.exec(url)
-  if (pathCompact) return isoDate(Number(pathCompact[1]), Number(pathCompact[2]), Number(pathCompact[3]))
+  // URL 里的日期：新闻站 / 博客常用的几种无歧义写法
+  const pathPatterns = [
+    /\/(20\d{2})\/(\d{1,2})\/(\d{1,2})(?:\/|$)/,
+    /\/(20\d{2})\/(\d{2})(\d{2})\//,
+    /\/(20\d{2})(\d{2})(\d{2})(?:[-/]|$)/,
+    /\/(20\d{2})-(\d{1,2})-(\d{1,2})(?:[-/]|$)/,
+  ]
+  for (const pattern of pathPatterns) {
+    const match = pattern.exec(url)
+    if (!match) continue
+    const date = isoDate(Number(match[1]), Number(match[2]), Number(match[3]))
+    if (date) return date
+  }
   return undefined
 }
 
@@ -394,7 +429,7 @@ function titleTokens(title: string): string[] {
 
 /**
  * 镜像站重复判断：不同站点（eTLD+1 不同）但路径末段同名、标题又共享词元。
- * fastify.cn / fastify.nodejs.cn / fastify.node.org.cn 的同一篇文档，按域名限流拦不住（域名各不相同），靠这条。
+ * 同一篇内容被多个域名（翻译站 / 镜像站 / 多域名部署）放出来时，按域名限流拦不住，靠这条。
  */
 function isMirrorOf(a: WebSearchResult, b: WebSearchResult): boolean {
   if (siteOf(a.url) === siteOf(b.url)) return false
@@ -441,7 +476,7 @@ const MULTI_PART_SUFFIXES = new Set([
 
 /**
  * 可注册域（eTLD+1）：限流与去重按站点算而不是按主机名算。
- * 否则 ask.csdn.net / bbs.csdn.net / blog.csdn.net 会被当成三个站，同一个站点照样刷满整个列表。
+ * 否则同一个站点的 blog. / bbs. / ask. 会被当成三个站，照样刷满整个列表。
  */
 function siteOf(raw: string): string {
   const host = hostOf(raw)
@@ -478,9 +513,52 @@ export function isSpamResult(raw: string, query: string): boolean {
 }
 
 /**
- * 结果内容权重：导航型页面（站点首页、下载页、应用商店、百科词条）降权，
- * 官方文档 / 代码仓库 / 论文加权。RRF 分数彼此很接近（1/40 ~ 1/49），乘上权重排序差异才明显。
+ * 结果内容权重：RRF 分数彼此很接近（1/40 ~ 1/49），乘上权重排序差异才明显。
+ * 只做两件与领域无关的事：
+ * - 品牌壳页面（站点首页、下载页、应用商店）降权：它们不回答具体问题；
+ * - 有具体内容的权威页面（文档、代码仓库、学术与参考资料）加权。
+ * 列表是数据而不是特例：要调就改这里的常量，不要在函数里加 if。
  */
+
+/** 品牌壳主机：应用商店。 */
+const NAVIGATION_HOSTS = new Set(['apps.apple.com', 'play.google.com', 'apps.microsoft.com'])
+/** 子域即功能：download.x.com / apps.x.com 这类。 */
+const NAVIGATION_HOST_PREFIX = /^(download|dl|apps?|appstore|store)\./i
+/** 路径即功能：/download、/release。 */
+const NAVIGATION_PATH = /\/(download|downloads|release)(\/|$)/i
+
+/** 官方文档 / 代码仓库 / 学术与参考资料：具体问题的答案大多在这里。 */
+const AUTHORITATIVE_HOSTS = new Set([
+  'github.com',
+  'gitlab.com',
+  'gitee.com',
+  'bitbucket.org',
+  'sourceforge.net',
+  'arxiv.org',
+  'doi.org',
+  'dl.acm.org',
+  'ieeexplore.ieee.org',
+  'pubmed.ncbi.nlm.nih.gov',
+  'wikipedia.org',
+  'developer.mozilla.org',
+])
+/** 文档 / 开发者类子域。 */
+const AUTHORITATIVE_HOST_PREFIX =
+  /^(docs?|api-docs|developer|developers|platform|platform-api|help|support)\./i
+/** 托管文档的站点。 */
+const AUTHORITATIVE_DOC_HOST = /(^|\.)(readthedocs\.io|gitbook\.io|rtfd\.io)$/
+/** 路径里有文档段：/docs/、/manual/、/reference/。 */
+const AUTHORITATIVE_PATH = /(^|\/)(docs?|documentation|manual|reference)(\/|$)/i
+
+/** host 是否命中名单（含子域）：en.wikipedia.org 算命中 wikipedia.org。 */
+function matchesHost(host: string, hosts: Set<string>): boolean {
+  if (hosts.has(host)) return true
+  for (const item of hosts) {
+    if (host.endsWith(`.${item}`)) return true
+  }
+  return false
+}
+
 export function contentWeight(raw: string): number {
   let url: URL
   try {
@@ -490,15 +568,11 @@ export function contentWeight(raw: string): number {
   }
   const host = hostOf(raw)
   const path = url.pathname.replace(/\/+$/, '')
-  // 下载页 / 应用商店 / 百科词条：品牌壳，回答不了具体问题
+  // 品牌壳页面：下载页、应用商店 —— 品牌信息，不回答具体问题
   if (
-    /^(download|dl|apps?|appstore|store)\./i.test(host) ||
-    /\/(download|downloads|release)(\/|$)/i.test(path) ||
-    host === 'apps.apple.com' ||
-    host === 'play.google.com' ||
-    host === 'baike.baidu.com' ||
-    host === 'baike.sogou.com' ||
-    host === 'baike.so.com'
+    NAVIGATION_HOST_PREFIX.test(host) ||
+    NAVIGATION_PATH.test(path) ||
+    matchesHost(host, NAVIGATION_HOSTS)
   ) {
     return 0.4
   }
@@ -507,14 +581,12 @@ export function contentWeight(raw: string): number {
   if ((path === '' || /\/index\.html?$/i.test(path)) && keys.every((key) => SEARCH_PARAM_KEYS.test(key))) {
     return 0.25
   }
-  // 官方文档 / 代码仓库 / 论文：具体问题的答案大多在这里
+  // 有具体内容的权威页面
   if (
-    /^(docs?|api-docs|developer|developers|platform|platform-api)\./i.test(host) ||
-    /(^|\.)readthedocs\.io$/.test(host) ||
-    host === 'github.com' ||
-    host === 'huggingface.co' ||
-    host === 'arxiv.org' ||
-    /(^|\/)(docs?|documentation)(\/|$)/i.test(path)
+    AUTHORITATIVE_HOST_PREFIX.test(host) ||
+    matchesHost(host, AUTHORITATIVE_HOSTS) ||
+    AUTHORITATIVE_DOC_HOST.test(host) ||
+    AUTHORITATIVE_PATH.test(path)
   ) {
     return 1.4
   }
@@ -743,10 +815,115 @@ async function backfillSnippets(results: WebSearchResult[], signal?: AbortSignal
   )
 }
 
+/** 搜索选项：让模型能用声明式参数收窄范围，而不是靠猜关键词。 */
+export interface WebSearchOptions {
+  /** 只在这些域名（含子域）里搜 */
+  includeDomains?: string[]
+  /** 排除这些域名（含子域） */
+  excludeDomains?: string[]
+  /** 只保留这个时间窗内发布的结果（没有日期的结果不丢） */
+  timeRange?: TimeRange
+  /** 只走这些引擎，缺省全用 */
+  engines?: string[]
+}
+
+/** 域名归一：拆出主机名、去 www、小写；不是合法域名就丢掉。 */
+function normalizeDomain(raw: string): string {
+  const value = raw.trim().toLowerCase()
+  if (!value) return ''
+  let host = value
+  try {
+    host = new URL(/^https?:\/\//.test(value) ? value : `http://${value}`).hostname.toLowerCase()
+  } catch {
+    return ''
+  }
+  host = host.replace(/^www\./, '').replace(/\/+$/, '')
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host)) return ''
+  return host
+}
+
+function normalizeDomains(raw: unknown, skip: string[]): string[] {
+  const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[\s,]+/) : []
+  const out: string[] = []
+  for (const item of list) {
+    const domain = normalizeDomain(String(item ?? ''))
+    if (!domain || out.includes(domain) || skip.includes(domain)) continue
+    if (out.length >= MAX_DOMAIN_FILTERS) break
+    out.push(domain)
+  }
+  return out
+}
+
+/** 把工具入参整理成可信选项：域名归一、引擎白名单、非法时间窗丢弃。 */
+export function normalizeSearchOptions(raw: Record<string, unknown>): WebSearchOptions {
+  const includeDomains = normalizeDomains(raw.include_domains, [])
+  const excludeDomains = normalizeDomains(raw.exclude_domains, includeDomains)
+  const timeRangeRaw = String(raw.time_range ?? '').trim().toLowerCase()
+  const timeRange = timeRangeRaw in TIME_RANGE_DAYS ? (timeRangeRaw as TimeRange) : undefined
+  const engineRaw = Array.isArray(raw.engines)
+    ? raw.engines
+    : typeof raw.engines === 'string'
+      ? raw.engines.split(/[\s,]+/)
+      : []
+  const engines: string[] = []
+  for (const item of engineRaw) {
+    const name = String(item ?? '').trim().toLowerCase()
+    if (!name || engines.includes(name)) continue
+    if (!(KNOWN_ENGINES as readonly string[]).includes(name)) continue
+    engines.push(name)
+  }
+  const options: WebSearchOptions = {}
+  if (includeDomains.length > 0) options.includeDomains = includeDomains
+  if (excludeDomains.length > 0) options.excludeDomains = excludeDomains
+  if (timeRange) options.timeRange = timeRange
+  // 全选等于不限，就不要写进去了——缓存 key 才能对得上
+  if (engines.length > 0 && engines.length < KNOWN_ENGINES.length) options.engines = engines
+  return options
+}
+
 /**
- * 单条查询只能命中搜索引擎认为“对口”的页面，官方文档、长尾页面常常进不来。
- * 这里把原始查询拓成最多 3 条变体（原句 + 去虚词 + 追文档关键词），每路都去搜，融合时自然加权：
- * 多路都命中的结果分数更高，只被某一路召回的官方文档也能挤进结果。
+ * 把域名限定翻译成引擎认的 site: 语法。
+ * 多个 include 用 OR 包起来（否则 Bing 会把多个 site: 当成且），exclude 用 -site:。
+ */
+export function decorateQuery(query: string, options: WebSearchOptions): string {
+  const includes = options.includeDomains ?? []
+  const excludes = options.excludeDomains ?? []
+  const parts: string[] = [query]
+  if (includes.length === 1) parts.push(`site:${includes[0]}`)
+  else if (includes.length > 1) parts.push(`(${includes.map((domain) => `site:${domain}`).join(' OR ')})`)
+  for (const domain of excludes) parts.push(`-site:${domain}`)
+  return parts.join(' ')
+}
+
+/** 域名是否命中（含子域）：docs.example.com 算命中 example.com。 */
+function matchesDomain(url: string, domain: string): boolean {
+  const host = hostOf(url)
+  return host === domain || host.endsWith(`.${domain}`)
+}
+
+/** 结果过滤：域名白/黑名单 + 时效窗口。引擎没遵守 site: 时这里兵底。 */
+export function applyResultFilters(results: WebSearchResult[], options: WebSearchOptions): WebSearchResult[] {
+  const includes = options.includeDomains ?? []
+  const excludes = options.excludeDomains ?? []
+  const cutoff = options.timeRange
+    ? Date.now() - TIME_RANGE_DAYS[options.timeRange] * 24 * 60 * 60 * 1000
+    : 0
+  return results.filter((item) => {
+    if (includes.length > 0 && !includes.some((domain) => matchesDomain(item.url, domain))) return false
+    if (excludes.some((domain) => matchesDomain(item.url, domain))) return false
+    // 没有日期的结果不因为时间窗被丢：抽不到日期不等于旧
+    if (cutoff > 0 && item.published_at) {
+      const at = Date.parse(`${item.published_at}T00:00:00Z`)
+      if (Number.isFinite(at) && at < cutoff) return false
+    }
+    return true
+  })
+}
+
+/**
+ * 查询改写：搜索引擎对长句里的填充词很敏感，去掉它们往往能多召回一批结果。
+ * 只做跨领域通用的改写（去虚词），不假设查询意图（不会自己加 docs / 教程 / 价格 这类限定词）。
+ * 召回想扩大范围由调用方给 include_domains，而不是我们猜关键词。
  */
 export function queryVariants(query: string): string[] {
   const base = query.trim().replace(/\s+/g, ' ')
@@ -760,18 +937,13 @@ export function queryVariants(query: string): string[] {
     variants.push(trimmed)
   }
 
-  // ① 去掉「最新 / 怎么 / how to」这类虚词，让引擎对准实体词
+  // 去掉「最新 / 怎么 / how to」这类虚词，让引擎对准实体词
   const stripped = base
     .replace(FILLER_CJK, ' ')
     .replace(FILLER_LATIN, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   if (stripped && stripped.toLowerCase() !== base.toLowerCase()) push(stripped)
-
-  // ② 追一个「文档」限定词：官方文档 / API 文档只在带 docs 的查询里才排得上去
-  if (!/(docs?|文档|说明|api\s*参考|site:)/i.test(base)) {
-    push(/[\u4e00-\u9fa5]/.test(base) ? `${base} 文档` : `${base} docs`)
-  }
   return variants
 }
 
@@ -779,43 +951,57 @@ export function queryVariants(query: string): string[] {
 export async function webSearch(
   query: string,
   limit: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: WebSearchOptions = {}
 ): Promise<WebSearchResult[]> {
-  const key = `${query.toLowerCase()}::${limit}`
+  const opts: WebSearchOptions = {
+    includeDomains: options.includeDomains ?? [],
+    excludeDomains: options.excludeDomains ?? [],
+    ...(options.timeRange ? { timeRange: options.timeRange } : {}),
+    ...(options.engines?.length ? { engines: options.engines } : {}),
+  }
+  const key = `${query.toLowerCase()}::${limit}::${JSON.stringify(opts)}`
   const cached = searchCache.get(key)
   if (cached) return cached
 
   const variants = queryVariants(query)
+  const selected = opts.engines?.length ? opts.engines : [...KNOWN_ENGINES]
   const tasks: Promise<EngineSearch>[] = []
-  const names: string[] = []
   for (const variant of variants) {
-    const encoded = encodeURIComponent(variant)
+    const encoded = encodeURIComponent(decorateQuery(variant, opts))
     // Bing 带 setlang=en，否则中文查询会被降级成只匹配首个词；360 兜底中文长尾
-    tasks.push(
-      searchEngine(
-        'bing',
-        `${SEARCH_ENDPOINT}?q=${encoded}&setlang=en&count=${limit}`,
-        parseBingResults,
-        limit,
-        signal
+    if (selected.includes('bing')) {
+      tasks.push(
+        searchEngine(
+          'bing',
+          `${SEARCH_ENDPOINT}?q=${encoded}&setlang=en&count=${limit}`,
+          parseBingResults,
+          limit,
+          signal
+        )
       )
-    )
-    names.push('bing')
-    tasks.push(searchEngine('so', `${SO_ENDPOINT}?q=${encoded}`, parseSoResults, limit, signal))
-    names.push('so')
+    }
+    if (selected.includes('so')) {
+      tasks.push(searchEngine('so', `${SO_ENDPOINT}?q=${encoded}`, parseSoResults, limit, signal))
+    }
   }
   const engines = await Promise.all(tasks)
 
   const merged = fuseResults(
-    engines.map((engine) => engine.results),
+    // 先按域名与时间窗过滤，再融合：过滤剩的候选还能把名额填满
+    engines.map((engine) => applyResultFilters(engine.results, opts)),
     limit,
     query,
-    names
+    engines.map((engine) => engine.name)
   )
   if (merged.length === 0) {
     // 多路失败时错误可能重复，按引擎归并一次就行
     const detail = [...new Set(engines.map((engine) => `${engine.name}: ${engine.error || '无结果'}`))].join('；')
-    throw new Error(`搜索没有返回结果（${detail}），可换关键词或直接用 web_fetch`)
+    const filterHint =
+      (opts.includeDomains?.length ?? 0) > 0 || opts.timeRange
+        ? `；已应用限定（include_domains=${opts.includeDomains?.join(',') || '无'}，time_range=${opts.timeRange ?? '无'}），可放宽后重试`
+        : ''
+    throw new Error(`搜索没有返回结果（${detail}）${filterHint}，可换关键词或直接用 web_fetch`)
   }
   await backfillSnippets(merged, signal)
   searchCache.set(key, merged)
