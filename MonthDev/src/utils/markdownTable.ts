@@ -156,7 +156,9 @@ export function autoColumnWidth(cell: HTMLElement): number {
 /**
  * 把列宽算成实际像素：
  * 1. 手动列宽直接用（30–300）；auto 列按表头文字宽度撑开，最多 200；
- * 2. 总宽超过容器宽度时整体按比例压缩（每列不低于 30），表格不会把页面撑横。
+ * 2. 总宽超过容器宽度时整体按比例压缩（每列不低于 30），表格不会把页面撑横；
+ * 3. 总宽不足容器宽度时，把剩余宽度平均分给各列（优先 auto 列，全是手动列时平分给所有列），
+ *    让表格始终占满一行。
  */
 export function resolveColumnWidths(
   table: HTMLElement,
@@ -185,6 +187,27 @@ export function resolveColumnWidths(
     }
     return scaled
   }
+
+  // 没拉满一行：把剩余宽度平均分掉（手动拖过的列尽量保持自己设的宽度，优先补给 auto 列）
+  if (containerWidth > 0 && total < containerWidth) {
+    const extra = containerWidth - total
+    const autoIndexes = widths
+      .map((_, index) => index)
+      .filter((index) => (model[index] ?? 'auto') === 'auto')
+    const targets = autoIndexes.length ? autoIndexes : widths.map((_, index) => index)
+    const share = Math.floor(extra / targets.length)
+    let rest = extra - share * targets.length
+    const expanded = widths.slice()
+    for (const index of targets) {
+      expanded[index] += share
+      if (rest > 0) {
+        expanded[index] += 1
+        rest -= 1
+      }
+    }
+    return expanded
+  }
+
   return widths
 }
 
