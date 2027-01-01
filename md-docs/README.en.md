@@ -56,8 +56,9 @@ If you agree with the direction of "integrated tools + local data sovereignty + 
 - **Code workbench**: file tree, Monaco editor, Markdown preview, image preview, multi-tab and diff view
 - **Control panel**: project info, common scripts, project size stats, terminal list, decisions list (AI can break down items and run them directly)
 - **Terminal**: local terminal, SSH remote terminal, file browsing and a built-in non-intrusive CLI agent (runs commands in the current terminal and reads their output, switchable to manual confirmation)
-- **Docs library**: categorized docs, Markdown preview and a docs AI assistant
-- **Version control**: Git status, branches, commit, push, history and patch view
+- **Docs**: inside a project, two blocks — project docs (`md-docs/`, categorised) and user docs (a local library that can sync with a remote repository), with Markdown preview and the docs AI assistant side by side
+- **Version control**: opened from the Git icon in the code page top bar — status, branches, commit, push, history and patch view
+- **Database**: connections are global (no per-project scope), and the sidebar drills down connection → database → table
 - **API testing**: HTTP requests, variables and secrets, assertions, SSE / WebSocket, run reports and history
 - **Agent management**: custom agents, tool injection, prompt debugging, run history, steps and summaries
 - **AI chat**: DeepSeek by default; session history, context compaction, image input, advanced model parameters, usage stats, retry and branching; agents support parallel read-only tools, multi-step task lists (`todo_write`), error-first command output summaries and `apply_patch` failure diagnostics
@@ -95,7 +96,7 @@ It is a **non-intrusive CLI agent**: nothing to install and no dedicated agent s
 
 ![Built-in Git](images/内置Git展示.jpg)
 
-Everyday Git work without leaving MonthDev: review changes, stage, write a commit message, switch and create branches, commit and push, with a branch graph and patch details in the history — and the AI assistant can draft commit messages from the diff. It works for the self-hosting project too, where you confirm the merge after committing.
+Everyday Git work without leaving MonthDev: the Git icon in the code page top bar (with an uncommitted-change badge) opens the version control dialog — review changes, stage, write a commit message, switch and create branches, commit and push, with a branch graph and patch details in the history (the list loads the next page as you reach the bottom), and the AI assistant can draft commit messages from the diff. It works for the self-hosting project too, where you confirm the merge after committing.
 
 ### API testing: requests, variables, assertions and reports
 
@@ -103,11 +104,11 @@ Everyday Git work without leaving MonthDev: review changes, stage, write a commi
 
 HTTP debugging, variables and secrets, assertions, SSE and WebSocket sessions, run reports and history in one workspace, with collections saved per project. Requests and responses can be handed straight to the AI for analysis.
 
-### Docs library: categories, Markdown preview and docs AI
+### Docs: project docs and user docs
 
 ![Docs](images/文档功能展示.jpg)
 
-Project docs are organised by category; Markdown supports heading anchors, Mermaid diagrams and relative-path images. File tree, preview and docs AI sit side by side, relative links jump inside the app, and a README renders right where it lives.
+In a project's Docs tab the tree has two blocks: project docs live in `md-docs/` (a project that still has the old `docs/` gets a one-click migration entry in the tree — files are never moved automatically) and are organised by category; user docs are a local library that stays the same across projects, with a remote repository button next to the block title. Markdown supports heading anchors, Mermaid diagrams and relative-path images. File tree, preview and docs AI sit side by side, relative links jump inside the app, and a README renders right where it lives. The docs AI only reads and writes project docs by default; turn on “allow April to access user docs” from the shield switch next to the user docs block title to let it read and write the user library via the `user-docs/…` prefix.
 
 ## Tech stack
 
