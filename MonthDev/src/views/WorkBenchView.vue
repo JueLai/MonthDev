@@ -406,6 +406,8 @@ const diffLanguage = computed(() =>
 )
 const previewMode = ref(false)
 const chatRef = ref<InstanceType<typeof AiChatPanel> | null>(null)
+/** 文档页的 AI 面板在 DocsWorkspace 里，引用/引用文件要走它 */
+const docsRef = ref<InstanceType<typeof DocsWorkspace> | null>(null)
 
 /** 编辑器选中代码并点击“引用”后，加入对话引用列表；面板未打开时自动打开 */
 async function handleQuoteSelection(payload: {
@@ -421,6 +423,10 @@ async function handleQuoteSelection(payload: {
 
 /** 文件树或编辑器右键“添加到引用”：把文件加入对话引用，面板未打开时自动打开 */
 async function handleAddReference(path: string) {
+  if (activeSection.value === 'docs') {
+    await docsRef.value?.addReference(path)
+    return
+  }
   chatOpen.value = true
   await nextTick()
   chatRef.value?.referenceFile(path)
@@ -902,6 +908,7 @@ onBeforeUnmount(() => {
         </template>
         <DocsWorkspace
           v-if="docsMounted"
+          ref="docsRef"
           v-show="activeSection === 'docs'"
           :project-id="projectId"
         />

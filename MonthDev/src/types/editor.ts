@@ -11,6 +11,10 @@ export interface FileNode {
   docsRoot?: string
   library?: boolean
   missing?: string[]
+  /** 旧的 docs/ 目录（相对路径），没有时为空 */
+  legacyRoot?: string
+  /** 旧目录存在且 md-docs 不存在：可以一键迁移 */
+  legacyMovable?: boolean
 }
 
 /** 控制面板是代码页的固定标签，始终位于最左侧且不可关闭。 */

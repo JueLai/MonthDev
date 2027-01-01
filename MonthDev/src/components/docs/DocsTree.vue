@@ -2,7 +2,8 @@
 import { computed } from 'vue'
 import { ChevronRight, Folder, FolderOpen } from 'lucide-vue-next'
 import { useEditorStore } from '../../stores/editor'
-import { categoryLabel } from '../../utils/docs'
+import { categoryLabel, DOC_ROOT, LEGACY_DOC_ROOT } from '../../utils/docs'
+import { useToastStore } from '../../stores/toast'
 import FileTypeIcon from '../editor/FileTypeIcon.vue'
 import TreeInlineInput from '../editor/TreeInlineInput.vue'
 import type { FileNode } from '../../types/editor'
@@ -31,6 +32,17 @@ defineEmits<{
 }>()
 
 const store = useEditorStore()
+const toast = useToastStore()
+
+/** 迁移旧 docs/ 目录：先确认再调接口，成功后树会自动刷新 */
+async function migrate(repo: string) {
+  const ok = window.confirm(
+    `把旧的 ${LEGACY_DOC_ROOT}/ 目录重命名为 ${DOC_ROOT}/？\n${DOC_ROOT}/ 目前不存在，迁移后目录内容不变。`,
+  )
+  if (!ok) return
+  const done = await store.migrateDocsRepo(repo)
+  if (done) toast.success('文档目录已迁移')
+}
 
 const entry = computed(() => store.entryDialog)
 const createState = computed(() => {
@@ -200,6 +212,25 @@ function rowStyle(depth: number) {
           <span class="docs-tree__name">{{ node.name }}</span>
         </button>
 
+        <!-- 旧 docs/ 目录：不自动改用户文件，只在仓库节点下给一个迁移入口 -->
+        <div
+          v-if="node.kind === 'repo' && node.legacyMovable"
+          class="docs-tree__legacy"
+          :style="rowStyle(depth + 1)"
+        >
+          <span class="docs-tree__legacy-text" :title="node.legacyRoot">
+            旧 {{ LEGACY_DOC_ROOT }}/ 目录可以迁移成 {{ DOC_ROOT }}/
+          </span>
+          <button
+            type="button"
+            class="docs-tree__init"
+            :disabled="store.docsMigrating"
+            @click="migrate(node.repoPath ?? '')"
+          >
+            {{ store.docsMigrating ? '迁移中…' : '迁移' }}
+          </button>
+        </div>
+
         <DocsTree
           v-if="
             node.type === 'directory' &&
@@ -232,6 +263,26 @@ function rowStyle(depth: number) {
   align-items: center;
   gap: 4px;
   padding-right: 8px;
+}
+
+/* 旧 docs/ 迁移提示行：文字 + 迁移按钮 */
+.docs-tree__legacy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 8px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.docs-tree__legacy-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-subtle);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .docs-tree__repo .docs-tree__item {

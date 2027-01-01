@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { MessageSquare, Minus, Monitor, Plus } from 'lucide-vue-next'
+import { MessageSquare, Minus, Monitor, Plus, ShieldCheck } from 'lucide-vue-next'
 import UiButton from '../ui/UiButton.vue'
 import type { ToolBlockExpandMode } from '../../api/settings'
 import {
@@ -37,6 +37,12 @@ const showAgentTerminals = computed({
 })
 
 const chatFontSize = computed(() => ide.prefs.chatFontSize)
+
+/** 文档助手（四月）是否能读写用户文档库（user-docs/ 前缀） */
+const allowDocsAgentUserDocs = computed({
+  get: () => ide.prefs.allowDocsAgentUserDocs,
+  set: (value: boolean) => ide.setPref('allowDocsAgentUserDocs', value),
+})
 
 function stepFontSize(delta: number): void {
   ide.setPref('chatFontSize', clampChatFontSize(chatFontSize.value + delta))
@@ -141,6 +147,25 @@ async function syncNow() {
           </button>
         </span>
       </div>
+    </div>
+
+    <div class="ide-prefs__group">
+      <span class="ide-prefs__group-title">
+        <ShieldCheck :size="13" />
+        安全与规则
+      </span>
+
+      <label class="ide-prefs__row ide-prefs__row--clickable">
+        <span class="ide-prefs__label">允许四月访问用户文档</span>
+        <span class="ide-prefs__control">
+          <input
+            v-model="allowDocsAgentUserDocs"
+            class="ide-prefs__switch"
+            type="checkbox"
+            aria-label="允许四月访问用户文档"
+          />
+        </span>
+      </label>
     </div>
 
     <div v-if="ide.pending" class="ide-prefs__bar">

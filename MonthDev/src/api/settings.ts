@@ -107,6 +107,8 @@ export interface UiPrefs {
   chatFontSize: number
   /** 对话里工具卡片（命令 / 读文件 / 写入…）的默认展开策略 */
   toolBlockExpand: ToolBlockExpandMode
+  /** 是否允许文档助手（四月）读写用户文档库（user-docs/… 前缀） */
+  allowDocsAgentUserDocs: boolean
 }
 
 export interface UiPrefsState {

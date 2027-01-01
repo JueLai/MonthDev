@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
-import { mkdir, readdir, rm, writeFile as writeTextFile } from 'node:fs/promises'
+import { mkdir, readdir, rename, rm, writeFile as writeTextFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { settings } from '../config.js'
@@ -212,12 +212,22 @@ export async function buildDocsTree(projectId: string): Promise<{ repos: unknown
       })
     }
 
+    // 旧目录（docs/）：仅在 md-docs 不存在时提供「迁移到 md-docs」入口，不自动改用户文件
+    const legacyTarget = path.join(dir, settings.legacyDocRoot)
+    const hasDocsRoot = statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false
+    const hasLegacy =
+      !library &&
+      settings.legacyDocRoot !== settings.docRoot &&
+      (statSync(legacyTarget, { throwIfNoEntry: false })?.isDirectory() ?? false)
+
     repos.push({
       path: repoPath,
       name: repoPath ? path.basename(dir) : project.name,
       kind,
       docs_root: relativeTo(root, target),
-      exists: statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false,
+      exists: hasDocsRoot,
+      legacy_root: hasLegacy ? relativeTo(root, legacyTarget) : '',
+      legacy_movable: hasLegacy && !hasDocsRoot,
       missing: flat ? [] : missingCategories(target),
       flat,
       nodes,
@@ -300,6 +310,32 @@ export async function createLibrary(
 
   await refreshProject(projectId)
   return { path: name, name, docs_root: name }
+}
+
+/**
+ * 把旧的 docs/ 目录改名为 md-docs/：仅在 md-docs 不存在、旧目录存在时执行，否则 409。
+ * 不自动迁移，由用户在文档树里点「迁移」触发。
+ */
+export async function migrateDocs(
+  projectId: string,
+  repo = ''
+): Promise<{ from: string; to: string }> {
+  const root = projectPath(projectId)
+  const dir = repoDir(projectId, repo)
+  if (isLibrary(dir)) throw new HttpError(400, '文档库不需要迁移目录')
+
+  const from = path.join(dir, settings.legacyDocRoot)
+  const to = path.join(dir, settings.docRoot)
+  if (statSync(to, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new HttpError(409, `${settings.docRoot}/ 已存在，无需迁移`)
+  }
+  if (!statSync(from, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new HttpError(404, `${settings.legacyDocRoot}/ 目录不存在`)
+  }
+
+  await rename(from, to)
+  await refreshProject(projectId)
+  return { from: relativeTo(root, from), to: relativeTo(root, to) }
 }
 
 function timestampName(extension: string): string {

@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { asc, desc, eq } from 'drizzle-orm'
 
 import { db } from '../../db/client.js'
+import { settings } from '../../config.js'
 import { agents } from '../../db/schema.js'
 import { HttpError } from '../../lib/errors.js'
 import {
@@ -24,6 +25,9 @@ type AgentRow = typeof agents.$inferSelect
 /** main = 内置主 Agent（一月到十二月）；subagent = 子代理；custom = 用户自定义 */
 export type AgentKind = 'main' | 'subagent' | 'custom'
 export type AgentCommandPolicy = 'inherit' | 'allow' | 'deny'
+
+/** 默认写权限：文档目录（跟着 settings.docRoot 走，现为 md-docs）+ 仓库根 README */
+const DOC_WRITE_PATHS = [`${settings.docRoot}/`, 'README.md']
 
 export interface AgentPermissions {
   /** 只读：禁止写文件、删文件与执行命令 */
@@ -231,9 +235,9 @@ const MAIN_AGENT_DEFS: Record<
   april: {
     role: '文档',
     color: 'purple',
-    description: '围绕 docs 目录与 README 编写与维护文档，对代码只读。',
+    description: '围绕文档目录与 README 编写与维护文档，对代码只读。',
     system_prompt:
-      '你负责项目文档。只改写 docs/ 目录下的文档文件与仓库根的 README（README.md），代码目录保持只读，需要修改代码时说明原因并交给 Coding Agent。\n' +
+      `你负责项目文档。只改写 ${settings.docRoot}/ 目录下的文档文件与仓库根的 README（README.md），代码目录保持只读，需要修改代码时说明原因并交给 Coding Agent。\n` +
       '写作前先阅读相关代码与现有文档，确保描述与实现一致；保持原有写作风格与目录结构，改动要克制。\n' +
       '回答用中文：先给结论，再列出改动与依据。',
     tools: [
@@ -243,7 +247,7 @@ const MAIN_AGENT_DEFS: Record<
       'todo_write',
       ...WEB_TOOLS,
     ],
-    permissions: { readonly: false, write_paths: ['docs/', 'README.md'], commands: 'deny', network: true },
+    permissions: { readonly: false, write_paths: [...DOC_WRITE_PATHS], commands: 'deny', network: true },
   },
   may: {
     role: '代码管理',
@@ -316,7 +320,7 @@ const MAIN_AGENT_DEFS: Record<
       'todo_write',
       ...WEB_TOOLS,
     ],
-    permissions: { readonly: false, write_paths: ['docs/', 'README.md'], commands: 'deny', network: true },
+    permissions: { readonly: false, write_paths: [...DOC_WRITE_PATHS], commands: 'deny', network: true },
   },
 }
 

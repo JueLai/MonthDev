@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import * as docsApi from '../api/docs'
+import { fetchDocsWorkspace } from '../api/docsWorkspace'
 import type { DocRepo } from '../api/docs'
 import * as filesApi from '../api/files'
 import { getErrorMessage } from '../api/client'
@@ -26,6 +27,25 @@ import {
 
 export type EntryDialogMode = 'create-file' | 'create-directory' | 'rename'
 
+/**
+ * 文档来源：
+ * - project：当前项目的文档（项目根 + 各仓库的 docs_root、项目文档库）；
+ * - user：本地用户文档库（数据目录下的隐藏项目，整目录平铺）。
+ *
+ * 两份文档树里的路径都带前缀（`project:a.md` / `user:b.md`），
+ * 这样才能同同名文档不会串内容；跟后端交互前再用 docApiTarget 拆回项目 + 真实路径。
+ */
+export type DocSource = 'project' | 'user'
+
+const DOC_PREFIX: Record<DocSource, string> = {
+  project: 'project:',
+  user: 'user:',
+}
+
+function isDocKey(key: string): boolean {
+  return key.startsWith(DOC_PREFIX.project) || key.startsWith(DOC_PREFIX.user)
+}
+
 export interface EntryDialogState {
   kind: 'code' | 'docs'
   mode: EntryDialogMode
@@ -46,6 +66,14 @@ export interface DeleteDialogState {
 export const useEditorStore = defineStore('editor', () => {
   const toast = useToastStore()
   const projectId = ref<string | null>(null)
+
+  /** 文档树的两种来源：项目文档（当前项目）与用户文档（本地文档库） */
+  const docSources = ref<Record<DocSource, DocRepo[]>>({ project: [], user: [] })
+  /** 用户文档库的隐藏项目 id 与本地目录（/docs-workspace） */
+  const userDocsProjectId = ref('')
+  const userDocsPath = ref('')
+  /** 文档树背景右键菜单的默认目标目录（空串则用项目文档默认根） */
+  const docsMenuRoot = ref('')
   const tree = ref<FileNode[]>([])
   /** 项目文件变化计数：AI / 终端等外部来源写入后自增，控制面板等外部卡片据此刷新 */
   const treeRevision = ref(0)
@@ -67,8 +95,9 @@ export const useEditorStore = defineStore('editor', () => {
   const docsSavedContents = ref<Record<string, string>>({})
   const docsLoadingFiles = ref<Set<string>>(new Set())
   const loadingTree = ref(false)
-  const docRepos = ref<DocRepo[]>([])
   const docsLoaded = ref(false)
+  /** 旧 docs/ → md-docs/ 迁移进行中（禁用树上迁移按钮） */
+  const docsMigrating = ref(false)
   const loadingDocs = ref(false)
   const clipboard = ref<{ path: string; mode: 'copy' | 'cut' } | null>(null)
   /** 文件树里多选的路径（Ctrl 点击切换、Shift 点击区间选择） */
@@ -86,11 +115,74 @@ export const useEditorStore = defineStore('editor', () => {
   /** 还在上传中的文件数：拖入多个文件时逐个串行上传 */
   const uploading = ref(0)
 
-  /** 文档页的本地文档库：没有项目/仓库层级，文件树直接平铺根目录 */
-  const docsFlat = computed(() => docRepos.value.some((repo) => repo.flat === true))
+  function docKeyOf(source: DocSource, path: string): string {
+    return `${DOC_PREFIX[source]}${path.replace(/^\/+/, '')}`
+  }
 
-  const docsTree = computed<FileNode[]>(() =>
-    docRepos.value.flatMap((repo) =>
+  function docSourceOf(key: string): DocSource {
+    return key.startsWith(DOC_PREFIX.user) ? 'user' : 'project'
+  }
+
+  /** 去掉来源前缀；代码树路径、未带前缀的路径原样返回 */
+  function docPathOf(key: string): string {
+    if (key.startsWith(DOC_PREFIX.user)) return key.slice(DOC_PREFIX.user.length)
+    if (key.startsWith(DOC_PREFIX.project)) return key.slice(DOC_PREFIX.project.length)
+    return key
+  }
+
+  /** 文档 key 对应的后端目标：用户文档走隐藏项目，项目文档走当前项目 */
+  function docApiTarget(key: string): { projectId: string; path: string } {
+    const source = docSourceOf(key)
+    return {
+      projectId: (source === 'user' ? userDocsProjectId.value : projectId.value) ?? '',
+      path: docPathOf(key),
+    }
+  }
+
+  /** 文档所在的项目 id（图片 / 预览 / 上传等接口要用） */
+  function docProjectIdOf(key: string): string {
+    return docApiTarget(key).projectId
+  }
+
+  function prefixNodes(nodes: FileNode[], source: DocSource): FileNode[] {
+    return nodes.map((node) => ({
+      ...node,
+      path: docKeyOf(source, node.path),
+      children: node.children ? prefixNodes(node.children, source) : undefined,
+    }))
+  }
+
+  function reposToNodes(repos: DocRepo[], source: DocSource): FileNode[] {
+    return repos.flatMap((repo) =>
+      repo.flat
+        ? prefixNodes(repo.nodes, source)
+        : [
+            {
+              name: repo.name,
+              path: docKeyOf(source, repo.docs_root),
+              type: 'directory' as const,
+              kind: 'repo' as const,
+              repoPath: repo.path,
+              docsRoot: docKeyOf(source, repo.docs_root),
+              library: repo.kind === 'library',
+              missing: repo.missing,
+              legacyRoot: repo.legacy_root ? docKeyOf(source, repo.legacy_root) : '',
+              legacyMovable: repo.legacy_movable === true,
+              children: prefixNodes(repo.nodes, source),
+            },
+          ],
+    )
+  }
+
+  /** 项目文档块（带 project: 前缀） */
+  const projectDocsTree = computed<FileNode[]>(() => reposToNodes(docSources.value.project, 'project'))
+  /** 用户文档块（平铺，带 user: 前缀） */
+  const userDocsTree = computed<FileNode[]>(() => reposToNodes(docSources.value.user, 'user'))
+  /** 两块合并的文档树（@ 引用、节点查找用） */
+  const docsTree = computed<FileNode[]>(() => [...projectDocsTree.value, ...userDocsTree.value])
+  /** 提供给 Agent 的文档树：不带前缀、只含项目文档（四月现阶段只读得到项目文档） */
+  const docsAgentTree = computed<FileNode[]>(() =>
+    docSources.value.project.flatMap((repo) =>
       repo.flat
         ? repo.nodes
         : [
@@ -102,7 +194,6 @@ export const useEditorStore = defineStore('editor', () => {
               repoPath: repo.path,
               docsRoot: repo.docs_root,
               library: repo.kind === 'library',
-              missing: repo.missing,
               children: repo.nodes,
             },
           ],
@@ -204,11 +295,15 @@ export const useEditorStore = defineStore('editor', () => {
     return nodeAt(path, docsTree.value) ?? nodeAt(path)
   }
 
-  /** 文档归属的仓库：优先按文档根目录匹配，仓库根的 README 这类文件再按仓库目录匹配。 */
-  function docRepoOfPath(path: string): DocRepo | undefined {
+  /** 文档归属的仓库（带来源）：先用带前缀的真实路径匹配，再回到对应的来源里找 */
+  function docOwnerOf(
+    key: string,
+  ): { repo: DocRepo; path: string; source: DocSource } | undefined {
+    const source = docSourceOf(key)
+    const path = docPathOf(key)
     let match: DocRepo | undefined
     let score = -1
-    for (const repo of docRepos.value) {
+    for (const repo of docSources.value[source]) {
       const inDocs = path === repo.docs_root || path.startsWith(`${repo.docs_root}/`)
       const inRepo = !repo.path || path === repo.path || path.startsWith(`${repo.path}/`)
       if (!inDocs && !inRepo) continue
@@ -218,29 +313,43 @@ export const useEditorStore = defineStore('editor', () => {
         match = repo
       }
     }
-    return match
+    return match ? { repo: match, path, source } : undefined
+  }
+
+  /** 文档归属的仓库：优先按文档根目录匹配，仓库根的 README 这类文件再按仓库目录匹配。 */
+  function docRepoOfPath(key: string): DocRepo | undefined {
+    return docOwnerOf(key)?.repo
   }
 
   /** 文档在它的仓库内的相对路径，供面包屑展示；仓库根的 README 也能正确得到文件名。 */
-  function docPathWithinRepo(path: string): string {
-    const repo = docRepoOfPath(path)
-    if (!repo) return path
-    const docsRoot = repo.docs_root
+  function docPathWithinRepo(key: string): string {
+    const owner = docOwnerOf(key)
+    if (!owner) return docPathOf(key)
+    const path = owner.path
+    const docsRoot = owner.repo.docs_root
     if (path === docsRoot || path.startsWith(`${docsRoot}/`)) {
       return path.slice(docsRoot.length).replace(/^\//, '')
     }
-    const repoRoot = repo.path ? `${repo.path}/` : ''
+    const repoRoot = owner.repo.path ? `${owner.repo.path}/` : ''
     return path.startsWith(repoRoot) ? path.slice(repoRoot.length) : path
   }
 
-  function isDocAssetsPath(path: string): boolean {
-    const repo = docRepoOfPath(path)
-    return Boolean(repo && path === `${repo.docs_root}/${DOC_ASSETS_DIR}`)
+  function isDocAssetsPath(key: string): boolean {
+    const owner = docOwnerOf(key)
+    return Boolean(owner && owner.path === `${owner.repo.docs_root}/${DOC_ASSETS_DIR}`)
   }
 
-  const defaultDocsRoot = computed(
-    () => docRepos.value.find((repo) => repo.path === '')?.docs_root ?? DOC_ROOT,
-  )
+  /** 某个来源的「新建文档」默认目录（带前缀） */
+  function docRootKey(source: DocSource): string {
+    const repos = docSources.value[source]
+    if (source === 'user') {
+      return docKeyOf('user', repos[0]?.docs_root ?? '')
+    }
+    return docKeyOf('project', repos.find((repo) => repo.path === '')?.docs_root ?? DOC_ROOT)
+  }
+
+  const defaultDocsRoot = computed(() => docRootKey('project'))
+  const userDocsRoot = computed(() => docRootKey('user'))
   const activeDocRepo = computed(() =>
     activePath.value ? docRepoOfPath(activePath.value) : undefined,
   )
@@ -361,7 +470,8 @@ export const useEditorStore = defineStore('editor', () => {
     if (!needDoc && !needCode) return
 
     try {
-      const file = await filesApi.readFile(projectId.value, path)
+      const target = docApiTarget(path)
+      const file = await filesApi.readFile(target.projectId, target.path)
       if (needDoc) {
         docsContents.value[path] = file.content
         docsSavedContents.value[path] = file.content
@@ -476,7 +586,7 @@ export const useEditorStore = defineStore('editor', () => {
     entryBusy.value = false
     deleteDialog.value = null
     deleteBusy.value = false
-    docRepos.value = []
+    docSources.value = { project: [], user: [] }
     docsLoaded.value = false
     loadingDocs.value = false
   }
@@ -537,17 +647,30 @@ export const useEditorStore = defineStore('editor', () => {
     await refreshDocs()
   }
 
-  /** 文档页专用：把编辑器 store 切到本地文档库（隐藏项目）并加载文档树 */
-  async function loadDocsWorkspace(id: string) {
-    if (!id) return
-    if (projectId.value === id && docsLoaded.value) {
-      await refreshDocs(true)
-      return
-    }
+  /** 文档树刷新：两块都拉（用户文档库不可用时只有项目文档） */
+  async function fetchDocSources(id: string): Promise<Record<DocSource, DocRepo[]>> {
+    const userId = await ensureUserDocsProject()
+    const empty: DocRepo[] = []
+    const [projectTree, userTree] = await Promise.all([
+      docsApi.fetchDocsTree(id),
+      userId
+        ? docsApi.fetchDocsTree(userId).catch(() => ({ repos: empty }))
+        : Promise.resolve({ repos: empty }),
+    ])
+    return { project: projectTree.repos, user: userTree.repos }
+  }
 
-    projectId.value = id
-    resetEditor()
-    await loadDocs(id)
+  /** 解析用户文档库（隐藏项目）的 id；拉不到时返回空串，只展示项目文档 */
+  async function ensureUserDocsProject(): Promise<string> {
+    if (userDocsProjectId.value) return userDocsProjectId.value
+    try {
+      const info = await fetchDocsWorkspace()
+      userDocsProjectId.value = info.project_id
+      userDocsPath.value = info.path
+    } catch {
+      // 文档库不可用时只展示项目文档
+    }
+    return userDocsProjectId.value
   }
 
   async function loadDocs(id: string) {
@@ -555,23 +678,27 @@ export const useEditorStore = defineStore('editor', () => {
 
     loadingDocs.value = true
     try {
-      const result = await docsApi.fetchDocsTree(id)
-      applyDocsRepos(result.repos)
+      const sources = await fetchDocSources(id)
+      applyDocSources(sources)
       docsLoaded.value = true
 
       // 首次进入默认展开各文档库与其一级目录；之后按用户自己的展开状态恢复
       const fallback: string[] = []
-      for (const repo of result.repos) {
-        fallback.push(repo.docs_root)
-        for (const node of repo.nodes) {
-          if (node.type === 'directory' && node.name !== DOC_ASSETS_DIR) {
-            fallback.push(node.path)
+      for (const source of ['project', 'user'] as DocSource[]) {
+        for (const repo of sources[source]) {
+          fallback.push(docKeyOf(source, repo.docs_root))
+          for (const node of repo.nodes) {
+            if (node.type === 'directory' && node.name !== DOC_ASSETS_DIR) {
+              fallback.push(docKeyOf(source, node.path))
+            }
           }
         }
       }
       const dirs = collectDirectoryPaths(docsTree.value)
       const saved = readDocsExpandedState(id)
-      const next = saved === null ? fallback : saved.filter((path) => dirs.has(path))
+      const restored = saved === null ? [] : saved.filter((path) => dirs.has(path))
+      // 首次进入，或旧的展开记录（路径还没带来源前缀）全对不上时，用默认展开
+      const next = saved === null || (saved.length > 0 && restored.length === 0) ? fallback : restored
       docsExpandedPaths.value = new Set(next)
       persistExpanded()
     } catch (err) {
@@ -581,8 +708,8 @@ export const useEditorStore = defineStore('editor', () => {
     }
   }
 
-  function applyDocsRepos(repos: DocRepo[]) {
-    docRepos.value = repos
+  function applyDocSources(sources: Record<DocSource, DocRepo[]>) {
+    docSources.value = sources
     docsLoaded.value = true
   }
 
@@ -591,8 +718,7 @@ export const useEditorStore = defineStore('editor', () => {
     if (!docsLoaded.value && !force) return
 
     try {
-      const result = await docsApi.fetchDocsTree(projectId.value)
-      applyDocsRepos(result.repos)
+      applyDocSources(await fetchDocSources(projectId.value))
     } catch (err) {
       fail(err)
     }
@@ -610,6 +736,23 @@ export const useEditorStore = defineStore('editor', () => {
     } catch (err) {
       fail(err)
       return false
+    }
+  }
+
+  async function migrateDocsRepo(repo: string) {
+    if (!projectId.value || docsMigrating.value) return false
+    docsMigrating.value = true
+
+    try {
+      const result = await docsApi.migrateDocs(projectId.value, repo)
+      await refreshDocs(true)
+      toast.success(`已迁移 ${result.from}/ → ${result.to}/`)
+      return true
+    } catch (err) {
+      fail(err)
+      return false
+    } finally {
+      docsMigrating.value = false
     }
   }
 
@@ -762,7 +905,8 @@ export const useEditorStore = defineStore('editor', () => {
 
     docsLoadingFiles.value = new Set([...docsLoadingFiles.value, path])
     try {
-      const file = await filesApi.readFile(projectId.value, path)
+      const target = docApiTarget(path)
+      const file = await filesApi.readFile(target.projectId, target.path)
       docsContents.value[path] = file.content
       docsSavedContents.value[path] = file.content
       boms.value[path] = file.has_bom
@@ -784,7 +928,8 @@ export const useEditorStore = defineStore('editor', () => {
     if (!path || !projectId.value) return false
 
     try {
-      await filesApi.writeFile(projectId.value, path, docsContents.value[path] ?? '')
+      const target = docApiTarget(path)
+      await filesApi.writeFile(target.projectId, target.path, docsContents.value[path] ?? '')
       docsSavedContents.value[path] = docsContents.value[path] ?? ''
       return true
     } catch (err) {
@@ -798,34 +943,45 @@ export const useEditorStore = defineStore('editor', () => {
     type: 'file' | 'directory',
     name: string,
     openIn: 'code' | 'docs' = 'code',
+    sourceHint?: DocSource,
   ): Promise<string | null> {
     if (!projectId.value) return null
 
+    const source: DocSource = parent ? docSourceOf(parent) : (sourceHint ?? 'project')
+    const target = parent
+      ? docApiTarget(parent)
+      : { projectId: (source === 'user' ? userDocsProjectId.value : projectId.value) ?? '', path: '' }
+
     try {
-      const entry = await filesApi.createEntry(projectId.value, parent ?? '', name, type)
+      const entry = await filesApi.createEntry(target.projectId, target.path, name, type)
       if (parent) {
         // 在文档页新建时只展开文档树，避免代码树被动展开
-        const target = openIn === 'docs' ? docsExpandedPaths : expandedPaths
-        target.value = new Set([...target.value, parent])
+        const expanded = openIn === 'docs' ? docsExpandedPaths : expandedPaths
+        expanded.value = new Set([...expanded.value, parent])
         persistExpanded()
       }
       await refreshTree()
+      const key = openIn === 'docs' || isDocKey(parent ?? '') ? docKeyOf(source, entry.path) : entry.path
       if (type === 'file') {
-        if (openIn === 'docs') await openDocFile(entry.path)
+        if (openIn === 'docs') await openDocFile(key)
         else await openFile(entry.path)
       }
-      return entry.path
+      return key
     } catch (err) {
       fail(err)
       return null
     }
   }
 
-  async function ensureDocsRoot(docsRoot: string): Promise<boolean> {
-    const index = docsRoot.lastIndexOf('/')
-    const parent = index === -1 ? null : docsRoot.slice(0, index)
-    const name = index === -1 ? docsRoot : docsRoot.slice(index + 1)
-    const created = await createNode(parent, 'directory', name)
+  async function ensureDocsRoot(docsRootKey: string): Promise<boolean> {
+    const source = docSourceOf(docsRootKey)
+    const path = docPathOf(docsRootKey)
+    // 空路径表示整个目录就是文档根（用户文档库），无需创建
+    if (!path) return true
+    const index = path.lastIndexOf('/')
+    const parent = index === -1 ? null : docKeyOf(source, path.slice(0, index))
+    const name = index === -1 ? path : path.slice(index + 1)
+    const created = await createNode(parent, 'directory', name, 'code', source)
     return Boolean(created)
   }
 
@@ -838,11 +994,11 @@ export const useEditorStore = defineStore('editor', () => {
     const target = parent ?? defaultDocsRoot.value
     const repo = docRepoOfPath(target)
     if (repo && !repo.exists) {
-      const created = await ensureDocsRoot(repo.docs_root)
+      const created = await ensureDocsRoot(docKeyOf(docSourceOf(target), repo.docs_root))
       if (!created) return null
     }
 
-    if (type === 'directory') return createNode(target, type, rawName.trim())
+    if (type === 'directory') return createNode(target, type, rawName.trim(), 'docs')
 
     const name = normalizeDocName(rawName)
     if (!name) {
@@ -887,8 +1043,10 @@ export const useEditorStore = defineStore('editor', () => {
     if (!projectId.value) return false
 
     try {
-      const result = await filesApi.renameEntry(projectId.value, path, name)
-      applyRename(path, result.path)
+      const target = docApiTarget(path)
+      const result = await filesApi.renameEntry(target.projectId, target.path, name)
+      const nextKey = isDocKey(path) ? docKeyOf(docSourceOf(path), result.path) : result.path
+      applyRename(path, nextKey)
       await refreshTree()
       return true
     } catch (err) {
@@ -931,7 +1089,8 @@ export const useEditorStore = defineStore('editor', () => {
 
     try {
       for (const path of existing) {
-        await filesApi.deleteEntry(projectId.value, path)
+        const target = docApiTarget(path)
+        await filesApi.deleteEntry(target.projectId, target.path)
       }
       tabs.value = tabs.value.filter((tab) => !removed.has(tab.path))
       paths.forEach((item) => {
@@ -1107,9 +1266,12 @@ export const useEditorStore = defineStore('editor', () => {
     const apiMode = mode === 'cut' ? 'move' : 'copy'
 
     try {
-      const result = await filesApi.transferEntry(projectId.value, path, target ?? '', apiMode)
+      const from = docApiTarget(path)
+      const to = target ? docApiTarget(target) : { projectId: from.projectId, path: '' }
+      const result = await filesApi.transferEntry(from.projectId, from.path, to.path, apiMode)
       if (mode === 'cut') {
-        applyRename(path, result.path)
+        const nextKey = isDocKey(path) ? docKeyOf(docSourceOf(path), result.path) : result.path
+        applyRename(path, nextKey)
         clipboard.value = null
       }
       if (target) {
@@ -1225,13 +1387,14 @@ export const useEditorStore = defineStore('editor', () => {
     persistExpanded()
   }
 
-  function openTreeMenu(event: MouseEvent, path: string | null) {
+  function openTreeMenu(event: MouseEvent, path: string | null, docsRoot = '') {
     event.preventDefault()
     // 右键点击未选中的节点时，先把选择收敛到该节点
     if (path && !selectedPaths.value.has(path)) {
       selectedPaths.value = new Set([path])
       selectionAnchor.value = path
     }
+    docsMenuRoot.value = docsRoot
     treeMenu.value = {
       x: Math.min(event.clientX, window.innerWidth - 200),
       y: Math.min(event.clientY, window.innerHeight - 340),
@@ -1350,7 +1513,8 @@ export const useEditorStore = defineStore('editor', () => {
     if (target && paths.includes(target) && !isImageFile(target)) {
       docsLoadingFiles.value = new Set([...docsLoadingFiles.value, target])
       try {
-        const file = await filesApi.readFile(projectId.value, target)
+        const api = docApiTarget(target)
+        const file = await filesApi.readFile(api.projectId, api.path)
         docsContents.value[target] = file.content
         docsSavedContents.value[target] = file.content
         boms.value[target] = file.has_bom
@@ -1381,7 +1545,8 @@ export const useEditorStore = defineStore('editor', () => {
     if (loaded && docsContents.value[target] !== docsSavedContents.value[target]) return
 
     try {
-      const file = await filesApi.readFile(projectId.value, target)
+      const api = docApiTarget(target)
+      const file = await filesApi.readFile(api.projectId, api.path)
       docsContents.value[target] = file.content
       docsSavedContents.value[target] = file.content
       boms.value[target] = file.has_bom
@@ -1410,11 +1575,19 @@ export const useEditorStore = defineStore('editor', () => {
     docsDirty,
     loadingTree,
     docsTree,
-    docsFlat,
-    docRepos,
+    projectDocsTree,
+    userDocsTree,
+    docsAgentTree,
+    docSources,
+    userDocsProjectId,
+    userDocsPath,
+    docsMenuRoot,
     defaultDocsRoot,
+    userDocsRoot,
+    docRootKey,
     activeDocRepo,
     docsLoaded,
+    docsMigrating,
     loadingDocs,
     clipboard,
     treeMenu,
@@ -1434,6 +1607,12 @@ export const useEditorStore = defineStore('editor', () => {
     nodeAt,
     resolveNode,
     resolveDocNode,
+    docKeyOf,
+    docSourceOf,
+    docPathOf,
+    docApiTarget,
+    docProjectIdOf,
+    docOwnerOf,
     docRepoOfPath,
     docPathWithinRepo,
     isDocAssetsPath,
@@ -1441,9 +1620,10 @@ export const useEditorStore = defineStore('editor', () => {
     refreshTree,
     stopTreeWatch,
     loadDocs,
-    loadDocsWorkspace,
     refreshDocs,
+    ensureUserDocsProject,
     initDocsStructure,
+    migrateDocsRepo,
     createDocLibrary,
     openFile,
     openControlPanel,

@@ -1,4 +1,6 @@
-export const DOC_ROOT = 'docs'
+/** 项目文档目录名（按后端的实际返回为准，这里只是兜底默认）；旧目录 docs/ 只做迁移入口 */
+export const DOC_ROOT = 'md-docs'
+export const LEGACY_DOC_ROOT = 'docs'
 export const DOC_ASSETS_DIR = 'assets'
 
 export const DOC_EXTENSIONS = ['.md', '.txt']

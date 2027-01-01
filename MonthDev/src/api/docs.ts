@@ -7,6 +7,10 @@ export interface DocRepo {
   kind: 'root' | 'repo' | 'library'
   docs_root: string
   exists: boolean
+  /** 旧的 docs/ 目录（相对路径），没有时为空串 */
+  legacy_root?: string
+  /** 旧目录存在且 md-docs 不存在：可以一键迁移 */
+  legacy_movable?: boolean
   missing: string[]
   /** 本地文档库：没有项目/仓库层级，节点直接平铺（文档页专用） */
   flat?: boolean
@@ -34,6 +38,10 @@ export function fetchDocsTree(projectId: string): Promise<DocsTree> {
 
 export function initDocs(projectId: string, repo: string): Promise<InitDocsResult> {
   return api.post<InitDocsResult>(`/projects/${projectId}/docs/init`, { repo })
+}
+
+export function migrateDocs(projectId: string, repo: string): Promise<{ from: string; to: string }> {
+  return api.post<{ from: string; to: string }>(`/projects/${projectId}/docs/migrate`, { repo })
 }
 
 export function createDocLibrary(

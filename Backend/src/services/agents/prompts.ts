@@ -1,6 +1,7 @@
 /** Agent 提示词构造。 */
 
 import { renderPrompt } from '../settings/prompts.js'
+import { settings } from '../../config.js'
 import type { Dict } from './types.js'
 
 export interface PromptAgent {
@@ -308,8 +309,10 @@ export function buildDocsChatPrompt(
   const persona = String(agent.system_prompt ?? '').trim()
   const os = environment.os ?? 'windows'
   const shell = environment.shell ?? 'powershell'
-  const roots = writeRoots.length ? writeRoots : ['docs']
+  const roots = writeRoots.length ? writeRoots : [settings.docRoot]
   const rootList = roots.map(formatWriteRoot).join('、')
+  // 用户文档库：只有用户打开了「允许四月访问用户文档」开关时才会出现在可写路径里
+  const allowUserDocs = roots.includes('user-docs')
 
   const ability =
     mode === 'chat'
@@ -330,6 +333,11 @@ export function buildDocsChatPrompt(
   ]
   if (mode === 'agent') {
     rules.push('不要为不可能发生的场景添加多余兜底、兼容层或抽象。')
+  }
+  if (allowUserDocs) {
+    rules.push(
+      '`user-docs/…` 是用户文档库（用户存在本地的文档，不属于当前项目）：要读 / 写用户文档时直接用这个前缀写路径，例如 `user-docs/notes/a.md`；不要自己拼接项目外的绝对路径。'
+    )
   }
   rules.push('回答用中文：先给结论，再列出改动与依据，不要复述内部思考过程。')
 
@@ -384,7 +392,7 @@ export function buildApiTestChatPrompt(
   const persona = String(agent.system_prompt ?? '').trim()
   const os = environment.os ?? 'windows'
   const shell = environment.shell ?? 'powershell'
-  const roots = writeRoots.length ? writeRoots : ['docs']
+  const roots = writeRoots.length ? writeRoots : [settings.docRoot]
   const rootList = roots.map(formatWriteRoot).join('、')
 
   const ability =
@@ -402,7 +410,7 @@ export function buildApiTestChatPrompt(
     '新请求至少带上能自证的断言（默认 status = 200 可保留或补充 json/body 断言），别写永远成立的断言。',
     '同一个请求有多种典型请求体时，把它们存成测试样例（request.examples：[{name, type: json|raw, content}]），方便用户在请求体区一键套用：先 apitest_get_collection 读出该请求现有的 examples，再把保留的旧样例和新样例拼成完整列表传给 apitest_save_request 的 examples（同名覆盖，漏传会把旧样例清掉）。',
     '用样例调接口时，直接给 apitest_send_request 传 example（样例名）：会用该样例的请求体发一次，不会改动已保存的请求本体；需要把默认请求体换成某个样例时才用 apitest_save_request 改 body。',
-    `写接口文档时写到 ${rootList} 下的 markdown 文件（例如 docs/api/用户中心.md），一个集合（或一组接口）一份，内容包含：接口清单表格、请求方式与地址、请求头与参数、请求体示例、响应示例、断言与注意事项。文档内容必须与集合里的真实配置一致。`,
+    `写接口文档时写到 ${rootList} 下的 markdown 文件（例如 ${settings.docRoot}/api/用户中心.md），一个集合（或一组接口）一份，内容包含：接口清单表格、请求方式与地址、请求头与参数、请求体示例、响应示例、断言与注意事项。文档内容必须与集合里的真实配置一致。`,
     '写文档优先用 apply_patch 做最小改动，新建文件用 write_file；只能写上面列出的文档路径，代码与其他文件只读。',
     '多步骤任务（3 步及以上）用 todo_write 维护简短清单：首次用 todos 给出完整清单，之后用 update/append/remove 局部更新；开始一项置 in_progress、完成立即置 completed。',
     '需求模糊（例如要测哪个环境、要不要建新集合）时用 ask_user 向用户提问（1-4 个问题，单选题用 recommended: true 标出推荐项）；能从集合与代码里确认的内容不要问。',
