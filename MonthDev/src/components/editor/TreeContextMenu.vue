@@ -42,6 +42,11 @@ const isAssets = computed(() => {
   const path = store.treeMenu?.path
   return Boolean(docsMode.value && path && store.isDocAssetsPath(path))
 })
+/** 文档根下四个默认分类目录（设计 / 开发 / 接口 / 测试文档）：不允许重命名与删除 */
+const isDefaultCategory = computed(() => {
+  const path = store.treeMenu?.path
+  return Boolean(path && store.isDefaultDocCategoryPath(path))
+})
 const targetDir = computed(() => {
   if (!store.treeMenu?.path) {
     return docsMode.value ? store.docsMenuRoot || store.defaultDocsRoot : null
@@ -261,10 +266,24 @@ async function reveal() {
       >
         {{ explorerLabel }}
       </button>
-      <button type="button" class="ui-menu__item" role="menuitem" @click="rename">
+      <button
+        type="button"
+        class="ui-menu__item"
+        role="menuitem"
+        :disabled="isDefaultCategory"
+        :title="isDefaultCategory ? '默认分类目录不允许重命名' : undefined"
+        @click="rename"
+      >
         重命名
       </button>
-      <button type="button" class="ui-menu__item" role="menuitem" @click="remove">
+      <button
+        type="button"
+        class="ui-menu__item"
+        role="menuitem"
+        :disabled="isDefaultCategory"
+        :title="isDefaultCategory ? '默认分类目录不允许删除' : undefined"
+        @click="remove"
+      >
         删除
       </button>
     </template>
@@ -334,10 +353,22 @@ async function reveal() {
       >
         在浏览器中打开
       </button>
-      <button type="button" class="ui-menu__item" role="menuitem" @click="rename">
+      <button
+        type="button"
+        class="ui-menu__item"
+        role="menuitem"
+        :disabled="isDefaultCategory"
+        @click="rename"
+      >
         重命名
       </button>
-      <button type="button" class="ui-menu__item" role="menuitem" @click="remove">
+      <button
+        type="button"
+        class="ui-menu__item"
+        role="menuitem"
+        :disabled="isDefaultCategory"
+        @click="remove"
+      >
         删除
       </button>
     </template>

@@ -5,7 +5,7 @@ import { fetchDocsWorkspace } from '../api/docsWorkspace'
 import type { DocRepo } from '../api/docs'
 import * as filesApi from '../api/files'
 import { getErrorMessage } from '../api/client'
-import { DOC_ASSETS_DIR, DOC_ROOT, normalizeDocName } from '../utils/docs'
+import { DOC_ASSETS_DIR, DOC_DEFAULT_CATEGORIES, DOC_ROOT, normalizeDocName } from '../utils/docs'
 import { isImageFile } from '../utils/language'
 import { useToastStore } from './toast'
 import type { FileNode, OpenTab } from '../types/editor'
@@ -337,6 +337,19 @@ export const useEditorStore = defineStore('editor', () => {
   function isDocAssetsPath(key: string): boolean {
     const owner = docOwnerOf(key)
     return Boolean(owner && owner.path === `${owner.repo.docs_root}/${DOC_ASSETS_DIR}`)
+  }
+
+  /**
+   * 文档根下默认创建的四个分类目录（设计 / 开发 / 接口 / 测试文档）：
+   * 由 MonthDev 统一维护，不允许重命名或删除。
+   */
+  function isDefaultDocCategoryPath(key: string): boolean {
+    const owner = docOwnerOf(key)
+    if (!owner) return false
+    const { docs_root: docsRoot } = owner.repo
+    const prefix = docsRoot ? `${docsRoot}/` : ''
+    if (!owner.path.startsWith(prefix)) return false
+    return DOC_DEFAULT_CATEGORIES.includes(owner.path.slice(prefix.length))
   }
 
   /** 某个来源的「新建文档」默认目录（带前缀） */
@@ -1041,6 +1054,10 @@ export const useEditorStore = defineStore('editor', () => {
 
   async function renameNode(path: string, name: string) {
     if (!projectId.value) return false
+    if (isDefaultDocCategoryPath(path)) {
+      toast.error('默认分类目录不允许重命名')
+      return false
+    }
 
     try {
       const target = docApiTarget(path)
@@ -1072,6 +1089,10 @@ export const useEditorStore = defineStore('editor', () => {
   /** 删除多个路径（含各自子节点），单次刷新文件树 */
   async function deletePaths(targets: string[]) {
     if (!projectId.value) return false
+    if (targets.some((path) => isDefaultDocCategoryPath(path))) {
+      toast.error('默认分类目录不允许删除')
+      return false
+    }
 
     const existing = targets.filter((path) => Boolean(resolveNode(path)))
     if (!existing.length) return false
@@ -1155,6 +1176,10 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   function openRenameDialog(path: string, kind: 'code' | 'docs' = 'code') {
+    if (isDefaultDocCategoryPath(path)) {
+      toast.error('默认分类目录不允许重命名')
+      return
+    }
     const node = resolveNode(path)
     if (!node) return
     entryDialog.value = {
@@ -1205,14 +1230,21 @@ export const useEditorStore = defineStore('editor', () => {
   /** 请求删除多个路径：自动去掉被其它选中目录包含的子路径 */
   function requestDeletePaths(input: string[]) {
     const targets: FileNode[] = []
+    let blocked = false
     for (const path of [...input].sort()) {
       const node = resolveNode(path)
       if (!node) continue
+      // 默认分类目录（设计 / 开发 / 接口 / 测试文档）不允许删除
+      if (isDefaultDocCategoryPath(path)) {
+        blocked = true
+        continue
+      }
       if (targets.some((item) => path === item.path || path.startsWith(`${item.path}/`))) {
         continue
       }
       targets.push(node)
     }
+    if (blocked) toast.error('默认分类目录不允许删除')
     if (!targets.length) return
 
     const paths = targets.map((item) => item.path)
@@ -1255,6 +1287,11 @@ export const useEditorStore = defineStore('editor', () => {
 
   function copyNode(path: string, mode: 'copy' | 'cut') {
     if (!resolveNode(path)) return
+    // 剪切 + 粘贴等于把目录搬走，默认分类目录不允许
+    if (mode === 'cut' && isDefaultDocCategoryPath(path)) {
+      toast.error('默认分类目录不允许移动')
+      return
+    }
     clipboard.value = { path, mode }
     toast.success(mode === 'copy' ? '已复制' : '已剪切')
   }
@@ -1263,6 +1300,11 @@ export const useEditorStore = defineStore('editor', () => {
     if (!projectId.value || !clipboard.value) return false
 
     const { path, mode } = clipboard.value
+    if (mode === 'cut' && isDefaultDocCategoryPath(path)) {
+      toast.error('默认分类目录不允许移动')
+      clipboard.value = null
+      return false
+    }
     const apiMode = mode === 'cut' ? 'move' : 'copy'
 
     try {
@@ -1616,6 +1658,7 @@ export const useEditorStore = defineStore('editor', () => {
     docRepoOfPath,
     docPathWithinRepo,
     isDocAssetsPath,
+    isDefaultDocCategoryPath,
     loadProject,
     refreshTree,
     stopTreeWatch,

@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { ChevronRight, Folder, FolderOpen } from 'lucide-vue-next'
 import { useEditorStore } from '../../stores/editor'
 import { categoryLabel, DOC_ROOT, LEGACY_DOC_ROOT } from '../../utils/docs'
+import { isTightDoubleClick } from '../../utils/doubleClick'
 import { useToastStore } from '../../stores/toast'
 import FileTypeIcon from '../editor/FileTypeIcon.vue'
 import TreeInlineInput from '../editor/TreeInlineInput.vue'
@@ -25,7 +26,7 @@ const props = withDefaults(
   },
 )
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'open-image', path: string): void
   (e: 'open-doc', path: string): void
   (e: 'init-repo', repo: string): void
@@ -33,6 +34,25 @@ defineEmits<{
 
 const store = useEditorStore()
 const toast = useToastStore()
+
+/** 目录行点击：严格双击（≤ 300ms 同点）才进重命名，否则展开 / 收起 */
+function handleDirectoryClick(event: MouseEvent, node: FileNode) {
+  if (isTightDoubleClick(event, node.path)) {
+    store.openRenameDialog(node.path, 'docs')
+    return
+  }
+  store.toggleDocsExpanded(node.path)
+}
+
+/** 文件 / 图片行点击：严格双击进重命名，否则打开 */
+function handleNodeClick(event: MouseEvent, node: FileNode) {
+  if (isTightDoubleClick(event, node.path)) {
+    store.openRenameDialog(node.path, 'docs')
+    return
+  }
+  if (node.kind === 'image') emit('open-image', node.path)
+  else emit('open-doc', node.path)
+}
 
 /** 迁移旧 docs/ 目录：先确认再调接口，成功后树会自动刷新 */
 async function migrate(repo: string) {
@@ -167,8 +187,7 @@ function rowStyle(depth: number) {
           type="button"
           class="docs-tree__item"
           :style="rowStyle(depth)"
-          @click="store.toggleDocsExpanded(node.path)"
-          @dblclick.stop.prevent="store.openRenameDialog(node.path, 'docs')"
+          @click="handleDirectoryClick($event, node)"
           @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
         >
           <ChevronRight
@@ -199,12 +218,7 @@ function rowStyle(depth: number) {
                 : store.docsActivePath === node.path,
           }"
           :style="rowStyle(depth)"
-          @click="
-            node.kind === 'image'
-              ? $emit('open-image', node.path)
-              : $emit('open-doc', node.path)
-          "
-          @dblclick.stop.prevent="store.openRenameDialog(node.path, 'docs')"
+          @click="handleNodeClick($event, node)"
           @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
         >
           <span class="docs-tree__chevron-slot" aria-hidden="true" />

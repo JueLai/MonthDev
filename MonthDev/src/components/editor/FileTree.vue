@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { ChevronRight, Folder, FolderOpen, Trash2 } from 'lucide-vue-next'
 import { useEditorStore } from '../../stores/editor'
+import { isTightDoubleClick } from '../../utils/doubleClick'
 import FileTypeIcon from './FileTypeIcon.vue'
 import TreeInlineInput from './TreeInlineInput.vue'
 import type { FileNode } from '../../types/editor'
@@ -42,6 +43,11 @@ function handleFileClick(event: MouseEvent, path: string) {
     store.selectTreePath(path, { shift: true })
     return
   }
+  // 双击（自定义的严格判定）才进重命名，避免连续点击误触
+  if (isTightDoubleClick(event, path)) {
+    store.openRenameDialog(path, 'code')
+    return
+  }
   store.selectTreePath(path)
   openFile(path)
 }
@@ -53,6 +59,10 @@ function handleDirectoryClick(event: MouseEvent, path: string) {
   }
   if (event.shiftKey) {
     store.selectTreePath(path, { shift: true })
+    return
+  }
+  if (isTightDoubleClick(event, path)) {
+    store.openRenameDialog(path, 'code')
     return
   }
   store.resetSelectionAnchor(path)
@@ -138,7 +148,6 @@ function rowStyle(depth: number) {
           }"
           :style="rowStyle(depth)"
           @click="handleDirectoryClick($event, node.path)"
-          @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
           @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
         >
           <ChevronRight class="file-tree__chevron" :class="{ 'is-open': store.expandedPaths.has(node.path) }" :size="13" />
@@ -171,7 +180,6 @@ function rowStyle(depth: number) {
           }"
           :style="rowStyle(depth)"
           @click="handleFileClick($event, node.path)"
-          @dblclick.stop.prevent="store.openRenameDialog(node.path, 'code')"
           @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
         >
           <span class="file-tree__dot-slot" aria-hidden="true" />

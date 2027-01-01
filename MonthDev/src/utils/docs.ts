@@ -10,6 +10,9 @@ export const PROJECT_ASSETS_DIR = 'assets'
 
 export const DOC_EXTENSIONS = ['.md', '.txt']
 
+/** 文档根下默认创建的分类目录（与后端 settings.docDefaultCategories 一致） */
+export const DOC_DEFAULT_CATEGORIES = ['design', 'dev', 'api', 'test']
+
 const CATEGORY_LABELS: Record<string, string> = {
   design: '设计文档',
   dev: '开发文档',
