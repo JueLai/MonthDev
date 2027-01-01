@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Bot, ChevronRight, Cloud, ShieldCheck } from 'lucide-vue-next'
+import { Bot, ChevronRight, Cloud, FileText, ShieldCheck } from 'lucide-vue-next'
 import type { FileNode } from '../../types/editor'
 import type { DocSource } from '../../stores/editor'
 import DocPreview from './DocPreview.vue'
@@ -21,6 +21,8 @@ import { detectLanguage, isImageFile } from '../../utils/language'
 import { collapseWidth } from '../../utils/collapse'
 import { basename, dirname, relativePath } from '../../utils/path'
 import { previewCopyItems, runPreviewCopy } from '../../utils/previewMenu'
+import { registerTextEditMenuExtra } from '../../utils/globalContextMenu'
+import { writeClipboard } from '../../utils/clipboard'
 import { imageMarkdown } from '../../utils/markdownEdit'
 
 const props = defineProps<{
@@ -241,6 +243,41 @@ function closeContextMenu() {
   contextMenu.value = null
 }
 
+/**
+ * 可编辑预览区的右键：与全局编辑菜单合成一套（编辑项在前，文档页这些接在后面），
+ * 不再弹两套菜单。复制选中用编辑菜单自带的「复制」，这里补上复制全文与模式 / 页宽。
+ */
+function runDocsEditMenuExtra(key: string): boolean {
+  if (key === 'copy-all') {
+    if (!store.docsActiveContent.trim()) return false
+    void writeClipboard(store.docsActiveContent)
+    toast.success('已复制全文')
+    return true
+  }
+  if (key === 'preview') mode.value = 'preview'
+  else if (key === 'edit') mode.value = 'edit'
+  else if (key === 'width') fullWidth.value = !fullWidth.value
+  else return false
+  return true
+}
+
+const unregisterEditMenuExtra = registerTextEditMenuExtra(() => ({
+  items: [
+    {
+      key: 'copy-all',
+      label: '复制全文',
+      icon: FileText,
+      disabled: !store.docsActiveContent.trim(),
+    },
+    SEPARATOR,
+    { key: 'preview', label: '预览模式', checked: mode.value === 'preview' },
+    { key: 'edit', label: '编辑模式', checked: mode.value === 'edit' },
+    SEPARATOR,
+    { key: 'width', label: '固定页宽', checked: fullWidth.value },
+  ],
+  run: runDocsEditMenuExtra,
+}))
+
 /** 文档区右键菜单：预览区复制 + 预览/编辑模式与页宽（与全站同一套 UiContextMenu） */
 const contextMenuItems = computed<UiMenuEntry[]>(() => [
   ...previewCopyItems(contextMenu.value?.selection ?? '', store.docsActiveContent),
@@ -263,6 +300,7 @@ function handleContextMenuSelect(key: string) {
 
 onBeforeUnmount(() => {
   stopSidebarResize?.()
+  unregisterEditMenuExtra()
 })
 
 function handleUpdate(value: string) {

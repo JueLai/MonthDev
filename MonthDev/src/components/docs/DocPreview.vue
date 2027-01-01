@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Plus } from 'lucide-vue-next'
 import { renderMarkdown } from '../../utils/markdown'
 import { htmlToMarkdownEditable } from '../../utils/markdownEdit'
+import { appendTableColumn, appendTableRow } from '../../utils/markdownFormat'
+import {
+  clampColumnWidth,
+  applyTableWidths,
+  serializeColumnWidths,
+  tableColumnWidths,
+  type ColumnWidth,
+} from '../../utils/markdownTable'
 import { useMermaidRender } from '../../utils/mermaid'
 import { resolvePath } from '../../utils/path'
 
@@ -35,6 +44,16 @@ const canEdit = computed(() => Boolean(props.editable) && !isPlainText.value)
 
 const body = ref<HTMLElement | null>(null)
 useMermaidRender(body)
+
+/** 滚动容器：表格悬停加号按它的内容坐标定位 */
+const scroller = ref<HTMLElement | null>(null)
+/** 鼠标当前悬停的表格（只在可编辑时才有） */
+let hoverTable: HTMLTableElement | null = null
+/** 悬停表格相对滚动容器内容区的位置；null = 不显示加号 */
+const tableBox = ref<{ left: number; top: number; width: number; height: number } | null>(null)
+let hoverHideTimer: number | null = null
+/** 悬停表格表头各列右边界的拖动手柄（用于手动调列宽） */
+const colHandles = ref<{ index: number; left: number; top: number; height: number }[]>([])
 
 /** 最近一次由预览编辑产生的 Markdown：既用来忽略 props.content 的回声，也是重渲染的依据 */
 let lastEmitted: string | null = null
@@ -127,6 +146,18 @@ function markdownOfBlock(block: HTMLElement): string {
 }
 
 /**
+ * 比 HTML 是否“等价”：忽略标签间的空白、单元格末尾的占位 <br>（编辑器里的空单元格 / 行尾
+ * 靠它落光标，markdown-it 渲染出来的却没有），以及布局算出来的 table / th / td 内联样式。
+ * 不归一化的话，每次提交都会把整张表重建，光标跟着跳。
+ */
+function normalizeHtml(html: string): string {
+  return html
+    .replace(/>\s+</g, '><')
+    .replace(/<br><\/(th|td)>/gi, '</$1>')
+    .replace(/<(table|th|td)\b[^>]*>/gi, (tag) => tag.replace(/\sstyle="[^"]*"/i, ''))
+}
+
+/**
  * 按 Markdown 重新渲染单个块：只替换这一个块的 DOM，其它块与光标都不动，
  * 所以不会整篇跳来跳去（整篇 innerHTML 重写正是之前乱跳的原因）。
  */
@@ -145,7 +176,7 @@ function rerenderBlock(block: HTMLElement, caretAtEnd: boolean) {
   )
   if (!fresh.length) return
   // 渲染结果与当前 DOM 一致（普通文字输入）：不动 DOM，光标也不会被搜动
-  if (fresh.length === 1 && fresh[0].outerHTML === block.outerHTML) return
+  if (fresh.length === 1 && normalizeHtml(fresh[0].outerHTML) === normalizeHtml(block.outerHTML)) return
 
   const fragment = document.createDocumentFragment()
   for (const el of fresh) {
@@ -153,7 +184,181 @@ function rerenderBlock(block: HTMLElement, caretAtEnd: boolean) {
     fragment.appendChild(el)
   }
   block.replaceWith(fragment)
+  // 新渲染出来的表格还没有列宽，补一次布局
+  layoutTables()
   if (caretAtEnd) placeCaretAtEnd(fresh[fresh.length - 1])
+}
+
+/** 表格悬停加号：隐藏 / 定位 */
+function hideTableAdds(): void {
+  if (hoverHideTimer !== null) {
+    window.clearTimeout(hoverHideTimer)
+    hoverHideTimer = null
+  }
+  hoverTable = null
+  tableBox.value = null
+  colHandles.value = []
+}
+
+/** 鼠标从表格移开时稍等一下再隐藏：中间要留出移到加号按钮上的时间 */
+function scheduleHideTableAdds(): void {
+  if (hoverHideTimer !== null) window.clearTimeout(hoverHideTimer)
+  hoverHideTimer = window.setTimeout(() => {
+    hoverHideTimer = null
+    hoverTable = null
+    tableBox.value = null
+    colHandles.value = []
+  }, 180)
+}
+
+function cancelHideTableAdds(): void {
+  if (hoverHideTimer !== null) {
+    window.clearTimeout(hoverHideTimer)
+    hoverHideTimer = null
+  }
+}
+
+/** 正文内容区宽度（计算列宽用） */
+function contentWidth(): number {
+  return body.value?.clientWidth ?? 0
+}
+
+/** 重新摆一下悬停表格的加号与列宽拖动手柄 */
+function positionTableAdds(): void {
+  const container = scroller.value
+  const table = hoverTable
+  if (!container || !table || !container.contains(table)) {
+    tableBox.value = null
+    colHandles.value = []
+    return
+  }
+  const containerRect = container.getBoundingClientRect()
+  const tableRect = table.getBoundingClientRect()
+  // 绝对定位相对滚动容器的 padding box（内容坐标），所以要把滚动量加回去
+  tableBox.value = {
+    left: tableRect.left - containerRect.left + container.scrollLeft,
+    top: tableRect.top - containerRect.top + container.scrollTop,
+    width: tableRect.width,
+    height: tableRect.height,
+  }
+
+  // 列宽手柄：表头每列右边一条，拖它就是调这一列的宽
+  const header = table.querySelector('thead tr') ?? table.querySelector('tr')
+  const cells = header
+    ? Array.from(header.children).filter(
+        (cell): cell is HTMLElement => cell.tagName === 'TH' || cell.tagName === 'TD',
+      )
+    : []
+  colHandles.value = cells.map((cell, index) => {
+    const rect = cell.getBoundingClientRect()
+    return {
+      index,
+      left: rect.right - containerRect.left + container.scrollLeft,
+      top: rect.top - containerRect.top + container.scrollTop,
+      height: rect.height,
+    }
+  })
+}
+
+/** 给正文里所有表格算一次列宽（内容变了 / 容器宽度变了都要重算） */
+function layoutTables(): void {
+  const root = body.value
+  if (!root || isPlainText.value) return
+  const width = contentWidth()
+  root.querySelectorAll<HTMLTableElement>('table').forEach((table) => applyTableWidths(table, width))
+}
+
+function handleTableHover(event: MouseEvent): void {
+  if (!canEdit.value) return
+  const target = event.target as HTMLElement | null
+  if (!target) return
+  // 鼠标移到加号按钮 / 列宽手柄上：保持显示（它们就贴在表格边上）
+  if (target.closest('.doc-preview__table-add') || target.closest('.doc-preview__col-resize')) {
+    cancelHideTableAdds()
+    return
+  }
+  const table = target.closest('table')
+  if (table && body.value?.contains(table)) {
+    cancelHideTableAdds()
+    hoverTable = table as HTMLTableElement
+    positionTableAdds()
+    return
+  }
+  if (hoverTable) scheduleHideTableAdds()
+}
+
+/** 正在拖动的那一列（null = 没在拖） */
+let colResize: {
+  table: HTMLTableElement
+  index: number
+  startX: number
+  startWidth: number
+  widths: ColumnWidth[]
+} | null = null
+
+/** 拖动列宽：只改被拖的那一列，其它列保持原样（auto 的继续跟随表头文字） */
+function startColResize(index: number, event: PointerEvent): void {
+  if (!canEdit.value || !hoverTable || event.button !== 0) return
+  const table = hoverTable
+  const widths = tableColumnWidths(table)
+  const header = table.querySelector('thead tr') ?? table.querySelector('tr')
+  const cell = header?.children[index] as HTMLElement | undefined
+  if (!cell) return
+
+  event.preventDefault()
+  // 以当前实际渲染宽度为起点，避免一按下就跳
+  const startWidth = Math.round(cell.getBoundingClientRect().width) || 120
+  widths[index] = clampColumnWidth(startWidth)
+  colResize = { table, index, startX: event.clientX, startWidth, widths }
+  window.addEventListener('pointermove', handleColResizeMove)
+  window.addEventListener('pointerup', handleColResizeEnd)
+  document.body.classList.add('is-resizing')
+}
+
+function handleColResizeMove(event: PointerEvent): void {
+  if (!colResize) return
+  const next = clampColumnWidth(colResize.startWidth + (event.clientX - colResize.startX))
+  colResize.widths[colResize.index] = next
+  applyTableWidths(colResize.table, contentWidth(), colResize.widths)
+  positionTableAdds()
+}
+
+function handleColResizeEnd(): void {
+  if (!colResize) return
+  const { table, widths } = colResize
+  colResize = null
+  window.removeEventListener('pointermove', handleColResizeMove)
+  window.removeEventListener('pointerup', handleColResizeEnd)
+  document.body.classList.remove('is-resizing')
+
+  // 把新的列宽记到表格上并回写 Markdown（列宽存在表格上方的注释里）
+  table.setAttribute('data-col-widths', serializeColumnWidths(widths))
+  markEditingBlock()
+  if (!commit(false)) layoutTables()
+  positionTableAdds()
+}
+
+/** 在表格末尾加一行，并把变动回写 Markdown */
+function handleAddTableRow(): void {
+  if (!canEdit.value || !hoverTable) return
+  // 加号拦了 mousedown，先把焦点交回正文，新行里的光标才是真的
+  body.value?.focus({ preventScroll: true })
+  if (!appendTableRow(hoverTable)) return
+  markEditingBlock()
+  commit(false)
+  layoutTables()
+  positionTableAdds()
+}
+
+/** 在表格最右侧加一列，并把变动回写 Markdown */
+function handleAddTableColumn(): void {
+  if (!canEdit.value || !hoverTable) return
+  body.value?.focus({ preventScroll: true })
+  if (!appendTableColumn(hoverTable)) return
+  markEditingBlock()
+  commit(false)
+  layoutTables()
+  positionTableAdds()
 }
 
 /** 重渲染前的光标位置：所在顶层块 + 块内（与全文）光标前的文本 */
@@ -256,6 +461,9 @@ function patchBody(source: string, keepCaret = false) {
   if (root.innerHTML !== html) root.innerHTML = html
   dirtyBlocks.clear()
   markAtomicBlocks(root)
+  // 正文重渲染后悬停的表格已经不在 DOM 里，加号跟着收掉
+  hideTableAdds()
+  layoutTables()
   if (before !== null) restoreCaret(root, before)
 }
 
@@ -501,14 +709,29 @@ function insertMarkdown(text: string) {
 
 defineExpose({ insertMarkdown })
 
+/** 正文宽度变化（切页宽 / 窗口缩放）时重算表格列宽 */
+let tableResizeObserver: ResizeObserver | null = null
+
 onBeforeUnmount(() => {
   if (commitTimer !== null) commit(false)
+  cancelHideTableAdds()
+  window.removeEventListener('pointermove', handleColResizeMove)
+  window.removeEventListener('pointerup', handleColResizeEnd)
+  tableResizeObserver?.disconnect()
+  tableResizeObserver = null
   document.removeEventListener('selectionchange', handleSelectionChange)
 })
 
 onMounted(() => {
   patchBody(props.content)
   document.addEventListener('selectionchange', handleSelectionChange)
+  if (typeof ResizeObserver !== 'undefined' && body.value) {
+    tableResizeObserver = new ResizeObserver(() => {
+      layoutTables()
+      if (hoverTable) positionTableAdds()
+    })
+    tableResizeObserver.observe(body.value)
+  }
 })
 
 /** 把锚点滚到正文顶部：标题可能尚未渲染（文档还在加载），返回是否成功 */
@@ -607,7 +830,13 @@ function handleBodyClick(event: MouseEvent) {
 </script>
 
 <template>
-  <div class="doc-preview">
+  <div
+    ref="scroller"
+    class="doc-preview"
+    @scroll.passive="positionTableAdds"
+    @mouseover="handleTableHover"
+    @mouseleave="hideTableAdds"
+  >
     <pre v-if="isPlainText" class="doc-preview__plain" :class="{ 'is-full': fullWidth }">{{ content }}</pre>
     <article
       v-else
@@ -624,16 +853,116 @@ function handleBodyClick(event: MouseEvent) {
       @compositionstart="handleCompositionStart"
       @compositionend="handleCompositionEnd"
     />
+    <!-- 表格悬停时贴着表格下边 / 右边各一个加号：下方增行、右侧增列 -->
+    <template v-if="canEdit && tableBox">
+      <button
+        type="button"
+        class="doc-preview__table-add doc-preview__table-add--row"
+        title="在下方新增一行"
+        aria-label="在下方新增一行"
+        :style="{
+          left: `${tableBox.left + tableBox.width / 2}px`,
+          top: `${tableBox.top + tableBox.height}px`,
+        }"
+        @mousedown.prevent
+        @click="handleAddTableRow"
+      >
+        <Plus :size="13" />
+      </button>
+      <button
+        type="button"
+        class="doc-preview__table-add doc-preview__table-add--col"
+        title="在右侧新增一列"
+        aria-label="在右侧新增一列"
+        :style="{
+          left: `${tableBox.left + tableBox.width}px`,
+          top: `${tableBox.top + tableBox.height / 2}px`,
+        }"
+        @mousedown.prevent
+        @click="handleAddTableColumn"
+      >
+        <Plus :size="13" />
+      </button>
+      <!-- 表头每列右边一条拖动手柄：拖动改这一列的宽（30–300px） -->
+      <div
+        v-for="handle in colHandles"
+        :key="handle.index"
+        class="doc-preview__col-resize"
+        title="拖动调整列宽"
+        :style="{
+          left: `${handle.left}px`,
+          top: `${handle.top}px`,
+          height: `${handle.height}px`,
+        }"
+        @mousedown.prevent
+        @pointerdown="startColResize(handle.index, $event)"
+      />
+    </template>
   </div>
 </template>
 
 <style scoped>
 .doc-preview {
+  position: relative;
   flex: 1;
   min-height: 0;
   padding: 40px 32px 96px;
   overflow-y: auto;
   background: var(--surface);
+}
+
+/* 表格悬停加号：按表格边缘定位，自身中心压在表格边上 */
+.doc-preview__table-add {
+  position: absolute;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-muted);
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  transition:
+    color 150ms ease,
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.doc-preview__table-add:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* 列宽拖动手柄：压在列右边界上的一条细条，悬停时高亮成一条竖线 */
+.doc-preview__col-resize {
+  position: absolute;
+  z-index: 3;
+  width: 9px;
+  cursor: col-resize;
+  transform: translateX(-50%);
+}
+
+.doc-preview__col-resize::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 150ms ease;
+}
+
+.doc-preview__col-resize:hover::after {
+  background: var(--accent);
 }
 
 .doc-preview__plain {
@@ -772,6 +1101,16 @@ function handleBodyClick(event: MouseEvent) {
 .doc-preview__body :deep(th) {
   background: var(--bg);
   font-weight: 600;
+}
+
+/*
+ * 空单元格（markdown 渲染出来的 <th></th> / <td></td>）里没有内容就没有行盒，
+ * 整行高度塌成只剩 padding，光标比行还高、看着像定位错位。
+ * 用伪元素补一个零宽字符撑起一行的高度：不进 DOM，也不会被写回 Markdown。
+ */
+.doc-preview__body :deep(th:empty)::after,
+.doc-preview__body :deep(td:empty)::after {
+  content: '\200b';
 }
 
 .doc-preview__body :deep(img) {

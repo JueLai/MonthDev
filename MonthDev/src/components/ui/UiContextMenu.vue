@@ -8,8 +8,8 @@ let openMenu: { close: () => void } | null = null
 
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check } from 'lucide-vue-next'
-import { isSeparator, type UiMenuEntry } from './contextMenu'
+import { Check, ChevronRight } from 'lucide-vue-next'
+import { isSeparator, type UiMenuEntry, type UiMenuItem } from './contextMenu'
 
 const props = withDefaults(
   defineProps<{
@@ -55,6 +55,44 @@ const menu = ref<HTMLElement | null>(null)
 const position = ref<{ left: number; top: number }>({ left: props.x, top: props.y })
 const menuStyle = ref<Record<string, string>>({})
 
+/** 当前展开的子菜单（只支持一层）；null = 未展开 */
+const submenu = ref<{ key: string; items: UiMenuEntry[] } | null>(null)
+const submenuEl = ref<HTMLElement | null>(null)
+const submenuStyle = ref<Record<string, string>>({})
+
+function closeSubmenu(): void {
+  submenu.value = null
+}
+
+/** 贴着父项右侧弹出子菜单，右边放不下就翻到左侧，上下夹回视口 */
+async function openSubmenu(entry: UiMenuItem, event: MouseEvent): Promise<void> {
+  if (entry.disabled || !entry.children?.length) return
+  if (submenu.value?.key === entry.key) return
+  const trigger = event.currentTarget as HTMLElement | null
+  if (!trigger) return
+
+  const rect = trigger.getBoundingClientRect()
+  submenu.value = { key: entry.key, items: entry.children }
+  submenuStyle.value = {
+    left: `${rect.right + 2}px`,
+    top: `${rect.top - 4}px`,
+    minWidth: `${props.minWidth}px`,
+  }
+  await nextTick()
+  const el = submenuEl.value
+  if (!el) return
+  const width = el.offsetWidth
+  const height = el.offsetHeight
+  const right = rect.right + 2 + width
+  const left = right > window.innerWidth - VIEWPORT_PADDING ? rect.left - width - 2 : rect.right + 2
+  const top = Math.min(rect.top - 4, window.innerHeight - height - VIEWPORT_PADDING)
+  submenuStyle.value = {
+    left: `${Math.max(VIEWPORT_PADDING, left)}px`,
+    top: `${Math.max(VIEWPORT_PADDING, top)}px`,
+    minWidth: `${props.minWidth}px`,
+  }
+}
+
 /** 先按原始坐标渲染，量到尺寸后把菜单夹进视口：靠右/靠下时自动往左/往上收 */
 function clampIntoViewport(): void {
   const el = menu.value
@@ -90,15 +128,29 @@ watch(
   { deep: true },
 )
 
+watch(
+  () => props.visible,
+  (visible) => {
+    if (!visible) closeSubmenu()
+  },
+)
+
 function select(key: string): void {
+  closeSubmenu()
   emit('select', key)
   emit('close')
 }
 
+/** 菜单与子菜单都算“菜单内部”，点击 / 滚动它们时不应关菜单 */
+function inside(event: Event): boolean {
+  const target = event.target as Node | null
+  if (!target) return false
+  return Boolean(menu.value?.contains(target) || submenuEl.value?.contains(target))
+}
+
 function handleWindowClick(event: MouseEvent): void {
   if (!props.visible) return
-  const target = event.target as Node | null
-  if (target && menu.value?.contains(target)) return
+  if (inside(event)) return
   emit('close')
 }
 
@@ -109,8 +161,7 @@ function handleWindowClick(event: MouseEvent): void {
  */
 function handleUserScroll(event: Event): void {
   if (!props.visible) return
-  const target = event.target as Node | null
-  if (target && menu.value?.contains(target)) return
+  if (inside(event)) return
   emit('close')
 }
 
@@ -158,20 +209,56 @@ onBeforeUnmount(() => {
             v-else
             type="button"
             class="ui-menu__item"
-            :class="{ 'is-danger': entry.danger }"
+            :class="{ 'is-danger': entry.danger, 'has-children': Boolean(entry.children?.length) }"
             role="menuitem"
             :disabled="entry.disabled"
+            :aria-haspopup="entry.children?.length ? 'menu' : undefined"
             @mousedown.prevent
-            @click="select(entry.key)"
+            @mouseenter="entry.children?.length ? openSubmenu(entry, $event) : closeSubmenu()"
+            @click="entry.children?.length ? openSubmenu(entry, $event) : select(entry.key)"
           >
-            <component :is="entry.icon" v-if="entry.icon" :size="13" class="ui-menu__icon" />
+            <span v-if="entry.swatch" class="ui-menu__swatch" :style="{ background: entry.swatch }" />
+            <component :is="entry.icon" v-else-if="entry.icon" :size="13" class="ui-menu__icon" />
             <span class="ui-menu__label">{{ entry.label }}</span>
-            <Check v-if="entry.checked" :size="13" class="ui-menu__icon" />
+            <ChevronRight
+              v-if="entry.children?.length"
+              :size="13"
+              class="ui-menu__icon ui-menu__chevron"
+            />
+            <Check v-else-if="entry.checked" :size="13" class="ui-menu__icon" />
           </button>
         </template>
       </slot>
       <!-- 默认插槽：完全自定义内容（如带提示行、分组的菜单），用 ui-menu__* 类名保持样式统一 -->
       <slot />
+    </div>
+
+    <!-- 二级菜单（只展开一层）：自己位置固定，与主菜单分开定位 -->
+    <div
+      v-if="visible && submenu"
+      ref="submenuEl"
+      class="ui-menu ui-menu--submenu"
+      role="menu"
+      :style="submenuStyle"
+      @click.stop
+      @contextmenu.prevent
+    >
+      <template v-for="(entry, index) in submenu.items" :key="index">
+        <div v-if="isSeparator(entry)" class="ui-menu__separator" />
+        <button
+          v-else
+          type="button"
+          class="ui-menu__item"
+          role="menuitem"
+          :disabled="entry.disabled"
+          @mousedown.prevent
+          @click="select(entry.key)"
+        >
+          <span v-if="entry.swatch" class="ui-menu__swatch" :style="{ background: entry.swatch }" />
+          <component :is="entry.icon" v-else-if="entry.icon" :size="13" class="ui-menu__icon" />
+          <span class="ui-menu__label">{{ entry.label }}</span>
+        </button>
+      </template>
     </div>
   </Teleport>
 </template>
@@ -240,6 +327,18 @@ onBeforeUnmount(() => {
 
 .ui-menu__icon {
   flex-shrink: 0;
+}
+
+.ui-menu__chevron {
+  color: var(--text-muted);
+}
+
+.ui-menu__swatch {
+  flex-shrink: 0;
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
 }
 
 .ui-menu__label {

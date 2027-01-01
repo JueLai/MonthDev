@@ -1,4 +1,6 @@
 import { dirname, relativePath } from './path'
+import { colorStyleOf } from './markdownColor'
+import { parseColumnWidths, serializeColumnWidths } from './markdownTable'
 
 /**
  * 预览区「所见即所得」编辑的逆过程：把渲染并编辑过的 DOM 还原成 Markdown 源码。
@@ -126,6 +128,12 @@ function inline(node: ChildNode, context: MarkdownEditContext): string {
   if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') {
     return wrapInline(inlineChildren(el, context), '~~')
   }
+  if (tag === 'SPAN') {
+    // 只保留文字颜色 / 底色（预览区右键上色的结果），其余 span 拆成普通行内内容
+    const style = colorStyleOf(el)
+    const text = inlineChildren(el, context)
+    return style ? `<span style="${style}">${text}</span>` : text
+  }
   if (tag === 'INPUT' && el.getAttribute('type') === 'checkbox') {
     return (el as HTMLInputElement).checked ? '[x] ' : '[ ] '
   }
@@ -231,7 +239,10 @@ function tableBlock(table: HTMLElement, context: MarkdownEditContext): string {
   const width = Math.max(...rows.map((row) => row.length))
   const pad = (row: string[]) => [...row, ...Array.from({ length: width - row.length }, () => '')]
   const lines = [pad(head), Array.from({ length: width }, () => '---'), ...rows.slice(1).map(pad)]
-  return lines.map((row) => `| ${row.join(' | ')} |`).join('\n')
+  // 列宽存成表格上方的一行注释（见 utils/markdownTable.ts）；单元格上的内联宽度不写回源码
+  const stored = parseColumnWidths(table.getAttribute('data-col-widths') ?? '')
+  const widths = stored.length ? `<!-- md-table: ${serializeColumnWidths(stored)} -->\n` : ''
+  return widths + lines.map((row) => `| ${row.join(' | ')} |`).join('\n')
 }
 
 function isBlockNode(node: ChildNode): boolean {

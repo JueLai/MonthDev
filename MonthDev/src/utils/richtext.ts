@@ -1,6 +1,8 @@
 import MarkdownIt from 'markdown-it'
+import { colorSpanPlugin, colorStyleOf } from './markdownColor'
 
 const markdown = new MarkdownIt({ html: false, linkify: true })
+colorSpanPlugin(markdown)
 
 /** 富文本区块：这些标签的子节点按块级拼接。 */
 const BLOCK_TAGS = new Set([
@@ -57,6 +59,12 @@ function inlineNode(node: Node): string {
   if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') {
     const text = inner()
     return text.trim() ? `~~${text}~~` : text
+  }
+  if (tag === 'SPAN') {
+    // 只保留文字颜色 / 底色，其余 span（浏览器粘贴带进来的样式）当普通行内内容处理
+    const style = colorStyleOf(el)
+    const text = inner()
+    return style ? `<span style="${style}">${text}</span>` : text
   }
 
   return inner()

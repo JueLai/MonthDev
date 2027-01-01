@@ -1,6 +1,8 @@
 import MarkdownIt from 'markdown-it'
 import { rawImageUrl } from '../api/docs'
 import { mermaidPlugin } from './markdownMermaid'
+import { colorSpanPlugin } from './markdownColor'
+import { tableWidthPlugin } from './markdownTable'
 import { dirname } from './path'
 
 export interface MarkdownContext {
@@ -13,6 +15,8 @@ const markdown = new MarkdownIt({
   linkify: true,
 })
 mermaidPlugin(markdown)
+colorSpanPlugin(markdown)
+tableWidthPlugin(markdown)
 
 /** 把标题文本转成锚点 id：保留字母、数字与连字符（含中文），其余字符丢弃。 */
 function slugify(text: string): string {

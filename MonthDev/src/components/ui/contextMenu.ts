@@ -11,6 +11,10 @@ export interface UiMenuItem {
   disabled?: boolean
   /** 选中标记（显示对勾） */
   checked?: boolean
+  /** 子菜单（目前只展开一层）：悬停 / 点击时在右侧弹出，选中后同样回传子项的 key */
+  children?: UiMenuEntry[]
+  /** 颜色色块：在文字前显示一个颜色方块（文字颜色 / 背景颜色菜单用） */
+  swatch?: string
 }
 
 /** 菜单分隔线 */
