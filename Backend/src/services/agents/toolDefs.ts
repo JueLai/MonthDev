@@ -533,7 +533,7 @@ export const TOOL_DEFS: Dict[] = [
     function: {
       name: 'web_search',
       description:
-        'Search the public web (Bing + 360 HTML results, no API key needed) and return a merged, de-duplicated list of title, url and snippet. Use it to look up how other tools or projects implement something. Prefer judging by the snippets first, and only call web_fetch when a page really needs to be read.',
+        'Search the public web (Bing + 360 HTML results, no API key needed) and return a merged, de-duplicated list of title, url, snippet, plus published_at (YYYY-MM-DD when it can be extracted) and engines (which search engines returned it). The query is automatically widened into a few variants (docs-oriented, filler words stripped) and merged, so keep the query short and concrete instead of padding it with words like "latest" or "tutorial". Use it to look up how other tools or projects implement something, or for time-sensitive facts (latest releases, prices). Prefer judging by the snippets first, and only call web_fetch when a page really needs to be read.',
       parameters: {
         type: 'object',
         properties: {

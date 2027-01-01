@@ -1438,7 +1438,14 @@ export async function executeTool(
         title,
         summary: `${results.length} 条结果`,
         detail: {
-          output: results.flatMap((item) => [item.title, item.url, item.snippet, '']),
+          output: results.flatMap((item) => [
+            item.title,
+            item.url,
+            // 时间与来源引擎跟摘要分开一行，不把摘要污染成噪声
+            [item.published_at, item.engines?.join('/')].filter(Boolean).join(' · '),
+            item.snippet,
+            '',
+          ]),
         },
         state: 'done',
       })

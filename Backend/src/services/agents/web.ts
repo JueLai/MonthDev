@@ -5,7 +5,8 @@
  * 再把 HTML 抽成「正文」纯文本交给模型。失败原因要写清楚，方便模型换关键词或改用 web_fetch。
  *
  * 质量与 token 的几个关键点：
- * - 结果融合：两个引擎各自排名 → RRF 打分 → URL 归一化去重 → 同域名限流，减少重复与灌水站点。
+ * - 结果融合：两个引擎各自排名 → RRF 打分 → 内容权重（导航页降权、文档页加权）→ URL 归一化去重 → 同站点限流，减少重复与灌水站点。
+ * - 空摘要回填：搜索引擎没给摘要的结果等于不可用，抓一次正文取开头补上，模型才能判断相关性。
  * - 摘要清洗：内联标签不插空格（中文会被切碎）、去掉「阅读更多」之类的尾巴、统一截断长度。
  * - 正文提取：先剥离导航/页脚/侧栏/表单等样板，再压行去重，同样 token 里塞进更多有效内容。
  * - 续读与缓存：web_fetch 支持 offset 分段读取，搜索和抓取结果短时缓存，避免重复请求重复 token。
@@ -25,8 +26,20 @@ const FETCH_TIMEOUT_MS = 30_000
 const SNIPPET_MAX = 240
 const TITLE_MAX = 120
 
-/** 同一域名最多保留多少条搜索结果，避免一个站点刷满整个列表。 */
-const PER_HOST_LIMIT = 2
+/** 同一站点（可注册域）最多保留多少条搜索结果，避免一个站点刷满整个列表。 */
+const PER_SITE_LIMIT = 2
+
+/** 空摘要回填：最多补几条、取正文多长、整体超时。 */
+const BACKFILL_LIMIT = 3
+const BACKFILL_MAX_CHARS = 600
+const BACKFILL_TIMEOUT_MS = 3_000
+
+/** 多路召回：最多把查询拓成几条变体（原句 + 改写）。 */
+const MAX_QUERY_VARIANTS = 3
+
+/** 查询里的虚词：去掉后引擎会对准实体词。“下载 / 官网”这类改变意图的词不动。 */
+const FILLER_CJK = /最新|目前|现在|怎么|如何|怎样|为什么|是什么|有哪些|详解|大全|教程|使用方法/g
+const FILLER_LATIN = /\b(latest|newest|how to|what is|what are|best|tutorial|guide|explained)\b/gi
 
 const SEARCH_CACHE_TTL_MS = 5 * 60_000
 const SEARCH_CACHE_MAX = 50
@@ -58,6 +71,10 @@ export interface WebSearchResult {
   title: string
   url: string
   snippet: string
+  /** 发布时间（YYYY-MM-DD），从摘要或 URL 里尽力抽取；抽不到则不给。时效查询靠它。 */
+  published_at?: string
+  /** 命中该结果的搜索引擎（bing / so），便于排查结果是谁给的。 */
+  engines?: string[]
 }
 
 /** 解码 HTML 实体（命名实体 + 十进制/十六进制数字实体）。 */
@@ -285,6 +302,108 @@ function clip(text: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1).trimEnd()}…`
 }
 
+const MONTH_NAMES: Record<string, number> = {
+  jan: 1,
+  feb: 2,
+  mar: 3,
+  apr: 4,
+  may: 5,
+  jun: 6,
+  jul: 7,
+  aug: 8,
+  sep: 9,
+  oct: 10,
+  nov: 11,
+  dec: 12,
+}
+
+function isoDate(year: number, month: number, day: number): string | undefined {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return undefined
+  if (year < 2000 || year > new Date().getFullYear() + 1) return undefined
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+/**
+ * 尽力抽出发布时间：摘要里的日期优先，其次是 URL 里的日期。
+ * cleanSnippet 会把日期当杂质删掉（省 token），但「最新 / 发布 / 价格」这类时效查询恰恰需要它，
+ * 所以先在这里存成独立字段，摘要就该干净。
+ */
+export function publishedAt(snippet: string, url: string): string | undefined {
+  const head = decodeEntities(snippet).slice(0, 200)
+  const cn = /(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/.exec(head)
+  if (cn) return isoDate(Number(cn[1]), Number(cn[2]), Number(cn[3]))
+  const iso = /(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(head)
+  if (iso) return isoDate(Number(iso[1]), Number(iso[2]), Number(iso[3]))
+  const en = /\b([A-Z][a-z]{2,8})\.? (\d{1,2}),? (20\d{2})\b/.exec(head)
+  if (en) {
+    const month = MONTH_NAMES[(en[1] ?? '').slice(0, 3).toLowerCase()]
+    if (month) return isoDate(Number(en[3]), month, Number(en[2]))
+  }
+  // 相对时间：3 days ago / 2天前
+  const relative = /(\d+)\s*(秒|分钟|小时|天|周|个月|年|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s*(?:前|ago)/i.exec(
+    head
+  )
+  if (relative) {
+    const count = Number(relative[1])
+    const unit = (relative[2] ?? '').toLowerCase()
+    const days = /^(秒|分钟|小时|second|minute|hour)/.test(unit)
+      ? 0
+      : /^(周|week)/.test(unit)
+        ? count * 7
+        : /^(个月|month)/.test(unit)
+          ? count * 30
+          : /^(年|year)/.test(unit)
+            ? count * 365
+            : count
+    const at = new Date()
+    if (days > 0) at.setDate(at.getDate() - days)
+    return isoDate(at.getFullYear(), at.getMonth() + 1, at.getDate())
+  }
+  // URL 里的日期：/2026/11/26/ 与 /2026/1126/ （轻的博客/新闻站常用）
+  const pathYmd = /\/(20\d{2})\/(\d{1,2})\/(\d{1,2})(?:\/|$)/.exec(url)
+  if (pathYmd) return isoDate(Number(pathYmd[1]), Number(pathYmd[2]), Number(pathYmd[3]))
+  const pathCompact = /\/(20\d{2})\/(\d{2})(\d{2})\//.exec(url)
+  if (pathCompact) return isoDate(Number(pathCompact[1]), Number(pathCompact[2]), Number(pathCompact[3]))
+  return undefined
+}
+
+/** 镜像站去重用的路径末段（去掉扩展名）：/docs/latest/Guides/Getting-Started/ → getting-started。 */
+function pathSlug(raw: string): string {
+  try {
+    const segments = new URL(raw).pathname.split('/').filter(Boolean)
+    const last = segments[segments.length - 1] ?? ''
+    return last.replace(/\.[a-z0-9]{2,5}$/i, '').toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+/** 没有区分度的 slug，不做镜像判定，否则 index / list 之类会误杀。 */
+const GENERIC_SLUGS = new Set([
+  'index', 'default', 'home', 'readme', 'main', 'list', 'all',
+  'post', 'article', 'details', 'view', 'new', 'page', 'search',
+])
+
+/** 标题里的可比较词元：英文单词（≥3 字符）与中文段。 */
+function titleTokens(title: string): string[] {
+  const latin = title.toLowerCase().match(/[a-z][a-z0-9]{2,}/g) ?? []
+  const cjk = title.match(/[\u4e00-\u9fa5]{2,}/g) ?? []
+  return [...latin, ...cjk]
+}
+
+/**
+ * 镜像站重复判断：不同站点（eTLD+1 不同）但路径末段同名、标题又共享词元。
+ * fastify.cn / fastify.nodejs.cn / fastify.node.org.cn 的同一篇文档，按域名限流拦不住（域名各不相同），靠这条。
+ */
+function isMirrorOf(a: WebSearchResult, b: WebSearchResult): boolean {
+  if (siteOf(a.url) === siteOf(b.url)) return false
+  const slug = pathSlug(a.url)
+  if (slug.length < 6 || GENERIC_SLUGS.has(slug) || slug !== pathSlug(b.url)) return false
+  const other = new Set(titleTokens(b.title))
+  return titleTokens(a.title).some((token) => other.has(token))
+}
+
 /** 结果去重与域名统计用的 URL 归一化：去掉 fragment 与常见跟踪参数。 */
 function normalizeUrl(raw: string): string {
   try {
@@ -313,6 +432,95 @@ function hostOf(raw: string): string {
   }
 }
 
+/** 常见的双段公共后缀：这些后缀下 siteOf 要取三段（foo.edu.cn 而不是 edu.cn）。 */
+const MULTI_PART_SUFFIXES = new Set([
+  'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'ac.cn',
+  'com.hk', 'com.tw', 'co.jp', 'ne.jp', 'co.kr', 'co.uk', 'org.uk', 'ac.uk',
+  'com.au', 'com.sg', 'com.my', 'com.br', 'com.ru', 'com.mx',
+])
+
+/**
+ * 可注册域（eTLD+1）：限流与去重按站点算而不是按主机名算。
+ * 否则 ask.csdn.net / bbs.csdn.net / blog.csdn.net 会被当成三个站，同一个站点照样刷满整个列表。
+ */
+function siteOf(raw: string): string {
+  const host = hostOf(raw)
+  if (!host) return ''
+  if (/^\d+(\.\d+){3}$/.test(host)) return host
+  const parts = host.split('.')
+  if (parts.length <= 2) return host
+  const take = MULTI_PART_SUFFIXES.has(parts.slice(-2).join('.')) ? 3 : 2
+  return parts.slice(-take).join('.')
+}
+
+/** 首页只有这些参数时仍算裸首页（来源标记、搜索参数），不影响判定。 */
+const SEARCH_PARAM_KEYS =
+  /^(q|query|wd|word|kw|s|search|src|from|spm|ref|fr|utm_\w+|type|cate|order)$/i
+
+/** 域名里带这些词的站点基本是套娃 / 盗版 / 内容农场，直接不给结果。 */
+const SPAM_HOST_PATTERN = /(nsfw|porn|uncensored|keygen|warez|torrent|casino|xxx)/i
+
+/** 站内搜索结果页 / 套娃站：这类结果不回答任何问题，直接剔除。 */
+export function isSpamResult(raw: string, query: string): boolean {
+  try {
+    const url = new URL(raw)
+    if (SPAM_HOST_PATTERN.test(url.hostname)) return true
+    // 搜索引擎会把空格去掉/转成连接符，两边都压掉空白再比，否则「查询带空格」时会漏网
+    const keyword = query.replace(/\s+/g, '').toLowerCase()
+    if (keyword.length < 6) return false
+    for (const value of url.searchParams.values()) {
+      if (value.replace(/\s+/g, '').toLowerCase().includes(keyword)) return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+/**
+ * 结果内容权重：导航型页面（站点首页、下载页、应用商店、百科词条）降权，
+ * 官方文档 / 代码仓库 / 论文加权。RRF 分数彼此很接近（1/40 ~ 1/49），乘上权重排序差异才明显。
+ */
+export function contentWeight(raw: string): number {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    return 1
+  }
+  const host = hostOf(raw)
+  const path = url.pathname.replace(/\/+$/, '')
+  // 下载页 / 应用商店 / 百科词条：品牌壳，回答不了具体问题
+  if (
+    /^(download|dl|apps?|appstore|store)\./i.test(host) ||
+    /\/(download|downloads|release)(\/|$)/i.test(path) ||
+    host === 'apps.apple.com' ||
+    host === 'play.google.com' ||
+    host === 'baike.baidu.com' ||
+    host === 'baike.sogou.com' ||
+    host === 'baike.so.com'
+  ) {
+    return 0.4
+  }
+  // 裸首页：没有路径（或只有 index.html），参数也全是搜索/来源类
+  const keys = [...url.searchParams.keys()]
+  if ((path === '' || /\/index\.html?$/i.test(path)) && keys.every((key) => SEARCH_PARAM_KEYS.test(key))) {
+    return 0.25
+  }
+  // 官方文档 / 代码仓库 / 论文：具体问题的答案大多在这里
+  if (
+    /^(docs?|api-docs|developer|developers|platform|platform-api)\./i.test(host) ||
+    /(^|\.)readthedocs\.io$/.test(host) ||
+    host === 'github.com' ||
+    host === 'huggingface.co' ||
+    host === 'arxiv.org' ||
+    /(^|\/)(docs?|documentation)(\/|$)/i.test(path)
+  ) {
+    return 1.4
+  }
+  return 1
+}
+
 /** 解析 Bing 结果页：每个 b_algo 块里取标题、链接与摘要。 */
 export function parseBingResults(html: string, limit: number): WebSearchResult[] {
   const results: WebSearchResult[] = []
@@ -334,7 +542,12 @@ export function parseBingResults(html: string, limit: number): WebSearchResult[]
     if (!snippet) {
       snippet = inlineText(block.replace(heading[0], ' ')).slice(0, 240)
     }
-    results.push({ title: clip(title, TITLE_MAX), url, snippet: cleanSnippet(snippet) })
+    results.push({
+      title: clip(title, TITLE_MAX),
+      url,
+      snippet: cleanSnippet(snippet),
+      published_at: publishedAt(snippet, url),
+    })
   }
   return results
 }
@@ -356,46 +569,73 @@ export function parseSoResults(html: string, limit: number): WebSearchResult[] {
       /<p[^>]*class="[^"]*\bres-desc\b[^"]*"[^>]*>([\s\S]*?)<\/p>/i.exec(block) ??
       /<p[^>]*>([\s\S]*?)<\/p>/i.exec(block)
     const snippet = desc ? inlineText(desc[1] ?? '') : inlineText(block.replace(heading[0], ' '))
-    results.push({ title: clip(title, TITLE_MAX), url, snippet: cleanSnippet(snippet) })
+    results.push({
+      title: clip(title, TITLE_MAX),
+      url,
+      snippet: cleanSnippet(snippet),
+      published_at: publishedAt(snippet, url),
+    })
   }
   return results
 }
 
-/** 融合多个引擎的结果：RRF 打分 → URL 去重 → 同域名限流。 */
-export function fuseResults(groups: WebSearchResult[][], limit: number): WebSearchResult[] {
+/** 融合多个引擎的结果：RRF 打分 → 内容权重 → URL 去重 → 镜像去重 → 同站点限流。 */
+export function fuseResults(
+  groups: WebSearchResult[][],
+  limit: number,
+  query = '',
+  engineNames: string[] = []
+): WebSearchResult[] {
   const scored = new Map<string, { item: WebSearchResult; score: number }>()
-  for (const group of groups) {
+  const addEngine = (item: WebSearchResult, name: string): void => {
+    if (!name) return
+    const list = item.engines ?? []
+    if (!list.includes(name)) list.push(name)
+    item.engines = list
+  }
+  for (const [index, group] of groups.entries()) {
+    const name = engineNames[index] ?? ''
     group.forEach((item, rank) => {
+      // 站内搜索结果页、套娃站直接剔除，连限流名额都不占
+      if (isSpamResult(item.url, query)) return
       const key = normalizeUrl(item.url)
-      const score = 1 / (40 + rank)
+      const score = (1 / (40 + rank)) * contentWeight(item.url)
+      addEngine(item, name)
       const existing = scored.get(key)
       if (!existing) {
         scored.set(key, { item, score })
         return
       }
       existing.score += score
+      addEngine(existing.item, name)
       // 摘要取更长的那份，信息量更大
       if (item.snippet.length > existing.item.snippet.length) existing.item.snippet = item.snippet
+      if (!existing.item.published_at && item.published_at) existing.item.published_at = item.published_at
     })
   }
   const ranked = [...scored.values()].sort((a, b) => b.score - a.score)
   const picked: WebSearchResult[] = []
-  const perHost = new Map<string, number>()
+  const capped: WebSearchResult[] = []
+  const perSite = new Map<string, number>()
   for (const entry of ranked) {
     if (picked.length >= limit) break
-    const host = hostOf(entry.item.url)
-    const used = perHost.get(host) ?? 0
-    if (host && used >= PER_HOST_LIMIT) continue
-    perHost.set(host, used + 1)
-    picked.push(entry.item)
-  }
-  // 域名限流后条数不够时，再用剩下的结果补齐
-  if (picked.length < limit) {
-    for (const entry of ranked) {
-      if (picked.length >= limit) break
-      if (picked.includes(entry.item)) continue
-      picked.push(entry.item)
+    const item = entry.item
+    // 镜像站的同一篇文档只留一条（不同域名，站点限流拦不住）
+    if (picked.some((other) => isMirrorOf(other, item))) continue
+    const site = siteOf(item.url)
+    const used = perSite.get(site) ?? 0
+    if (site && used >= PER_SITE_LIMIT) {
+      capped.push(item)
+      continue
     }
+    perSite.set(site, used + 1)
+    picked.push(item)
+  }
+  // 站点限流后条数不够时，再用被限流挡下的结果补齐（镜像重复的不再补回来）
+  for (const item of capped) {
+    if (picked.length >= limit) break
+    if (picked.includes(item)) continue
+    picked.push(item)
   }
   return picked
 }
@@ -458,6 +698,13 @@ async function fetchSearchHtml(url: string, signal?: AbortSignal): Promise<strin
   return response.text()
 }
 
+/** 一次引擎请求的结果；name 用引擎名，便于融合时统计命中来源。 */
+interface EngineSearch {
+  name: string
+  results: WebSearchResult[]
+  error: string
+}
+
 /** 把某个引擎的结果包成「不抛异常」的形式，便于两个引擎各自失败也能出结果。 */
 async function searchEngine(
   name: string,
@@ -465,7 +712,7 @@ async function searchEngine(
   parse: (html: string, limit: number) => WebSearchResult[],
   limit: number,
   signal?: AbortSignal
-): Promise<{ name: string; results: WebSearchResult[]; error: string }> {
+): Promise<EngineSearch> {
   try {
     const html = await fetchSearchHtml(url, signal)
     const results = parse(html, limit)
@@ -476,7 +723,59 @@ async function searchEngine(
   }
 }
 
-/** 网页搜索：并行查 Bing 与 360，融合去重后返回标题、链接与摘要。 */
+/** 摘要为空的结果模型只能靠标题猜，这里抓一次正文取开头补上（走 webFetch，顺带进页面缓存）。 */
+async function backfillSnippets(results: WebSearchResult[], signal?: AbortSignal): Promise<void> {
+  const pending = results.filter((item) => !item.snippet.trim()).slice(0, BACKFILL_LIMIT)
+  if (pending.length === 0) return
+  const timeout = AbortSignal.timeout(BACKFILL_TIMEOUT_MS)
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+  await Promise.all(
+    pending.map(async (item) => {
+      try {
+        const page = await webFetch(item.url, BACKFILL_MAX_CHARS, combined)
+        if (page.status >= 400) return
+        const text = page.content.replace(/\s+/g, ' ').trim()
+        if (text) item.snippet = cleanSnippet(text)
+      } catch {
+        // 抓不到就维持空摘要，不影响其余结果
+      }
+    })
+  )
+}
+
+/**
+ * 单条查询只能命中搜索引擎认为“对口”的页面，官方文档、长尾页面常常进不来。
+ * 这里把原始查询拓成最多 3 条变体（原句 + 去虚词 + 追文档关键词），每路都去搜，融合时自然加权：
+ * 多路都命中的结果分数更高，只被某一路召回的官方文档也能挤进结果。
+ */
+export function queryVariants(query: string): string[] {
+  const base = query.trim().replace(/\s+/g, ' ')
+  if (!base) return []
+  const variants = [base]
+  const push = (value: string): void => {
+    const trimmed = value.trim().replace(/\s+/g, ' ')
+    if (trimmed.length < 2) return
+    if (variants.some((item) => item.toLowerCase() === trimmed.toLowerCase())) return
+    if (variants.length >= MAX_QUERY_VARIANTS) return
+    variants.push(trimmed)
+  }
+
+  // ① 去掉「最新 / 怎么 / how to」这类虚词，让引擎对准实体词
+  const stripped = base
+    .replace(FILLER_CJK, ' ')
+    .replace(FILLER_LATIN, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (stripped && stripped.toLowerCase() !== base.toLowerCase()) push(stripped)
+
+  // ② 追一个「文档」限定词：官方文档 / API 文档只在带 docs 的查询里才排得上去
+  if (!/(docs?|文档|说明|api\s*参考|site:)/i.test(base)) {
+    push(/[\u4e00-\u9fa5]/.test(base) ? `${base} 文档` : `${base} docs`)
+  }
+  return variants
+}
+
+/** 网页搜索：把查询拓成多路变体，并行查 Bing 与 360，融合去重后返回标题、链接与摘要。 */
 export async function webSearch(
   query: string,
   limit: number,
@@ -486,27 +785,39 @@ export async function webSearch(
   const cached = searchCache.get(key)
   if (cached) return cached
 
-  const encoded = encodeURIComponent(query)
-  // Bing 带 setlang=en，否则中文查询会被降级成只匹配首个词；360 兜底中文长尾
-  const engines = await Promise.all([
-    searchEngine(
-      'bing',
-      `${SEARCH_ENDPOINT}?q=${encoded}&setlang=en&count=${limit}`,
-      parseBingResults,
-      limit,
-      signal
-    ),
-    searchEngine('so', `${SO_ENDPOINT}?q=${encoded}`, parseSoResults, limit, signal),
-  ])
+  const variants = queryVariants(query)
+  const tasks: Promise<EngineSearch>[] = []
+  const names: string[] = []
+  for (const variant of variants) {
+    const encoded = encodeURIComponent(variant)
+    // Bing 带 setlang=en，否则中文查询会被降级成只匹配首个词；360 兜底中文长尾
+    tasks.push(
+      searchEngine(
+        'bing',
+        `${SEARCH_ENDPOINT}?q=${encoded}&setlang=en&count=${limit}`,
+        parseBingResults,
+        limit,
+        signal
+      )
+    )
+    names.push('bing')
+    tasks.push(searchEngine('so', `${SO_ENDPOINT}?q=${encoded}`, parseSoResults, limit, signal))
+    names.push('so')
+  }
+  const engines = await Promise.all(tasks)
 
   const merged = fuseResults(
     engines.map((engine) => engine.results),
-    limit
+    limit,
+    query,
+    names
   )
   if (merged.length === 0) {
-    const detail = engines.map((engine) => `${engine.name}: ${engine.error || '无结果'}`).join('；')
+    // 多路失败时错误可能重复，按引擎归并一次就行
+    const detail = [...new Set(engines.map((engine) => `${engine.name}: ${engine.error || '无结果'}`))].join('；')
     throw new Error(`搜索没有返回结果（${detail}），可换关键词或直接用 web_fetch`)
   }
+  await backfillSnippets(merged, signal)
   searchCache.set(key, merged)
   return merged
 }
