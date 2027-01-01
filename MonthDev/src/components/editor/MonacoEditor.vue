@@ -41,6 +41,8 @@ const props = defineProps<{
   foldingAlways?: boolean
   /** 打开文件后要定位到的行（AI 的 open_file）：seq 变化即重新滚动 */
   revealTarget?: { path: string; line: number; endLine: number | null; seq: number } | null
+  /** 仍然打开的标签路径：这些文件的模型保留（切回去不丢撤销栈），其他的及时释放 */
+  retainPaths?: string[]
 }>()
 
 const emit = defineEmits<{
@@ -188,6 +190,18 @@ function resolveModel(path: string, value: string, language: string) {
   return model
 }
 
+/** 释放不再需要的模型：只留当前文件与仍打开的标签，避免开过的文件一直占着模型（及其文本） */
+function disposeUnusedModels() {
+  const keep = new Set(props.retainPaths ?? [])
+  keep.add(props.path)
+  const current = editor?.getModel() ?? null
+  for (const [path, model] of [...models]) {
+    if (keep.has(path) || model === current) continue
+    models.delete(path)
+    model.dispose()
+  }
+}
+
 onMounted(() => {
   if (!container.value) return
 
@@ -283,6 +297,7 @@ watch(
     hideQuoteButton()
     htmlPreviewKey?.set(isHtmlFile(path))
     editor.setModel(resolveModel(path, props.modelValue, props.language))
+    disposeUnusedModels()
     emitCursor()
     void nextTick(applyReveal)
   },
@@ -319,6 +334,12 @@ watch(
     const model = editor?.getModel()
     if (model && model.getValue() !== value) model.setValue(value)
   },
+)
+
+// 标签关闭后父组件会更新保留列表，这里跟着把模型释放掉
+watch(
+  () => props.retainPaths,
+  () => disposeUnusedModels(),
 )
 
 watch(

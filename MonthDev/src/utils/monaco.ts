@@ -5,7 +5,6 @@ import editorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import jsonWorker from 'monaco-editor/language/json/json.worker.js?worker'
 import cssWorker from 'monaco-editor/language/css/css.worker.js?worker'
 import htmlWorker from 'monaco-editor/language/html/html.worker.js?worker'
-import tsWorker from 'monaco-editor/language/typescript/ts.worker.js?worker'
 import { isDark } from './theme'
 
 ;(self as unknown as { MonacoEnvironment: monaco.Environment }).MonacoEnvironment = {
@@ -13,20 +12,37 @@ import { isDark } from './theme'
     if (label === 'json') return new jsonWorker()
     if (label === 'css' || label === 'scss' || label === 'less') return new cssWorker()
     if (label === 'html' || label === 'handlebars' || label === 'razor') return new htmlWorker()
-    if (label === 'typescript' || label === 'javascript') return new tsWorker()
+    // TS/JS 不启用语言服务（见下），真被问到也只给通用 worker，不去加载 ts.worker
     return new editorWorker()
   },
 }
 
-// 编辑器里的模型是单文件内存文本，不参与项目级 tsconfig / 依赖解析：
-// 语义检查会把 .vue 导入、路径别名、node_modules 等报成误报，这里只保留语法检查。
-const tsDiagnostics = {
-  noSemanticValidation: true,
-  noSyntaxValidation: false,
-  noSuggestionDiagnostics: true,
+/**
+ * TS/JS 的内置语言服务（补全、悬停、诊断、大纲、格式化……）整体关闭。
+ *
+ * 这些能力全部依赖独立的 ts.worker，而这个 worker 里含着整个 TypeScript 编译器与标准库
+ * （源码约 12MB，打包产物 6.8MB）。只要在编辑器里打开一个 .ts/.js，monaco 就会因为诊断、
+ * 代码操作（灯泡）、内联提示、光标处高亮等自动请求而把 worker 拉起来并常驻，内存直接几百 MB。
+ * 编辑器里语法高亮由语言定义（definitions/*）单独负责，不受这里影响；语义检查本来也早
+ * 就被关掉了（单文件模型会把 .vue 导入、路径别名报成误报）。
+ */
+const NO_LANGUAGE_SERVICE = {
+  completionItems: false,
+  hovers: false,
+  documentSymbols: false,
+  definitions: false,
+  references: false,
+  documentHighlights: false,
+  rename: false,
+  diagnostics: false,
+  documentRangeFormattingEdits: false,
+  signatureHelp: false,
+  onTypeFormattingEdits: false,
+  codeActions: false,
+  inlayHints: false,
 }
-monaco.typescript.typescriptDefaults.setDiagnosticsOptions(tsDiagnostics)
-monaco.typescript.javascriptDefaults.setDiagnosticsOptions(tsDiagnostics)
+monaco.typescript.typescriptDefaults.setModeConfiguration(NO_LANGUAGE_SERVICE)
+monaco.typescript.javascriptDefaults.setModeConfiguration(NO_LANGUAGE_SERVICE)
 
 export const MONACO_THEME = 'monthdev-light'
 export const MONACO_DARK_THEME = 'monthdev-dark'

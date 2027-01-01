@@ -397,6 +397,8 @@ function openPreviewLink(payload: { path: string }) {
 const language = computed(() =>
   store.activeTab ? detectLanguage(store.activeTab.name) : 'plaintext',
 )
+/** 打开中的标签路径：编辑器只给这些文件保留文本模型，关掉标签就能释放 */
+const openTabPaths = computed(() => store.tabs.map((tab) => tab.path))
 const diffTitle = computed(() => {
   const name = store.diffNode?.name ?? store.diffPath?.split('/').pop() ?? ''
   return store.diffCustom ? `${name} · AI 修改` : `${name} · 已保存 ↔ 当前`
@@ -930,6 +932,7 @@ onBeforeUnmount(() => {
               :language="language"
               :model-value="store.activeContent"
               :reveal-target="store.revealTarget"
+              :retain-paths="openTabPaths"
               quotable
               referenceable
               @update:model-value="handleUpdate"

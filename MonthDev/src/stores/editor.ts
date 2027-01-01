@@ -864,12 +864,27 @@ export const useEditorStore = defineStore('editor', () => {
     persistTabs()
   }
 
+  /**
+   * 标签关掉之后丢弃文本缓存：contents / savedContents 各自整份存了文件全文，
+   * 不清理的话开过的文件会一直留在内存里（再次打开时从磁盘重新读）。
+   * 未保存的改动随标签一起丢弃；boms 与文档页共用，文档页还在用就留着。
+   */
+  function releaseContents(paths: string[]) {
+    for (const path of paths) {
+      if (contents.value[path] === undefined) continue
+      delete contents.value[path]
+      delete savedContents.value[path]
+      if (docsContents.value[path] === undefined) delete boms.value[path]
+    }
+  }
+
   function closeTab(path: string) {
     const index = tabs.value.findIndex((tab) => tab.path === path)
     if (index === -1) return
     if (tabs.value[index]?.fixed) return
 
     tabs.value.splice(index, 1)
+    releaseContents([path])
     if (activePath.value === path) {
       const next = tabs.value[index] ?? tabs.value[index - 1]
       activePath.value = next?.path ?? null
@@ -879,7 +894,9 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   function closeOthers(path: string) {
+    const closing = tabs.value.filter((tab) => !tab.fixed && tab.path !== path)
     tabs.value = tabs.value.filter((tab) => tab.fixed || tab.path === path)
+    releaseContents(closing.map((tab) => tab.path))
     activePath.value = path
     if (diffPath.value !== path) diffPath.value = null
     persistTabs()
@@ -889,14 +906,18 @@ export const useEditorStore = defineStore('editor', () => {
     const index = tabs.value.findIndex((tab) => tab.path === path)
     if (index === -1) return
 
+    const closing = tabs.value.filter((tab, itemIndex) => !tab.fixed && itemIndex > index)
     tabs.value = tabs.value.filter((tab, itemIndex) => tab.fixed || itemIndex <= index)
+    releaseContents(closing.map((tab) => tab.path))
     if (!tabs.value.some((tab) => tab.path === activePath.value)) activePath.value = path
     if (!tabs.value.some((tab) => tab.path === diffPath.value)) diffPath.value = null
     persistTabs()
   }
 
   function closeSavedTabs() {
+    const closing = tabs.value.filter((tab) => !tab.fixed && !tab.dirty)
     tabs.value = tabs.value.filter((tab) => tab.fixed || tab.dirty)
+    releaseContents(closing.map((tab) => tab.path))
     if (!tabs.value.some((tab) => tab.path === activePath.value)) {
       activePath.value =
         tabs.value.find((tab) => tab.fixed)?.path ?? tabs.value.at(-1)?.path ?? null
@@ -1140,9 +1161,8 @@ export const useEditorStore = defineStore('editor', () => {
         await filesApi.deleteEntry(target.projectId, target.path)
       }
       tabs.value = tabs.value.filter((tab) => !removed.has(tab.path))
+      releaseContents(paths)
       paths.forEach((item) => {
-        delete contents.value[item]
-        delete savedContents.value[item]
         delete boms.value[item]
         delete docsContents.value[item]
         delete docsSavedContents.value[item]
