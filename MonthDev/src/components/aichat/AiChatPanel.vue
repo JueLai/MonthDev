@@ -3625,6 +3625,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   padding: 4px;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -3663,7 +3664,6 @@ onBeforeUnmount(() => {
   font-size: 12px;
   text-align: left;
   cursor: pointer;
-  transition: padding-right 150ms ease;
 }
 
 .ai-chat__session-open:disabled {
@@ -3691,7 +3691,6 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   color: var(--text-subtle);
   font-size: 10.5px;
-  transition: opacity 150ms ease;
 }
 
 /* 后台仍在回答的会话：行首转圈 + 标题蓝色 + 左侧竖条，未悬停也能一眼看出 */
@@ -3737,8 +3736,7 @@ onBeforeUnmount(() => {
   transform: translateY(-50%);
   transition:
     background-color 150ms ease,
-    color 150ms ease,
-    opacity 150ms ease;
+    color 150ms ease;
 }
 
 .ai-chat__session-action.is-pin {

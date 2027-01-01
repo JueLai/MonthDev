@@ -1,0 +1,2048 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MonthDev · 通用设置面板 Demo（浅色）</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-sidebar: #f6f6f6;
+    --bg-panel: #f3f3f3;
+    --bg-hover: #ebebeb;
+    --bg-selected: #e4e6f1;
+    --bg-input: #ffffff;
+    --bg-input-hover: #f6f6f6;
+    --border: #e5e5e5;
+    --border-strong: #cecece;
+    --text: #3b3b3b;
+    --text-strong: #1f1f1f;
+    --text-muted: #767676;
+    --accent: #005fb8;
+    --accent-bg: #005fb8;
+    --accent-hover: #0258a8;
+    --danger: #cd3131;
+    --mark-bg: rgba(255, 208, 0, 0.6);
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    font-size: 13px;
+    color: var(--text);
+    background: #eeeeee;
+    overflow: hidden;
+  }
+
+  button, input, select, textarea { font-family: inherit; }
+
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, 0.16);
+    border: 2px solid transparent;
+    border-radius: 5px;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 0, 0, 0.3);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  /* ---------- 模拟背景 IDE ---------- */
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    background: #f3f3f3;
+  }
+  .backdrop__bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 36px;
+    padding: 0 14px;
+    border-bottom: 1px solid #e0e0e0;
+    background: #ececec;
+    color: #8a8a8a;
+    font-size: 12px;
+  }
+  .backdrop__dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #c9c9c9;
+  }
+  .backdrop__body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+  .backdrop__side {
+    width: 220px;
+    padding: 12px;
+    border-right: 1px solid #e0e0e0;
+    background: #f7f7f7;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .backdrop__line {
+    height: 8px;
+    border-radius: 4px;
+    background: #e2e2e2;
+  }
+  .backdrop__main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 20px 24px;
+  }
+  .backdrop__main .backdrop__line { height: 10px; }
+  .backdrop__main .backdrop__line:nth-child(3n) { width: 62%; }
+  .backdrop__main .backdrop__line:nth-child(4n) { width: 78%; }
+  .backdrop__main .backdrop__line:nth-child(5n) { width: 45%; }
+  .backdrop-open {
+    margin-top: auto;
+    align-self: center;
+    padding: 6px 14px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--accent-bg);
+    border-color: var(--accent-bg);
+    color: #fff;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .backdrop-open:hover { background: var(--accent-hover); }
+
+  /* ---------- 设置面板（约 70% 空间） ---------- */
+  .overlay {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.28);
+    z-index: 50;
+  }
+  .overlay[hidden] { display: none; }
+
+  .panel {
+    display: flex;
+    flex-direction: column;
+    width: 70vw;
+    height: 80vh;
+    min-width: 820px;
+    min-height: 520px;
+    max-width: 1400px;
+    max-height: 1040px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: var(--bg);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.22);
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+
+  /* ---------- 顶栏 ---------- */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    height: 48px;
+    padding: 0 16px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 360px;
+    flex-shrink: 0;
+  }
+  .search__icon {
+    position: absolute;
+    left: 9px;
+    width: 14px;
+    height: 14px;
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+  .search input {
+    width: 100%;
+    height: 28px;
+    padding: 0 28px 0 30px;
+    background: var(--bg-input);
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--text);
+    font-size: 13px;
+  }
+  .search input::placeholder { color: var(--text-muted); }
+  .search input:focus {
+    outline: none;
+    border-color: var(--accent);
+    background: var(--bg);
+  }
+  .search__kbd {
+    position: absolute;
+    right: 8px;
+    padding: 0 5px;
+    height: 16px;
+    line-height: 16px;
+    font-size: 10px;
+    color: var(--text-muted);
+    border: 1px solid var(--border-strong);
+    border-radius: 3px;
+    pointer-events: none;
+  }
+
+  .scope-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .scope-tab {
+    padding: 5px 10px;
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--text-muted);
+    font-size: 13px;
+    cursor: pointer;
+    transition: color 120ms ease;
+  }
+  .scope-tab:hover { color: var(--text); }
+  .scope-tab.is-active {
+    color: var(--text-strong);
+    border-bottom-color: var(--text-strong);
+  }
+
+  .topbar__spacer { flex: 1; }
+
+  .filter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 9px;
+    background: transparent;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    color: var(--text-muted);
+    font-size: 12px;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+  .filter-btn svg { width: 12px; height: 12px; }
+  .filter-btn:hover { color: var(--text); border-color: var(--text-muted); }
+  .filter-btn.is-active {
+    color: #fff;
+    background: var(--accent-bg);
+    border-color: var(--accent-bg);
+  }
+
+  .entry-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 4px;
+    background: rgba(0, 95, 184, 0.09);
+    border: 1px solid rgba(0, 95, 184, 0.3);
+    color: #005fb8;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  /* ---------- 入口模拟条 ---------- */
+  .entrybar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    flex-shrink: 0;
+  }
+  .entrybar__label {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .entry-pill {
+    padding: 3px 11px;
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+  }
+  .entry-pill:hover {
+    border-color: var(--accent);
+    color: #005fb8;
+    background: rgba(0, 95, 184, 0.07);
+  }
+
+  .panel__close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+  .panel__close svg { width: 14px; height: 14px; }
+  .panel__close:hover { background: var(--bg-hover); color: var(--text-strong); }
+
+  /* ---------- 主体 ---------- */
+  .body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .sidebar {
+    width: 232px;
+    flex-shrink: 0;
+    overflow-y: auto;
+    padding: 8px;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border);
+  }
+
+  .nav {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .cat {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    padding: 5px 8px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 100ms ease;
+  }
+  .cat:hover { background: var(--bg-hover); }
+  .cat.is-active {
+    background: var(--bg-selected);
+    color: var(--text-strong);
+    font-weight: 500;
+  }
+  .cat__chevron {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+    transition: transform 120ms ease;
+  }
+  .cat--group.is-expanded .cat__chevron { transform: rotate(90deg); }
+  .cat__label {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .subnav {
+    list-style: none;
+    margin: 0;
+    padding: 0 0 0 12px;
+  }
+  .subnav .cat { padding-left: 18px; }
+  .subnav[hidden] { display: none; }
+
+  .pane {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+  }
+  .pane__inner {
+    max-width: 960px;
+    padding: 24px 40px 90px;
+  }
+
+  /* ---------- 页面内容 ---------- */
+  .page-title {
+    margin: 0 0 6px;
+    font-size: 22px;
+    font-weight: 600;
+    color: var(--text-strong);
+  }
+  .page-desc {
+    margin: 0 0 4px;
+    font-size: 13px;
+    color: var(--text-muted);
+    line-height: 1.5;
+  }
+
+  .scope-banner {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 14px;
+    padding: 8px 12px;
+    border-left: 2px solid var(--accent);
+    border-radius: 3px;
+    background: rgba(0, 95, 184, 0.07);
+    color: var(--text);
+    font-size: 12px;
+  }
+  .scope-banner code {
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.06);
+    font-family: Consolas, "Courier New", monospace;
+    color: #005fb8;
+  }
+
+  .section { margin-top: 28px; }
+  .section__title {
+    margin-bottom: 2px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-strong);
+  }
+
+  .setting {
+    position: relative;
+    padding: 12px 0 12px 16px;
+  }
+  .setting + .setting { border-top: 1px solid rgba(0, 0, 0, 0.06); }
+  .setting.is-modified::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 12px;
+    bottom: 12px;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--accent);
+  }
+  .setting__head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .setting__title {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-strong);
+    line-height: 1.4;
+  }
+  .setting__reset {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    padding: 2px 6px;
+    border: none;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 11px;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+  }
+  .setting__reset svg { width: 12px; height: 12px; }
+  .setting:hover .setting__reset { opacity: 1; }
+  .setting__reset:hover {
+    color: var(--text-strong);
+    background: var(--bg-hover);
+  }
+  .setting__desc {
+    max-width: 660px;
+    margin: 3px 0 9px;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--text-muted);
+  }
+
+  /* ---------- 控件 ---------- */
+  .ctl {
+    height: 28px;
+    padding: 0 9px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--bg-input);
+    color: var(--text);
+    font-size: 13px;
+  }
+  .ctl:hover { background: var(--bg-input-hover); border-color: var(--text-muted); }
+  .ctl:focus {
+    outline: none;
+    border-color: var(--accent);
+    background: var(--bg);
+  }
+  .ctl--num { width: 130px; }
+  .ctl--text { width: 340px; }
+  select.ctl {
+    min-width: 230px;
+    padding-right: 26px;
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23666666' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 6px center;
+    background-size: 14px 14px;
+    cursor: pointer;
+  }
+  select.ctl option { background: #ffffff; color: var(--text); }
+  textarea.ctl {
+    display: block;
+    width: 440px;
+    max-width: 100%;
+    min-height: 76px;
+    padding: 7px 9px;
+    line-height: 1.5;
+    resize: vertical;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 12px;
+  }
+
+  .check {
+    display: inline-flex;
+    align-items: center;
+    position: relative;
+    cursor: pointer;
+    user-select: none;
+  }
+  .check input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+  .check__box {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--border-strong);
+    border-radius: 3px;
+    background: var(--bg-input);
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+  .check:hover .check__box { border-color: var(--text-muted); }
+  .check input:checked + .check__box {
+    background: var(--accent-bg);
+    border-color: var(--accent-bg);
+  }
+  .check input:checked + .check__box::after {
+    content: '';
+    width: 8px;
+    height: 4px;
+    border-left: 2px solid #fff;
+    border-bottom: 2px solid #fff;
+    transform: rotate(-45deg) translateY(-1px);
+  }
+  .check input:focus-visible + .check__box { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  .btn {
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--bg-input);
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+  .btn:hover { background: var(--bg-input-hover); }
+  .btn--primary {
+    background: var(--accent-bg);
+    border-color: var(--accent-bg);
+    color: #fff;
+  }
+  .btn--primary:hover { background: var(--accent-hover); }
+  .btn--danger {
+    color: var(--danger);
+    border-color: rgba(205, 49, 49, 0.4);
+    background: transparent;
+  }
+  .btn--danger:hover { background: rgba(205, 49, 49, 0.08); }
+
+  /* ---------- 连接列表 ---------- */
+  .conn-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: 560px;
+  }
+  .conn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: rgba(0, 0, 0, 0.02);
+  }
+  .conn.is-default {
+    border-color: rgba(0, 95, 184, 0.5);
+    background: rgba(0, 95, 184, 0.05);
+  }
+  .conn__dot {
+    width: 8px;
+    height: 8px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: var(--text-muted);
+  }
+  .conn.is-default .conn__dot { background: var(--accent); }
+  .conn__info { flex: 1; min-width: 0; }
+  .conn__name {
+    display: block;
+    font-size: 13px;
+    color: var(--text-strong);
+  }
+  .conn__meta {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .conn .tag {
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(0, 95, 184, 0.12);
+    color: #005fb8;
+    font-size: 11px;
+  }
+  .conn-actions { margin-top: 2px; }
+
+  /* ---------- 搜索结果 ---------- */
+  .search-summary {
+    margin-bottom: 20px;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+  .search-summary b { color: var(--text-strong); }
+  .search-empty {
+    padding: 24px 0;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+  .result-group { margin-bottom: 28px; }
+  .result-group__link {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    padding: 0 0 8px;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    background: none;
+    color: var(--text-strong);
+    font-size: 14px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+  }
+  .result-group__link svg { width: 14px; height: 14px; color: var(--text-muted); }
+  .result-group__link:hover { color: #005fb8; }
+
+  mark {
+    padding: 0 1px;
+    border-radius: 2px;
+    background: var(--mark-bg);
+    color: inherit;
+  }
+
+  /* ---------- toast ---------- */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 32px;
+    transform: translate(-50%, 8px);
+    padding: 8px 16px;
+    border-radius: 5px;
+    background: #3b3b3b;
+    border: 1px solid #3b3b3b;
+    color: #fff;
+    font-size: 12px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    opacity: 0;
+    transition: opacity 200ms ease, transform 200ms ease;
+    pointer-events: none;
+    z-index: 100;
+  }
+  .toast.is-show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+
+  @media (max-width: 1000px) {
+    .panel {
+      width: 94vw;
+      height: 90vh;
+      min-width: 0;
+      min-height: 0;
+    }
+    .sidebar { width: 180px; }
+    .pane__inner { padding: 20px 22px 70px; }
+    .search { width: 220px; }
+    .entry-badge { display: none; }
+  }
+</style>
+</head>
+<body>
+<!-- 模拟背景 IDE（面板背后的应用） -->
+<div class="backdrop" id="backdrop">
+  <div class="backdrop__bar">
+    <span class="backdrop__dot"></span>
+    <span>MonthDev · 我的项目</span>
+  </div>
+  <div class="backdrop__body">
+    <div class="backdrop__side">
+      <div class="backdrop__line" style="width: 70%"></div>
+      <div class="backdrop__line" style="width: 90%"></div>
+      <div class="backdrop__line" style="width: 60%"></div>
+      <div class="backdrop__line" style="width: 80%"></div>
+      <div class="backdrop__line" style="width: 50%"></div>
+      <button type="button" class="backdrop-open" id="openSettings">打开设置面板</button>
+    </div>
+    <div class="backdrop__main">
+      <div class="backdrop__line"></div>
+      <div class="backdrop__line"></div>
+      <div class="backdrop__line"></div>
+      <div class="backdrop__line"></div>
+      <div class="backdrop__line"></div>
+      <div class="backdrop__line"></div>
+      <div class="backdrop__line"></div>
+      <div class="backdrop__line"></div>
+      <div class="backdrop__line"></div>
+      <div class="backdrop__line"></div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="overlay">
+<div class="panel">
+<div class="app">
+  <header class="topbar">
+    <div class="search">
+      <svg class="search__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-3.5-3.5" />
+      </svg>
+      <input id="searchInput" type="text" placeholder="搜索设置" autocomplete="off" spellcheck="false" />
+      <span class="search__kbd">Ctrl+F</span>
+    </div>
+    <div class="scope-tabs" id="scopeTabs">
+      <button type="button" class="scope-tab is-active" data-scope="user">用户</button>
+      <button type="button" class="scope-tab" data-scope="workspace">工作区</button>
+    </div>
+    <div class="topbar__spacer"></div>
+    <button type="button" class="filter-btn" id="modifiedFilter" title="只显示已修改的设置">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M4 6h16M7 12h10M10 18h4" />
+      </svg>
+      已修改
+    </button>
+    <div class="entry-badge" id="entryBadge">设置：常用设置</div>
+    <button type="button" class="panel__close" id="closePanel" title="关闭设置" aria-label="关闭设置">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M18 6 6 18M6 6l12 12" />
+      </svg>
+    </button>
+  </header>
+
+  <div class="entrybar" id="entryBar">
+    <span class="entrybar__label">模拟不同入口进入：</span>
+  </div>
+
+  <div class="body">
+    <aside class="sidebar">
+      <ul class="nav" id="nav"></ul>
+    </aside>
+    <main class="pane">
+      <div class="pane__scroll" id="paneScroll"></div>
+    </main>
+  </div>
+</div>
+</div>
+</div>
+
+<script>
+'use strict';
+
+/* =========================================================
+ * 数据定义
+ * ========================================================= */
+
+const PAGES = [
+  {
+    id: 'common',
+    label: '常用设置',
+    desc: '这里集中了最常调整的设置项，修改会同步到所属分类页面。',
+    sections: [
+      {
+        title: '常用',
+        items: [
+          { ref: 'files.autoSave' },
+          { ref: 'editor.fontSize' },
+          { ref: 'editor.wordWrap' },
+          { ref: 'ai.connection.default' },
+          { ref: 'ai.agent.mode' },
+          { ref: 'workbench.colorTheme' },
+        ],
+      },
+    ],
+  },
+
+  /* ---------------- 编辑器 ---------------- */
+  {
+    id: 'editor.text',
+    label: '文本编辑器',
+    desc: '控制 MonthDev 编辑器的文本呈现与编辑行为。',
+    sections: [
+      {
+        title: '编辑器',
+        items: [
+          {
+            id: 'editor.fontSize',
+            title: '编辑器: 字体大小',
+            desc: '控制字体大小（像素）。',
+            control: { type: 'number', value: 13, min: 8, max: 32 },
+          },
+          {
+            id: 'editor.fontFamily',
+            title: '编辑器: 字体家族',
+            desc: '控制字体家族。',
+            control: {
+              type: 'text',
+              value: "Menlo, Monaco, Consolas, 'Courier New', monospace",
+            },
+          },
+          {
+            id: 'editor.tabSize',
+            title: '编辑器: Tab 大小',
+            desc: '一个制表符等于的空格数。',
+            control: { type: 'number', value: 2, min: 1, max: 8 },
+          },
+          {
+            id: 'editor.insertSpaces',
+            title: '编辑器: 插入空格',
+            desc: '按 Tab 时插入空格而不是制表符。',
+            control: { type: 'checkbox', value: true },
+          },
+          {
+            id: 'editor.renderWhitespace',
+            title: '编辑器: 渲染空白',
+            desc: '控制编辑器在空白字符上显示符号的方式。',
+            control: {
+              type: 'select',
+              value: 'boundary',
+              options: [
+                { value: 'none', label: 'none' },
+                { value: 'boundary', label: 'boundary' },
+                { value: 'all', label: 'all' },
+              ],
+            },
+          },
+          {
+            id: 'editor.lineNumbers',
+            title: '编辑器: 行号',
+            desc: '控制行号的显示方式。',
+            control: {
+              type: 'select',
+              value: 'on',
+              options: [
+                { value: 'off', label: 'off' },
+                { value: 'on', label: 'on' },
+                { value: 'relative', label: 'relative' },
+              ],
+            },
+          },
+          {
+            id: 'editor.wordWrap',
+            title: '编辑器: 自动换行',
+            desc: '控制超出行宽的内容是否自动换行。',
+            control: { type: 'checkbox', value: true },
+          },
+          {
+            id: 'editor.minimap',
+            title: '编辑器: 缩略图',
+            desc: '在编辑器右侧显示代码缩略图。',
+            control: { type: 'checkbox', value: false },
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: 'editor.appearance',
+    label: '外观',
+    desc: '控制界面的配色与整体缩放。',
+    sections: [
+      {
+        title: '外观',
+        items: [
+          {
+            id: 'workbench.colorTheme',
+            title: '外观: 颜色主题',
+            desc: '选择界面配色方案。',
+            control: {
+              type: 'select',
+              value: 'dark',
+              options: [
+                { value: 'dark', label: '深色' },
+                { value: 'light', label: '浅色' },
+                { value: 'system', label: '跟随系统' },
+              ],
+            },
+          },
+          {
+            id: 'workbench.zoomLevel',
+            title: '外观: 缩放级别',
+            desc: '控制界面整体缩放（0 为正常大小）。',
+            control: { type: 'number', value: 0, min: -3, max: 5, step: 0.5 },
+          },
+          {
+            id: 'workbench.fontSmoothing',
+            title: '外观: 字体平滑',
+            desc: '在编辑器中启用字体抗锯齿渲染。',
+            control: { type: 'checkbox', value: true },
+          },
+        ],
+      },
+    ],
+  },
+
+  /* ---------------- AI ---------------- */
+  {
+    id: 'ai.connections',
+    label: '连接与密钥',
+    desc: '管理模型连接。密钥只保存在本机，不会随项目同步。',
+    sections: [
+      {
+        title: '连接',
+        items: [
+          {
+            id: 'ai.connection.list',
+            title: '连接: 已接入的连接',
+            desc: '点击连接右侧的「设为默认」可以把它设为全局默认连接。',
+            control: {
+              type: 'list',
+              value: [],
+              items: [
+                { name: 'DeepSeek', meta: 'https://api.deepseek.com · 密钥已保存', default: true },
+                { name: 'OpenAI', meta: 'https://api.openai.com · 未设置密钥', default: false },
+                { name: '通义千问', meta: 'https://dashscope.aliyuncs.com · 密钥已保存', default: false },
+              ],
+            },
+          },
+          {
+            id: 'ai.connection.default',
+            title: '连接: 默认连接',
+            desc: '新开对话时使用的连接。',
+            control: {
+              type: 'select',
+              value: 'DeepSeek',
+              options: [
+                { value: 'DeepSeek', label: 'DeepSeek' },
+                { value: 'OpenAI', label: 'OpenAI' },
+                { value: '通义千问', label: '通义千问' },
+              ],
+            },
+          },
+          {
+            id: 'ai.connection.timeout',
+            title: '连接: 请求超时（毫秒）',
+            desc: '单次请求等待响应的最长时间，超时后自动重试一次。',
+            control: { type: 'number', value: 60000, min: 5000, step: 1000 },
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: 'ai.model',
+    label: '模型参数',
+    desc: '当前默认连接的模型参数，也可在单个项目中被覆盖。',
+    sections: [
+      {
+        title: '模型',
+        items: [
+          {
+            id: 'ai.model.id',
+            title: '模型: 模型 ID',
+            desc: '调用时使用的模型标识，例如 deepseek-chat。',
+            control: { type: 'text', value: 'deepseek-chat' },
+          },
+          {
+            id: 'ai.model.baseUrl',
+            title: '模型: Base URL',
+            desc: '接口的基础地址，兼容 OpenAI 格式的服务均可填写。',
+            control: { type: 'text', value: 'https://api.deepseek.com' },
+          },
+          {
+            id: 'ai.model.apiKey',
+            title: '模型: API Key',
+            desc: '密钥只保存在本机，留空表示不修改当前已保存的密钥。',
+            control: { type: 'password', value: '', placeholder: '已保存，留空表示不修改' },
+          },
+          {
+            id: 'ai.model.contextWindow',
+            title: '模型: 上下文长度',
+            desc: '模型单次对话可容纳的最大 token 数。',
+            control: { type: 'number', value: 128000, min: 4096, step: 1024 },
+          },
+          {
+            id: 'ai.model.compactRatio',
+            title: '模型: 压缩触发比例',
+            desc: '对话达到上下文长度的一定比例时自动压缩历史。',
+            control: { type: 'number', value: 0.8, min: 0.1, max: 0.95, step: 0.05 },
+          },
+          {
+            id: 'ai.model.temperature',
+            title: '模型: 温度',
+            desc: '数值越高回答越发散，越低越稳定。',
+            control: { type: 'number', value: 0.7, min: 0, max: 2, step: 0.1 },
+          },
+          {
+            id: 'ai.model.maxTokens',
+            title: '模型: 最大输出',
+            desc: '单次回复允许输出的最大 token 数。',
+            control: { type: 'number', value: 8192, min: 256, step: 256 },
+          },
+          {
+            id: 'ai.model.thinking',
+            title: '模型: 思考模式',
+            desc: '启用后模型会先输出思考过程再给出结论。',
+            control: { type: 'checkbox', value: false },
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: 'ai.agent',
+    label: 'Agent',
+    desc: '控制 Agent 对话的默认行为与工具调用策略。',
+    sections: [
+      {
+        title: 'Agent',
+        items: [
+          {
+            id: 'ai.agent.mode',
+            title: 'Agent: 默认模式',
+            desc: '新开对话时使用的默认工作模式。',
+            control: {
+              type: 'select',
+              value: 'Agent',
+              options: [
+                { value: 'Agent', label: 'Agent' },
+                { value: 'Plan', label: 'Plan' },
+                { value: 'Ask', label: 'Ask' },
+              ],
+            },
+          },
+          {
+            id: 'ai.agent.autoApproveRead',
+            title: 'Agent: 自动批准只读工具',
+            desc: '读取文件、搜索代码等只读操作不再逐个询问。',
+            control: { type: 'checkbox', value: true },
+          },
+          {
+            id: 'ai.agent.maxSteps',
+            title: 'Agent: 单轮最大步数',
+            desc: '一次回复内最多执行的工具调用步数。',
+            control: { type: 'number', value: 25, min: 1, max: 100 },
+          },
+          {
+            id: 'ai.agent.parallelTools',
+            title: 'Agent: 并行调用工具',
+            desc: '允许多个只读工具同时执行。',
+            control: { type: 'checkbox', value: true },
+          },
+        ],
+      },
+    ],
+  },
+
+  /* ---------------- 工作台 ---------------- */
+  {
+    id: 'workbench.interface',
+    label: '界面布局',
+    desc: '控制 MonthDev 窗口的基础布局与行为。',
+    sections: [
+      {
+        title: '界面',
+        items: [
+          {
+            id: 'ide.sidebarWidth',
+            title: '界面: 侧栏宽度',
+            desc: '左侧栏展开时的默认宽度（像素）。',
+            control: { type: 'number', value: 260, min: 180, max: 520, step: 10 },
+          },
+          {
+            id: 'ide.compactMode',
+            title: '界面: 紧凑模式',
+            desc: '缩小工具栏与列表项之间的间距。',
+            control: { type: 'checkbox', value: false },
+          },
+          {
+            id: 'ide.closeToTray',
+            title: '界面: 关闭时最小化到托盘',
+            desc: '点击关闭按钮时隐藏窗口而不是退出。',
+            control: { type: 'checkbox', value: true },
+          },
+          {
+            id: 'ide.restoreLastProject',
+            title: '界面: 启动时恢复上次项目',
+            desc: '打开 MonthDev 时自动回到上次工作的项目。',
+            control: { type: 'checkbox', value: true },
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: 'workbench.panels',
+    label: '面板',
+    desc: '控制各面板的默认停靠与显示方式。',
+    sections: [
+      {
+        title: '面板',
+        items: [
+          {
+            id: 'panel.terminal.shell',
+            title: '面板: 默认终端',
+            desc: '新建 Agent 终端时使用的 Shell。',
+            control: {
+              type: 'select',
+              value: 'powershell',
+              options: [
+                { value: 'powershell', label: 'PowerShell' },
+                { value: 'cmd', label: 'cmd' },
+                { value: 'gitbash', label: 'Git Bash' },
+              ],
+            },
+          },
+          {
+            id: 'panel.aiChat.dock',
+            title: '面板: AI 对话停靠位置',
+            desc: 'AI 对话面板默认停靠的位置。',
+            control: {
+              type: 'select',
+              value: 'right',
+              options: [
+                { value: 'right', label: '右侧' },
+                { value: 'bottom', label: '底部' },
+                { value: 'float', label: '浮动' },
+              ],
+            },
+          },
+          {
+            id: 'panel.outline.visible',
+            title: '面板: 默认显示大纲',
+            desc: '打开项目时展开右侧的大纲面板。',
+            control: { type: 'checkbox', value: true },
+          },
+        ],
+      },
+    ],
+  },
+
+  /* ---------------- 安全 ---------------- */
+  {
+    id: 'security.commands',
+    label: '命令策略',
+    desc: '决定 Agent 执行命令时需要遵守的审批规则。',
+    sections: [
+      {
+        title: '命令策略',
+        items: [
+          {
+            id: 'security.commands.mode',
+            title: '命令策略: 审批模式',
+            desc: '控制 Agent 执行命令前的确认方式。',
+            control: {
+              type: 'select',
+              value: 'whitelist',
+              options: [
+                { value: 'ask', label: '全部询问' },
+                { value: 'whitelist', label: '白名单放行' },
+                { value: 'blacklist', label: '黑名单拦截' },
+              ],
+            },
+          },
+          {
+            id: 'security.commands.whitelist',
+            title: '命令策略: 放行的命令',
+            desc: '每行一条，白名单模式下的命令会自动执行。',
+            control: {
+              type: 'textarea',
+              value: 'git status\ngit diff\nnpm run dev',
+              rows: 3,
+            },
+          },
+          {
+            id: 'security.commands.blockDangerous',
+            title: '命令策略: 拦截危险命令',
+            desc: '始终阻止删除、格式化等高风险命令，不受模式影响。',
+            control: { type: 'checkbox', value: true },
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: 'security.fileguard',
+    label: '文件守卫',
+    desc: '保护敏感文件与目录，避免被 Agent 误改。',
+    sections: [
+      {
+        title: '文件守卫',
+        items: [
+          {
+            id: 'security.fileGuard.enabled',
+            title: '文件守卫: 启用',
+            desc: '启用后 Agent 修改受保护路径前会先询问。',
+            control: { type: 'checkbox', value: true },
+          },
+          {
+            id: 'security.fileGuard.confirmDelete',
+            title: '文件守卫: 删除前确认',
+            desc: '删除任何文件之前都需要用户确认。',
+            control: { type: 'checkbox', value: true },
+          },
+          {
+            id: 'security.fileGuard.protectedPaths',
+            title: '文件守卫: 受保护路径',
+            desc: '每行一条，支持目录通配。',
+            control: {
+              type: 'textarea',
+              value: '.env\ndata/\nnode_modules/',
+              rows: 3,
+            },
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: 'security.rules',
+    label: '规则',
+    desc: '项目级的规则文件，会附加到每次对话的系统提示中。',
+    sections: [
+      {
+        title: '规则',
+        items: [
+          {
+            id: 'security.rules.enabled',
+            title: '规则: 启用',
+            desc: '是否在对话中加载规则文件。',
+            control: { type: 'checkbox', value: true },
+          },
+          {
+            id: 'security.rules.entries',
+            title: '规则: 规则内容',
+            desc: '来自 .monthdev/rules.md，可以直接在这里编辑。',
+            control: {
+              type: 'textarea',
+              value: '始终使用中文回答\n改动前先阅读相关代码',
+              rows: 3,
+            },
+          },
+          {
+            id: 'security.rules.applyToSubagents',
+            title: '规则: 对子 Agent 生效',
+            desc: '由主 Agent 派生的子任务同样加载规则。',
+            control: { type: 'checkbox', value: true },
+          },
+        ],
+      },
+    ],
+  },
+
+  /* ---------------- 项目覆盖 ---------------- */
+  {
+    id: 'project.overrides',
+    label: '项目覆盖',
+    workspaceOnly: true,
+    desc: '这里列出本项目相对全局默认值做了哪些覆盖，写入 .monthdev/ 目录。',
+    sections: [
+      {
+        title: '项目',
+        items: [
+          {
+            id: 'project.connection',
+            title: '项目: 基础连接',
+            desc: '选择本项目使用哪条连接，默认继承全局默认连接。',
+            control: {
+              type: 'select',
+              value: '',
+              options: [
+                { value: '', label: '继承全局默认连接' },
+                { value: 'DeepSeek', label: 'DeepSeek' },
+                { value: 'OpenAI', label: 'OpenAI' },
+                { value: '通义千问', label: '通义千问' },
+              ],
+            },
+          },
+          {
+            id: 'project.modelId',
+            title: '项目: 覆盖模型 ID',
+            desc: '留空则继承全局设置。',
+            control: { type: 'text', value: '' },
+          },
+          {
+            id: 'project.temperature',
+            title: '项目: 覆盖温度',
+            desc: '仅在本项目内生效。',
+            control: { type: 'number', value: 0.7, min: 0, max: 2, step: 0.1 },
+          },
+          {
+            id: 'project.clear',
+            title: '项目: 清空覆盖',
+            desc: '清空后本项目回到完全继承全局默认的状态。',
+            control: { type: 'button', label: '清空本项目覆盖', variant: 'danger' },
+          },
+        ],
+      },
+    ],
+  },
+];
+
+/* 侧栏树 */
+const NAV = [
+  { pageId: 'common' },
+  {
+    label: '编辑器',
+    children: [{ pageId: 'editor.text' }, { pageId: 'editor.appearance' }],
+  },
+  {
+    label: 'AI',
+    children: [
+      { pageId: 'ai.connections' },
+      { pageId: 'ai.model' },
+      { pageId: 'ai.agent' },
+    ],
+  },
+  {
+    label: '工作台',
+    children: [
+      { pageId: 'workbench.interface' },
+      { pageId: 'workbench.panels' },
+    ],
+  },
+  {
+    label: '安全与规则',
+    children: [
+      { pageId: 'security.commands' },
+      { pageId: 'security.fileguard' },
+      { pageId: 'security.rules' },
+    ],
+  },
+  { pageId: 'project.overrides' },
+];
+
+/* 入口演示：不同入口进入时自动定位到对应子页面 */
+const ENTRIES = [
+  { label: '⚙ 顶栏齿轮', target: 'workbench.interface' },
+  { label: '模型设置入口', target: 'ai.model' },
+  { label: 'Agent 设置', target: 'ai.agent' },
+  { label: '安全策略入口', target: 'security.commands' },
+  { label: '项目设置', target: 'project.overrides' },
+];
+
+/* =========================================================
+ * 索引
+ * ========================================================= */
+
+const PAGE_INDEX = new Map();
+const SETTING_INDEX = new Map();
+
+for (const page of PAGES) {
+  PAGE_INDEX.set(page.id, page);
+  for (const section of page.sections) {
+    for (const item of section.items) {
+      if (item.ref || !item.id) continue;
+      if (!SETTING_INDEX.has(item.id)) SETTING_INDEX.set(item.id, item);
+    }
+  }
+}
+
+function settingById(id) {
+  return SETTING_INDEX.get(id);
+}
+
+function resolveItem(item) {
+  return item.ref ? SETTING_INDEX.get(item.ref) : item;
+}
+
+/* =========================================================
+ * 状态
+ * ========================================================= */
+
+const state = {
+  active: 'common',
+  scope: 'user',
+  query: '',
+  values: {},
+  modified: new Set(),
+  collapsed: new Set(),
+  onlyModified: false,
+};
+
+/* demo 初始就带几条「已修改」的设置 */
+const INITIAL_MODIFIED = {
+  'editor.fontSize': 16,
+  'ai.model.temperature': 0.6,
+  'workbench.colorTheme': 'light',
+};
+
+/* =========================================================
+ * 工具函数
+ * ========================================================= */
+
+function esc(str) {
+  return String(str).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[ch]));
+}
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hl(text, query) {
+  const safe = esc(text);
+  if (!query) return safe;
+  try {
+    const re = new RegExp('(' + escapeRegExp(esc(query)) + ')', 'ig');
+    return safe.replace(re, '<mark>$1</mark>');
+  } catch (err) {
+    return safe;
+  }
+}
+
+function toast(message) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = message;
+  document.body.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('is-show'));
+  setTimeout(() => {
+    el.classList.remove('is-show');
+    setTimeout(() => el.remove(), 220);
+  }, 1700);
+}
+
+/* =========================================================
+ * 渲染：侧栏
+ * ========================================================= */
+
+function renderNav() {
+  const nav = document.getElementById('nav');
+  nav.innerHTML = NAV.map((entry) => {
+    if (entry.pageId) {
+      const page = PAGE_INDEX.get(entry.pageId);
+      return (
+        '<li>' +
+        '<button type="button" class="cat' +
+        (state.active === entry.pageId ? ' is-active' : '') +
+        '" data-page="' + entry.pageId + '">' +
+        '<span class="cat__label">' + esc(page.label) + '</span>' +
+        '</button>' +
+        '</li>'
+      );
+    }
+
+    const expanded = !state.collapsed.has(entry.label);
+    const children = entry.children.map((child) => {
+      const page = PAGE_INDEX.get(child.pageId);
+      return (
+        '<li>' +
+        '<button type="button" class="cat' +
+        (state.active === child.pageId ? ' is-active' : '') +
+        '" data-page="' + child.pageId + '">' +
+        '<span class="cat__label">' + esc(page.label) + '</span>' +
+        '</button>' +
+        '</li>'
+      );
+    }).join('');
+
+    return (
+      '<li>' +
+      '<button type="button" class="cat cat--group' + (expanded ? ' is-expanded' : '') +
+      '" data-group="' + esc(entry.label) + '">' +
+      '<svg class="cat__chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 6 6 6-6 6"/></svg>' +
+      '<span class="cat__label">' + esc(entry.label) + '</span>' +
+      '</button>' +
+      '<ul class="subnav"' + (expanded ? '' : ' hidden') + '>' + children + '</ul>' +
+      '</li>'
+    );
+  }).join('');
+}
+
+/* =========================================================
+ * 渲染：主区
+ * ========================================================= */
+
+function resetButtonHtml(id) {
+  return (
+    '<button type="button" class="setting__reset" data-reset="' + esc(id) + '" title="重置为默认值">' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
+    '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>' +
+    '</svg>重置</button>'
+  );
+}
+
+function renderControl(def, value) {
+  const c = def.control;
+  const id = def.id;
+
+  if (c.type === 'checkbox') {
+    return (
+      '<label class="check">' +
+      '<input type="checkbox" data-input="' + esc(id) + '"' + (value ? ' checked' : '') + ' />' +
+      '<span class="check__box"></span>' +
+      '</label>'
+    );
+  }
+
+  if (c.type === 'select') {
+    const options = c.options
+      .map((opt) => (
+        '<option value="' + esc(opt.value) + '"' +
+        (String(opt.value) === String(value) ? ' selected' : '') + '>' +
+        esc(opt.label) + '</option>'
+      ))
+      .join('');
+    return '<select class="ctl" data-input="' + esc(id) + '">' + options + '</select>';
+  }
+
+  if (c.type === 'number') {
+    return (
+      '<input class="ctl ctl--num" type="number" data-input="' + esc(id) + '"' +
+      ' value="' + esc(value) + '"' +
+      (c.min !== undefined ? ' min="' + c.min + '"' : '') +
+      (c.max !== undefined ? ' max="' + c.max + '"' : '') +
+      (c.step !== undefined ? ' step="' + c.step + '"' : '') +
+      ' />'
+    );
+  }
+
+  if (c.type === 'text') {
+    return (
+      '<input class="ctl ctl--text" type="text" data-input="' + esc(id) + '"' +
+      ' value="' + esc(value) + '" spellcheck="false" />'
+    );
+  }
+
+  if (c.type === 'password') {
+    return (
+      '<input class="ctl ctl--text" type="password" data-input="' + esc(id) + '"' +
+      ' value="' + esc(value) + '" placeholder="' + esc(c.placeholder || '') + '" />'
+    );
+  }
+
+  if (c.type === 'textarea') {
+    return (
+      '<textarea class="ctl" data-input="' + esc(id) + '" rows="' + (c.rows || 3) + '">' +
+      esc(value) + '</textarea>'
+    );
+  }
+
+  if (c.type === 'button') {
+    return (
+      '<button type="button" class="btn' + (c.variant === 'danger' ? ' btn--danger' : '') +
+      '" data-action="' + esc(id) + '">' + esc(c.label) + '</button>'
+    );
+  }
+
+  if (c.type === 'list') {
+    return renderConnections(def);
+  }
+
+  return '';
+}
+
+function renderConnections(def) {
+  const items = def.control.items;
+  const rows = items.map((conn, index) => (
+    '<div class="conn' + (conn.default ? ' is-default' : '') + '">' +
+      '<span class="conn__dot"></span>' +
+      '<span class="conn__info">' +
+        '<span class="conn__name">' + esc(conn.name) + '</span>' +
+        '<span class="conn__meta">' + esc(conn.meta) + '</span>' +
+      '</span>' +
+      (conn.default
+        ? '<span class="tag">默认</span>'
+        : '<button type="button" class="btn" data-conn-default="' + index + '">设为默认</button>') +
+    '</div>'
+  )).join('');
+
+  return (
+    '<div class="conn-list">' + rows +
+    '<div class="conn-actions">' +
+    '<button type="button" class="btn btn--primary" data-action="ai.connection.add">＋ 新增连接</button>' +
+    '</div></div>'
+  );
+}
+
+function renderSetting(rawItem) {
+  const def = resolveItem(rawItem);
+  if (!def) return '';
+
+  const id = def.id;
+  const value = state.values[id] !== undefined ? state.values[id] : def.control.value;
+  const modified = state.modified.has(id);
+
+  return (
+    '<div class="setting' + (modified ? ' is-modified' : '') + '" data-setting="' + esc(id) + '">' +
+      '<div class="setting__head">' +
+        '<span class="setting__title">' + hl(def.title, state.query) + '</span>' +
+        (modified ? resetButtonHtml(id) : '') +
+      '</div>' +
+      '<p class="setting__desc">' + hl(def.desc || '', state.query) + '</p>' +
+      '<div class="setting__control">' + renderControl(def, value) + '</div>' +
+    '</div>'
+  );
+}
+
+function renderScopeBanner() {
+  if (state.scope !== 'workspace') return '';
+  return (
+    '<div class="scope-banner">' +
+    '<span>工作区作用域：这些修改只对当前项目生效，保存在 <code>.monthdev/</code> 目录中。</span>' +
+    '</div>'
+  );
+}
+
+function renderPane() {
+  const scroll = document.getElementById('paneScroll');
+
+  if (state.query) {
+    renderSearch(scroll);
+    return;
+  }
+
+  const page = PAGE_INDEX.get(state.active);
+  if (!page) return;
+
+  let html = '<div class="pane__inner">';
+  html += '<h1 class="page-title">' + esc(page.label) + '</h1>';
+  if (page.desc) html += '<p class="page-desc">' + esc(page.desc) + '</p>';
+  html += renderScopeBanner();
+
+  let rendered = 0;
+
+  for (const section of page.sections) {
+    const items = [];
+
+    for (const rawItem of section.items) {
+      const def = resolveItem(rawItem);
+      if (!def) continue;
+      if (state.onlyModified && !state.modified.has(def.id)) continue;
+      items.push(rawItem);
+    }
+
+    if (!items.length) continue;
+
+    html += '<section class="section">';
+    html += '<div class="section__title">' + esc(section.title) + '</div>';
+    html += items.map(renderSetting).join('');
+    html += '</section>';
+    rendered += items.length;
+  }
+
+  if (!rendered) {
+    html += '<div class="search-empty">当前页面没有符合条件的设置。</div>';
+  }
+
+  html += '</div>';
+  scroll.innerHTML = html;
+}
+
+function renderSearch(scroll) {
+  const q = state.query.toLowerCase();
+  const seen = new Set();
+  const groups = [];
+  let total = 0;
+
+  for (const page of PAGES) {
+    const items = [];
+
+    for (const section of page.sections) {
+      for (const rawItem of section.items) {
+        if (rawItem.ref) continue; // 引用项会在所属页面展示
+        if (seen.has(rawItem.id)) continue;
+
+        const hay = (rawItem.title + ' ' + (rawItem.desc || '')).toLowerCase();
+        if (hay.includes(q)) {
+          seen.add(rawItem.id);
+          items.push(rawItem);
+          total += 1;
+        }
+      }
+    }
+
+    if (items.length) groups.push({ page: page, items: items });
+  }
+
+  let html = '<div class="pane__inner">';
+  html += '<div class="search-summary">找到 <b>' + total + '</b> 个与「' + esc(state.query) + '」匹配的设置</div>';
+
+  if (!total) {
+    html += '<div class="search-empty">没有找到匹配的设置，试试其它关键词。</div>';
+  } else {
+    for (const group of groups) {
+      html += '<section class="result-group">';
+      html += (
+        '<button type="button" class="result-group__link" data-page="' + group.page.id + '">' +
+        esc(group.page.label) +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 6 6 6-6 6"/></svg>' +
+        '</button>'
+      );
+      html += group.items.map(renderSetting).join('');
+      html += '</section>';
+    }
+  }
+
+  html += '</div>';
+  scroll.innerHTML = html;
+}
+
+/* =========================================================
+ * 修改状态
+ * ========================================================= */
+
+function setValue(id, value) {
+  const def = settingById(id);
+  if (!def) return;
+
+  state.values[id] = value;
+
+  const isDefault = String(value) === String(def.control.value);
+  if (isDefault) state.modified.delete(id);
+  else state.modified.add(id);
+
+  syncSettingVisual(id);
+}
+
+function syncSettingVisual(id) {
+  document.querySelectorAll('.setting').forEach((node) => {
+    if (node.dataset.setting !== id) return;
+
+    const modified = state.modified.has(id);
+    node.classList.toggle('is-modified', modified);
+
+    const head = node.querySelector('.setting__head');
+    const existed = head.querySelector('.setting__reset');
+
+    if (modified && !existed) {
+      const holder = document.createElement('div');
+      holder.innerHTML = resetButtonHtml(id);
+      head.appendChild(holder.firstElementChild);
+    } else if (!modified && existed) {
+      existed.remove();
+    }
+  });
+}
+
+function resetSetting(id) {
+  const def = settingById(id);
+  if (!def) return;
+
+  delete state.values[id];
+  state.modified.delete(id);
+  renderPane();
+  toast('已重置为默认值');
+}
+
+/* =========================================================
+ * 导航 / 入口
+ * ========================================================= */
+
+function syncScopeTabs() {
+  document.querySelectorAll('.scope-tab').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.scope === state.scope);
+  });
+}
+
+function updateEntryBadge(entryLabel, page) {
+  const badge = document.getElementById('entryBadge');
+  if (!badge) return;
+  badge.textContent = entryLabel
+    ? '入口：' + entryLabel + ' → ' + page.label
+    : '设置：' + page.label;
+}
+
+function openPage(pageId, entryLabel) {
+  const page = PAGE_INDEX.get(pageId);
+  if (!page) return;
+
+  state.active = pageId;
+  state.query = '';
+  const searchInput = document.getElementById('searchInput');
+  if (searchInput) searchInput.value = '';
+
+  if (page.workspaceOnly && state.scope !== 'workspace') {
+    state.scope = 'workspace';
+    syncScopeTabs();
+  }
+
+  updateEntryBadge(entryLabel, page);
+  renderNav();
+  renderPane();
+  const pane = document.querySelector('.pane');
+  if (pane) pane.scrollTop = 0;
+
+  if (location.hash !== '#/' + pageId) {
+    history.replaceState(null, '', '#/' + pageId);
+  }
+}
+
+function toggleGroup(label) {
+  if (state.collapsed.has(label)) state.collapsed.delete(label);
+  else state.collapsed.add(label);
+  renderNav();
+}
+
+function setDefaultConnection(index) {
+  const listDef = settingById('ai.connection.list');
+  const items = listDef.control.items;
+
+  items.forEach((conn, i) => { conn.default = i === index; });
+
+  const target = items[index];
+  if (!target) return;
+
+  const selectDef = settingById('ai.connection.default');
+  selectDef.control.options = items.map((conn) => ({ value: conn.name, label: conn.name }));
+
+  state.values['ai.connection.default'] = target.name;
+  if (String(target.name) === String(selectDef.control.value)) {
+    state.modified.delete('ai.connection.default');
+  } else {
+    state.modified.add('ai.connection.default');
+  }
+
+  renderPane();
+  toast('已把「' + target.name + '」设为默认连接');
+}
+
+function runAction(action) {
+  if (action === 'ai.connection.add') {
+    toast('打开「新增连接」弹窗（demo）');
+  } else if (action === 'project.clear') {
+    toast('已清空本项目覆盖（demo）');
+  } else {
+    toast('执行动作：' + action);
+  }
+}
+
+/* =========================================================
+ * 事件
+ * ========================================================= */
+
+document.addEventListener('click', (event) => {
+  const pageBtn = event.target.closest('[data-page]');
+  if (pageBtn) {
+    openPage(pageBtn.dataset.page);
+    return;
+  }
+
+  const groupBtn = event.target.closest('[data-group]');
+  if (groupBtn) {
+    toggleGroup(groupBtn.dataset.group);
+    return;
+  }
+
+  const resetBtn = event.target.closest('[data-reset]');
+  if (resetBtn) {
+    resetSetting(resetBtn.dataset.reset);
+    return;
+  }
+
+  const actionBtn = event.target.closest('[data-action]');
+  if (actionBtn) {
+    runAction(actionBtn.dataset.action);
+    return;
+  }
+
+  const connBtn = event.target.closest('[data-conn-default]');
+  if (connBtn) {
+    setDefaultConnection(Number(connBtn.dataset.connDefault));
+  }
+});
+
+document.addEventListener('input', (event) => {
+  const el = event.target;
+
+  if (el.id === 'searchInput') {
+    state.query = el.value.trim();
+    renderPane();
+    return;
+  }
+
+  if (el.matches('input[type="text"], input[type="number"], input[type="password"], textarea')) {
+    const id = el.dataset.input;
+    if (!id) return;
+    let value = el.value;
+    if (el.type === 'number') value = el.value === '' ? '' : Number(el.value);
+    setValue(id, value);
+  }
+});
+
+document.addEventListener('change', (event) => {
+  const el = event.target;
+  if (!el.matches('input[type="checkbox"], select')) return;
+
+  const id = el.dataset.input;
+  if (!id) return;
+
+  const value = el.type === 'checkbox' ? el.checked : el.value;
+  setValue(id, value);
+});
+
+document.getElementById('scopeTabs').addEventListener('click', (event) => {
+  const btn = event.target.closest('.scope-tab');
+  if (!btn) return;
+
+  state.scope = btn.dataset.scope;
+  syncScopeTabs();
+
+  const page = PAGE_INDEX.get(state.active);
+  if (state.scope === 'user' && page && page.workspaceOnly) {
+    state.active = 'common';
+    renderNav();
+  }
+
+  renderPane();
+});
+
+document.getElementById('modifiedFilter').addEventListener('click', (event) => {
+  const btn = event.currentTarget;
+  state.onlyModified = !state.onlyModified;
+  btn.classList.toggle('is-active', state.onlyModified);
+  renderPane();
+});
+
+/* 快捷键：Ctrl+F 聚焦搜索框，Esc 关闭面板 */
+document.addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+    event.preventDefault();
+    const input = document.getElementById('searchInput');
+    input.focus();
+    input.select();
+    return;
+  }
+  if (event.key === 'Escape') closePanel();
+});
+
+/* 面板开关 */
+function openPanel() {
+  document.getElementById('overlay').hidden = false;
+  const input = document.getElementById('searchInput');
+  if (input) input.focus();
+}
+
+function closePanel() {
+  document.getElementById('overlay').hidden = true;
+}
+
+/* =========================================================
+ * 初始化
+ * ========================================================= */
+
+(function init() {
+  // 初始的「已修改」设置，用于演示左侧竖线与重置按钮
+  Object.keys(INITIAL_MODIFIED).forEach((id) => {
+    const def = settingById(id);
+    if (!def) return;
+    state.values[id] = INITIAL_MODIFIED[id];
+    state.modified.add(id);
+  });
+
+  document.getElementById('closePanel').addEventListener('click', closePanel);
+  document.getElementById('openSettings').addEventListener('click', openPanel);
+  // 点击遮罩空白处关闭
+  document.getElementById('overlay').addEventListener('mousedown', (event) => {
+    if (event.target.id === 'overlay') closePanel();
+  });
+
+  // 入口按钮
+  const entryBar = document.getElementById('entryBar');
+  ENTRIES.forEach((entry) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'entry-pill';
+    btn.textContent = entry.label;
+    btn.addEventListener('click', () => openPage(entry.target, entry.label));
+    entryBar.appendChild(btn);
+  });
+
+  // 按 hash 定位子页面（#/ai.model）
+  const hashPage = location.hash.replace(/^#\//, '');
+  const initialPage = hashPage && PAGE_INDEX.has(hashPage) ? hashPage : 'common';
+  openPage(initialPage, initialPage === 'common' ? null : '链接直达');
+
+  window.addEventListener('hashchange', () => {
+    const pageId = location.hash.replace(/^#\//, '');
+    if (PAGE_INDEX.has(pageId) && pageId !== state.active) {
+      openPage(pageId, '链接直达');
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -178,7 +178,7 @@ function handleQaKeydown(event: KeyboardEvent) {
         :aria-expanded="!collapsed"
         @click="toggleCollapsed"
       >
-        <ChevronDown v-if="collapsed" :size="14" />
+        <ChevronDown v-if="!collapsed" :size="14" />
         <ChevronUp v-else :size="14" />
       </button>
     </div>
