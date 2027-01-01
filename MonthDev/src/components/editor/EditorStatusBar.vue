@@ -21,7 +21,6 @@ import {
 } from '../../api/git'
 import { useEditorStore } from '../../stores/editor'
 import { useTerminalStore } from '../../stores/terminal'
-import { useVersionStore } from '../../stores/version'
 import { CONTROL_PANEL_PATH } from '../../types/editor'
 import { formatRelativeTime } from '../../utils/time'
 import { renderMarkdown } from '../../utils/markdown'
@@ -29,7 +28,6 @@ import UiAvatar from '../ui/UiAvatar.vue'
 
 const props = defineProps<{
   projectId: string
-  section: string
   path: string | null
   showFileInfo: boolean
   diffMode: boolean
@@ -51,7 +49,6 @@ const emit = defineEmits<{
 
 const editorStore = useEditorStore()
 const terminalStore = useTerminalStore()
-const versionStore = useVersionStore()
 
 /** 光标移动后停顿多久再查询行归属，避免连续移动时频繁调用 git */
 const BLAME_DELAY = 250
@@ -154,45 +151,25 @@ function repoTarget(list: GitRepo[], filePath: string | null): GitRepo | null {
 
 const selectedRepo = computed(() => repoTarget(repos.value, props.path))
 
-const effectiveRepo = computed<GitRepo | null>(() => {
-  if (props.section === 'versions' && versionStore.projectId === props.projectId) {
-    const list = versionStore.repos.length ? versionStore.repos : repos.value
-    const match = list.find((item) => item.path === versionStore.repo)
-    if (match) return match
-  }
-  return selectedRepo.value
-})
-
-const effectiveSummary = computed<GitSummary | null>(() => {
-  if (
-    props.section === 'versions' &&
-    versionStore.projectId === props.projectId &&
-    versionStore.summary
-  ) {
-    return versionStore.summary
-  }
-  return gitSummary.value
-})
-
 const gitBranch = computed(
-  () => effectiveSummary.value?.branch || effectiveRepo.value?.branch || '',
+  () => gitSummary.value?.branch || selectedRepo.value?.branch || '',
 )
 const gitDetached = computed(
-  () => effectiveSummary.value?.detached ?? effectiveRepo.value?.detached ?? false,
+  () => gitSummary.value?.detached ?? selectedRepo.value?.detached ?? false,
 )
-const gitAhead = computed(() => effectiveSummary.value?.ahead ?? 0)
-const gitBehind = computed(() => effectiveSummary.value?.behind ?? 0)
+const gitAhead = computed(() => gitSummary.value?.ahead ?? 0)
+const gitBehind = computed(() => gitSummary.value?.behind ?? 0)
 const gitChanged = computed(
-  () => effectiveSummary.value?.changed.total ?? effectiveRepo.value?.changed ?? 0,
+  () => gitSummary.value?.changed.total ?? selectedRepo.value?.changed ?? 0,
 )
-const gitVisible = computed(() => Boolean(effectiveRepo.value && gitBranch.value))
+const gitVisible = computed(() => Boolean(selectedRepo.value && gitBranch.value))
 const gitRepoLabel = computed(() => {
-  const repo = effectiveRepo.value
+  const repo = selectedRepo.value
   if (!repo) return ''
   return repo.path ? `${repo.name} · ${gitBranch.value}` : gitBranch.value
 })
 const gitTitle = computed(() => {
-  const repo = effectiveRepo.value
+  const repo = selectedRepo.value
   if (!repo) return ''
   const parts = [
     repo.path ? `仓库：${repo.name}（${repo.path}）` : '项目根仓库',
@@ -216,7 +193,7 @@ function clearSummaryTimer() {
 function scheduleSummaryFetch(projectId: string, repoPath: string | null, delay = SUMMARY_DELAY) {
   const token = ++summaryToken
   clearSummaryTimer()
-  if (!projectId || repoPath === null || props.section === 'versions') {
+  if (!projectId || repoPath === null) {
     gitSummary.value = null
     return
   }
@@ -254,7 +231,7 @@ watch(
 )
 
 watch(
-  () => [props.projectId, selectedRepo.value?.path ?? null, props.section] as const,
+  () => [props.projectId, selectedRepo.value?.path ?? null] as const,
   ([projectId, repoPath]) => {
     const key = `${projectId}::${repoPath ?? ''}`
     if (key !== summaryKey) {
@@ -272,7 +249,7 @@ watch(dirtyCount, (next, prev) => {
   if (next >= prev) return
   const projectId = props.projectId
   const repoPath = selectedRepo.value?.path ?? null
-  if (!projectId || repoPath === null || props.section === 'versions') return
+  if (!projectId || repoPath === null) return
   scheduleSummaryFetch(projectId, repoPath, 400)
 })
 
