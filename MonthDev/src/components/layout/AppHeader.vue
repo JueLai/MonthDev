@@ -91,6 +91,12 @@ function openManager() {
   workspace.openProjectManager()
 }
 
+/** 右键导航项：在浏览器新标签页里打开同一目标 */
+function openInNewTab(to: Parameters<typeof router.resolve>[0]) {
+  const resolved = router.resolve(to)
+  window.open(resolved.href, '_blank', 'noopener')
+}
+
 /** 弹窗里选了个项目：跳过去（已在那个项目里就只关弹窗） */
 function handleManagerSelect(project: Project) {
   workspace.closeProjectManager()
@@ -130,6 +136,7 @@ onMounted(() => {
           :to="item.to"
           class="app-header__nav-item"
           :class="{ 'is-active': route.name === item.name }"
+          @contextmenu.prevent="openInNewTab(item.to)"
         >
           <component :is="item.icon" :size="14" />
           {{ item.label }}
@@ -142,6 +149,7 @@ onMounted(() => {
           :to="sectionLink(item.key)"
           class="app-header__nav-item"
           :class="{ 'is-active': activeSectionKey === item.key }"
+          @contextmenu.prevent="openInNewTab(sectionLink(item.key))"
         >
           <component :is="item.icon" :size="14" />
           {{ item.label }}
@@ -153,6 +161,7 @@ onMounted(() => {
           :to="item.to"
           class="app-header__nav-item"
           :class="{ 'is-active': route.name === item.name }"
+          @contextmenu.prevent="openInNewTab(item.to)"
         >
           <component :is="item.icon" :size="14" />
           {{ item.label }}
@@ -165,6 +174,7 @@ onMounted(() => {
           :to="sectionLink(item.key)"
           class="app-header__nav-item"
           :class="{ 'is-active': activeSectionKey === item.key }"
+          @contextmenu.prevent="openInNewTab(sectionLink(item.key))"
         >
           <component :is="item.icon" :size="14" />
           {{ item.label }}
@@ -176,6 +186,7 @@ onMounted(() => {
           :to="item.to"
           class="app-header__nav-item"
           :class="{ 'is-active': route.name === item.name }"
+          @contextmenu.prevent="openInNewTab(item.to)"
         >
           <component :is="item.icon" :size="14" />
           {{ item.label }}
