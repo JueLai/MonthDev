@@ -1,11 +1,11 @@
 /**
- * 自检探针：自举重启的排队语义（waiting 阶段、阻挡者名单、其它 Agent 的 15s 宽限）。
+ * 自检探针：自举重启的排队语义（queued 阶段、阻挡者名单、其它 Agent 的 15s 宽限）。
  *
  * 直接加载影子实例的构建产物（MD_DIST_DIR），在探针进程里造假轮次来驱动排队逻辑：
- * 1. 只等「发起方自己这一轮」+ 其它 Agent 的一小段宽限，restartState() 返回 waiting 并列出阻挡者；
+ * 1. 只等「发起方自己这一轮」+ 其它 Agent 的一小段宽限，restartState() 返回 queued 并列出阻挡者；
  * 2. 别的会话结束后，阻挡者只剩发起方自己；
  * 3. 别的 Agent 一直不结束，过了 15s 宽限就不再计入阻挡（别的项目的长任务不该拖住重启）；
- * 4. 发起方这一轮结束 → 立刻排定重启（stage 变 restarting）。
+ * 4. 发起方这一轮结束 → kickDeferredRestart() 立刻排定重启（stage 变 restarting），不等下一个节拍。
  */
 
 import { mkdtempSync } from 'node:fs'
@@ -30,7 +30,8 @@ ensureSchema()
 // 探针里不让「排定重启」真的把进程关掉
 const { registerShutdownHandler } = await load('lib/lifecycle.js')
 registerShutdownHandler(() => {})
-const { scheduleDeferredRestart, restartState, listRunningAgents } = await load('services/selfRestart.js')
+const { scheduleDeferredRestart, kickDeferredRestart, restartState, listRunningAgents } =
+  await load('services/selfRestart.js')
 const { createTurn, finishTurn } = await load('services/agents/turnStream.js')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -51,22 +52,22 @@ const startedAt = Date.now()
 
 scheduleDeferredRestart({ selfSessionId: OWN, waitForOthers: true })
 
-// 1. 刚排队：waiting，发起方自己与其它 Agent（宽限期内）都在阻挡名单里
+// 1. 刚排队：queued（等发起方本轮回答写完），自己与其它 Agent（宽限期内）都在阻挡名单里
 const first = restartState()
-if (first.stage !== 'waiting') fail(`排队阶段 stage 应为 waiting，实际 ${first.stage}`)
+if (first.stage !== 'queued') fail(`等本轮回答写完的阶段 stage 应为 queued，实际 ${first.stage}`)
 if (!first.blocking.some((item) => item.kind === 'chat' && item.id === OWN)) {
   fail(`阻挡者里应有发起方自己（${OWN}），实际 ${labelsOf(first)}`)
 }
 if (!first.blocking.some((item) => item.id === OTHER)) {
   fail(`宽限期内其它 Agent 也应计入阻挡者，实际 ${labelsOf(first)}`)
 }
-console.log(`[通过] 排队中：stage=waiting，阻挡者=${labelsOf(first)}`)
+console.log(`[通过] 排队中：stage=queued，阻挡者=${labelsOf(first)}`)
 
 // 2. 别的会话结束后，只剩发起方自己
 finishTurn(otherTurn)
 await sleep(2_600)
 const second = restartState()
-if (second.stage !== 'waiting') fail(`别的会话结束后仍应 waiting（自己还没写完），实际 ${second.stage}`)
+if (second.stage !== 'queued') fail(`别的会话结束后仍应 queued（自己还没写完），实际 ${second.stage}`)
 if (second.blocking.some((item) => item.id === OTHER)) {
   fail(`别的会话已结束，不该再算阻挡者：${labelsOf(second)}`)
 }
@@ -90,6 +91,8 @@ finishTurn(longTurn)
 
 // 4. 发起方这一轮结束 → 立刻排定重启
 finishTurn(ownTurn)
+// 轮次收尾会催一下排队（chat.ts 的 executeTurn 就这么调）：不等下一个 2s 节拍就排定重启
+kickDeferredRestart()
 let stage = restartState().stage
 for (let i = 0; i < 20 && stage !== 'restarting'; i += 1) {
   await sleep(200)
@@ -99,5 +102,5 @@ if (stage !== 'restarting') fail(`自己写完后应排定重启（restarting）
 if (listRunningAgents().length !== 0) fail('轮次都结束后不该还有运行中的 Agent')
 console.log('[通过] 本轮回答写完 → 立即排定重启（restarting）')
 
-console.log('[通过] 自举重启排队：waiting 阶段带阻挡者 / 15s 宽限 / 自己写完立刻重启')
+console.log('[通过] 自举重启排队：queued 阶段带阻挡者 / 15s 宽限 / 自己写完立刻重启')
 process.exit(0)

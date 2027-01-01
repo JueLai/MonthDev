@@ -9,7 +9,7 @@ import { resolveAgentConfig } from '../agentConfig.js'
 import { createExecution, type ProcessRunner } from '../execution/index.js'
 import { getProject, isSelfProject, projectPath } from '../projects.js'
 import * as terminalService from '../terminal/index.js'
-import type { PendingResume } from '../selfRestart.js'
+import { kickDeferredRestart, type PendingResume } from '../selfRestart.js'
 import * as chatSessions from './chatSessions.js'
 import {
   buildModelMessages,
@@ -1551,5 +1551,7 @@ async function executeTurn(
       /* 终端回收失败不影响轮次结束 */
     }
     finishTurn(turn)
+    // 本轮消息已全部输出并落库：若有好排队的自举重启，立刻推进，不等下一个轮询节拍
+    kickDeferredRestart()
   }
 }

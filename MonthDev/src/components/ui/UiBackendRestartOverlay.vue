@@ -1,33 +1,18 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AiBrandWordmark from '../aichat/AiBrandWordmark.vue'
 import {
-  forceRestartNow,
   startBackendRestartGuard,
   stopBackendRestartGuard,
   useBackendRestartGuard,
 } from '../../utils/backendRestartGuard'
 
-const { visible, stage, blocking } = useBackendRestartGuard()
+const { visible } = useBackendRestartGuard()
 /** 像素字标：暴露 play() 重新播放「溶解 → 聚合」动画 */
 const wordmark = ref<{ play: () => void } | null>(null)
 
-/** 排队等 Agent 结束，还是已经开始重建：两者花费的时间完全不同，文案必须分开 */
-const waiting = computed(() => stage.value === 'waiting')
-const title = computed(() =>
-  waiting.value ? '等待正在运行的 Agent 结束后重启后端' : '后端正在重启，请稍后'
-)
-const forcing = ref(false)
-
-async function forceRestart(): Promise<void> {
-  if (forcing.value) return
-  forcing.value = true
-  try {
-    await forceRestartNow()
-  } finally {
-    forcing.value = false
-  }
-}
+/** 遮罩只在后端真的开始重建后出现（等本轮回答写完的阶段不上锁，不会盖住流式输出） */
+const title = '后端正在重启，请稍后'
 
 /** 动画放慢倍率：字标原速一轮约 1.9s，放慢后观感更从容 */
 const ANIMATION_SPEED = 1.6
@@ -74,20 +59,6 @@ onBeforeUnmount(() => {
             :max-font-size="280"
           />
           <div class="restart-mask__title">{{ title }}</div>
-          <template v-if="waiting">
-            <div v-if="blocking.length" class="restart-mask__note">
-              {{ blocking.join(' · ') }}
-            </div>
-            <button
-              type="button"
-              class="restart-mask__force"
-              :disabled="forcing"
-              @click="forceRestart"
-            >
-              {{ forcing ? '正在重启…' : '不等了，立即重启' }}
-            </button>
-            <div class="restart-mask__hint">立即重启会中断上面这些 Agent 当前的工作</div>
-          </template>
         </div>
       </div>
     </Transition>
@@ -136,42 +107,6 @@ onBeforeUnmount(() => {
   letter-spacing: 0.02em;
   line-height: 1.5;
   text-shadow: 0 1px 10px rgb(0 0 0 / 55%);
-}
-
-.restart-mask__note {
-  max-width: 100%;
-  color: rgb(255 255 255 / 78%);
-  font-size: 12px;
-  line-height: 1.6;
-  word-break: break-word;
-}
-
-.restart-mask__hint {
-  color: rgb(255 255 255 / 55%);
-  font-size: 11px;
-}
-
-.restart-mask__force {
-  margin-top: 4px;
-  padding: 6px 14px;
-  border: 1px solid rgb(255 255 255 / 35%);
-  border-radius: 6px;
-  background: rgb(255 255 255 / 12%);
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
-}
-
-.restart-mask__force:hover:not(:disabled) {
-  background: rgb(255 255 255 / 22%);
-  border-color: rgb(255 255 255 / 55%);
-}
-
-.restart-mask__force:disabled {
-  cursor: progress;
-  opacity: 0.7;
 }
 
 .restart-mask-enter-active,

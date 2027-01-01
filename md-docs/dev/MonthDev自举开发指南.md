@@ -114,10 +114,10 @@ start-self.bat
 
 ### 6.1 重启为什么要排队
 
-重启会杀掉后端进程，包括**发起重启的这个会话当前这一轮**。如果立刻重启，刚写到一半的回答落库后就是半截消息。因此 `restart_backend` **一律先排队**：
+重启会杀掉后端进程，包括**发起重启的这个会话当前这一轮**。如果立刻重启，刚写到一半的回答落库后就是半截消息。因此 `restart_backend` **只是一个信号**：
 
 - 续接请求先落库，再调 `scheduleDeferredRestart()`。
-- 每 2s（`DEFER_POLL_MS`）轮询 `listRunningAgents()`，只剩「无法等待的」为空时才真正排定重启（延迟 600ms）。
+- 每 2s（`DEFER_POLL_MS`）轮询 `listRunningAgents()`；此外本轮回答收尾时（`executeTurn` 的 `finally`）调 `kickDeferredRestart()` 立即重算一次，所以「消息全部输出完」后几乎是立刻排定重启（延迟 600ms），不用等下一个节拍。
 - 统计范围：其它 July 会话的活动轮次（`listActiveTurns`）、忙碌的终端 AI（`listBusyTerminalSessions`）、运行中的任务卡 Agent（`listActiveRuns`）。**发起方自己那一轮也计入**，必须等它把回答写完。
 - **只死等发起方自己这一轮**；其它 Agent（别的项目、别的会话、终端 AI、任务卡）只给 `DEFER_OTHERS_GRACE_MS = 15s` 宽限，到点就重启——它们的长任务不该把 MonthDev 的重启无限期拖住。`wait_for_others=false` 时连这 15s 也不要。
 - 等待期间每 30s（`DEFER_TOUCH_MS`）刷新续接记录时间戳，避免长时间排队后记录过期。
@@ -126,23 +126,24 @@ start-self.bat
 
 工具返回里会列出正在阻塞的 Agent（`waiting_for`），并明确要求模型：**不要再调 `restart_backend`、不要再发起新的工具调用，立即写清结论并结束本轮**。
 
-自检探针：`scripts/selfcheck/self-restart-state.mjs`（状态接口形状、非监督模式下手动重启被拒）、`scripts/selfcheck/self-restart-defer.mjs`（直接加载构建产物造假轮次，验证 waiting 阶段带阻挡者、别的会话结束后只剩自己、15s 宽限用尽、自己写完立刻排定重启）。
+自检探针：`scripts/selfcheck/self-restart-state.mjs`（状态接口形状、非监督模式下手动重启被拒）、`scripts/selfcheck/self-restart-defer.mjs`（直接加载构建产物造假轮次，验证 queued 阶段带阻挡者、别的会话结束后只剩自己、15s 宽限用尽、自己写完 + `kickDeferredRestart()` 立刻排定重启）。
 
-### 6.1.1 界面怎么解释「在等谁」
+### 6.1.1 界面在什么时候上锁
 
-`GET /api/self/status` 除了 `restart_pending`，还给出 `restart_stage`（`idle` / `waiting` / `restarting`）与 `blocking`（阻挡重启的 Agent 名称）。前端 `backendRestartGuard` 据此区分两种完全不同耗时的情况：
+`GET /api/self/status` 除了 `restart_pending`，还给出 `restart_stage`（`idle` / `queued` / `waiting` / `restarting`）与 `blocking`（阻挡重启的 Agent 名称）。前端 `backendRestartGuard` 分阶段处理：
 
-- `waiting`：遮罩标题「等待正在运行的 Agent 结束后重启后端」，列出阻挡者，并给一个「不等了，立即重启」按钮（`forceRestartNow()` → `POST /api/self/restart`，会中断这些 Agent 当前的工作）；
-- `restarting`（后端已掉线重建，或手动重启）：遮罩标题「后端正在重启，请稍后」，没有按钮。
+- `queued`（等发起方本轮回答写完）/ `waiting`（等其它 Agent 的 15s 宽限）：**不上锁**。回答还在流式输出，盖遮罩会把还没写完的总结盖住；此时只加快轮询（800ms）等它真的开始。工具卡片里已经写着「已排队：本轮回答结束后自动重启」，足够告知用户。
+- `restarting`（已排定重启 / 后端已掉线重建 / 手动重启）：遮罩标题「后端正在重启，请稍后」，完成后整页刷新。
 
-以前只有一个 `restart_pending` 布尔值，界面上永远是「后端正在重启」，实际却卡在排队等别的 Agent，于是看起来像「重启卡住了」。
+> 早期的做法是 `restart_pending` 为真就立刻盖遮罩，并在 `waiting` 阶段列出阻挡者 + 「不等了，立即重启」按钮。因为 Agent 恰好在工具返回后开始写总结，遮罩几乎总是压在总结的流式输出上，所以改为：**重启信号不上锁，真开始重建才上锁**（「不等了」按钮随之取消，需要立即重启时用顶栏的「重启后端」）。
 
 ### 6.2 重启执行链
 
 ```
 restart_backend（工具）
   ├─ savePendingResume()                     续接消息落库
-  ├─ scheduleDeferredRestart()               排队轮询
+  ├─ scheduleDeferredRestart()               排队轮询（queued：等本轮回答写完）
+  ├─ 本轮回答收尾 → kickDeferredRestart()    立即重算一次
   └─ 空闲 → scheduleSelfRestart(600)
         ├─ process.send({ type: 'restart' }) 通知监督进程
         └─ 100ms 后 requestShutdown('restart')

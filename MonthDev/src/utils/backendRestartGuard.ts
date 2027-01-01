@@ -1,8 +1,10 @@
 /**
  * 后端重启时的全局锁屏，两种触发方式：
  *
- * 1. Agent 推动重启：后端会在一段时间后离线重建。前端轮询 /api/self/status
- *    发现 restart_pending 就立刻显示遮罩，直到后端重新就绪。
+ * 1. Agent 推动重启：`restart_backend` 只是一个信号——后端要等这一轮回答写完（消息全部输出完）
+ *    才真正重建。所以「已收到信号、还在等回答结束」（restart_stage = queued / waiting）
+ *    完全不上锁，遮罩只在真的开始重建（restarting）或后端已掉线时才出现，
+ *    不会把还在流式输出的总结盖住。
  * 2. 用户手动点“重启后端”：由 beginManualRestart / endManualRestart 直接接管。
  *    手动重启自己轮询健康检查并整页刷新，看守在这期间完全让位。
  *
@@ -11,7 +13,7 @@
  */
 
 import { ref } from 'vue'
-import { fetchSelfStatus, restartSelfBackend } from '../api/self'
+import { fetchSelfStatus } from '../api/self'
 
 /** 空闲时的检查间隔：自举模式要尽快发现重启；非自举只偶尔确认一次是否切到了自举 */
 const POLL_SUPERVISED_MS = 2_000
@@ -22,15 +24,15 @@ const POLL_PENDING_MS = 800
 const HEALTHY_STREAK_DONE = 3
 
 const visible = ref(false)
-/** 重启走到哪一步：排队等 Agent 结束 / 已开始重建；遮罩文案据此区分，不能把「排队中」说成「重启中」 */
-const stage = ref<'idle' | 'waiting' | 'restarting'>('idle')
-/** 排队阶段在阻挡重启的 Agent 名称，给用户一个「在等谁」的交代 */
-const blocking = ref<string[]>([])
+/** 遮罩文案状态：idle 未遮罩 / restarting 后端已开始重建 */
+const stage = ref<'idle' | 'restarting'>('idle')
 
 let started = false
 let timer: number | undefined
 /** 正在 sleep 的恢复函数：停止看守时立即唤醒等待中的循环 */
 let wake: (() => void) | null = null
+/** 已经看到过后端发出的重启信号（含还在等本轮回答写完的 queued 阶段） */
+let restartSeen = false
 let downSeen = false
 let healthyStreak = 0
 /** 手动重启接管期间，看守暂停自己的状态机（包括刷新页面），由调用方完全接管 */
@@ -80,17 +82,15 @@ function hideOverlay(): void {
   if (!visible.value) return
   visible.value = false
   stage.value = 'idle'
-  blocking.value = []
   blockKeyboard(false)
   document.body.classList.remove('is-backend-restarting')
 }
 
-/** 一次状态查询：返回重启是否挂起（含阶段与阻挡者），后端不可达时返回 null。 */
+/** 一次状态查询：返回重启是否挂起（含阶段），后端不可达时返回 null。 */
 async function checkStatus(): Promise<{
   pending: boolean
   supervised: boolean
-  stage: 'waiting' | 'restarting'
-  blocking: string[]
+  stage: 'idle' | 'queued' | 'waiting' | 'restarting'
 } | null> {
   try {
     const status = await fetchSelfStatus()
@@ -98,8 +98,7 @@ async function checkStatus(): Promise<{
     return {
       pending,
       supervised: Boolean(status.supervised),
-      stage: status.restart_stage === 'waiting' ? 'waiting' : 'restarting',
-      blocking: status.blocking ?? [],
+      stage: status.restart_stage ?? (pending ? 'restarting' : 'idle'),
     }
   } catch {
     return null
@@ -114,33 +113,40 @@ async function step(): Promise<void> {
 
   const status = await checkStatus()
 
-  if (!visible.value) {
-    if (status?.pending) showOverlay()
-    stage.value = status?.pending ? status.stage : 'idle'
-    blocking.value = status?.pending ? status.blocking : []
-    const supervised = status?.supervised ?? true
-    await sleep(visible.value ? POLL_PENDING_MS : supervised ? POLL_SUPERVISED_MS : POLL_UNSUPERVISED_MS)
-    return
-  }
-
-  // 遮罩已显示：等“后端掉线 → 重新就绪且不再挂起重启”
+  // 后端不可达：只有之前确认过重启信号，才知道这是「正在重建」而不是后端挂了
   if (!status) {
-    downSeen = true
-    healthyStreak = 0
-    // 后端已掉线：这时才是真的在重建
-    stage.value = 'restarting'
-    blocking.value = []
-    await sleep(POLL_PENDING_MS)
+    if (restartSeen) {
+      downSeen = true
+      healthyStreak = 0
+      showOverlay()
+      stage.value = 'restarting'
+      await sleep(POLL_PENDING_MS)
+      return
+    }
+    await sleep(POLL_SUPERVISED_MS)
     return
   }
+
   if (status.pending) {
-    stage.value = status.stage
-    blocking.value = status.blocking
+    restartSeen = true
     healthyStreak = 0
+    // queued / waiting：还在等本轮回答写完或其它 Agent 的宽限，回答照样在流式输出，不能上锁
+    if (status.stage === 'restarting') {
+      showOverlay()
+      stage.value = 'restarting'
+    }
     await sleep(POLL_PENDING_MS)
     return
   }
 
+  if (!restartSeen) {
+    // 没有重启信号：普通状态下不上锁，只按监督模式决定下一次检查间隔
+    if (visible.value) hideOverlay()
+    await sleep(status.supervised ? POLL_SUPERVISED_MS : POLL_UNSUPERVISED_MS)
+    return
+  }
+
+  // 看到过重启信号，现在后端健康且不再挂起：重启已完成
   healthyStreak += 1
   if (!downSeen && healthyStreak < HEALTHY_STREAK_DONE) {
     await sleep(POLL_PENDING_MS)
@@ -148,6 +154,7 @@ async function step(): Promise<void> {
   }
 
   // 重启完成：解锁并整页刷新，拿到新构建的前端与新后端状态
+  restartSeen = false
   downSeen = false
   healthyStreak = 0
   hideOverlay()
@@ -171,7 +178,6 @@ async function loop(): Promise<void> {
 export function beginManualRestart(): void {
   manualHold = true
   stage.value = 'restarting'
-  blocking.value = []
   showOverlay()
 }
 
@@ -179,6 +185,7 @@ export function beginManualRestart(): void {
 export function endManualRestart(): void {
   if (!manualHold) return
   manualHold = false
+  restartSeen = false
   downSeen = false
   healthyStreak = 0
   hideOverlay()
@@ -203,12 +210,5 @@ export function stopBackendRestartGuard(): void {
 }
 
 export function useBackendRestartGuard() {
-  return { visible, stage, blocking, start: startBackendRestartGuard, stop: stopBackendRestartGuard }
-}
-
-/** 排队阶段直接催一下：请求后端立即排定重启，不再等任何 Agent */
-export async function forceRestartNow(): Promise<void> {
-  await restartSelfBackend()
-  stage.value = 'restarting'
-  blocking.value = []
+  return { visible, stage, start: startBackendRestartGuard, stop: stopBackendRestartGuard }
 }

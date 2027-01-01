@@ -4,11 +4,11 @@ export interface SelfStatus {
   /** 是否由自举监督进程（scripts/self-dev.mjs）启动，支持一键重启后端 */
   supervised: boolean
   project_id: string
-  /** 已排定（含排队中）的后端重启：前端据此显示遮罩，直到后端重新就绪 */
+  /** 重启流程已启动（含还在等本轮回答写完）：排定后前端保持轮询，直到后端重新就绪 */
   restart_pending?: boolean
-  /** 重启走到哪一步：排队等 Agent 结束 / 已开始重建 */
-  restart_stage?: 'idle' | 'waiting' | 'restarting'
-  /** 排队时在阻挡重启的 Agent 名称（仅 waiting 阶段有值） */
+  /** 重启走到哪一步：等本轮回答写完 / 等其它 Agent 宽限 / 已开始重建 */
+  restart_stage?: 'idle' | 'queued' | 'waiting' | 'restarting'
+  /** 排队时在阻挡重启的 Agent 名称（仅 queued / waiting 阶段有值） */
   blocking?: string[]
 }
 

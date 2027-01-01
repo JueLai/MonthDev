@@ -5,8 +5,8 @@
  *
  * 多个会话（多个 July 面板 / 终端）可能先后请求重启：
  * - 续接请求按会话分别落库，互不覆盖；重启完成后逐个续上；
- * - 重启会打断所有正在跑的 Agent（包括发起方自己那一轮），因此一律先排队，
- *   等当前所有回答/终端 AI/任务 Agent 都结束后再真正重启，
+ * - 重启会打断所有正在跑的 Agent（包括发起方自己那一轮），因此 restart_backend 只是一个信号：
+ *   先排队，等发起方这一轮回答真正写完（消息全部输出完）才真正重启，
  *   否则刚写到一半的回答会被重启杀掉，落库只剩半截消息。
  */
 
@@ -141,19 +141,28 @@ let restartTimer: NodeJS.Timeout | null = null
 let deferTimer: NodeJS.Timeout | null = null
 /** 排队期间真正在挡重启的 Agent：供界面显示「在等谁」，也是给用户的解释。 */
 let deferBlocking: RunningAgent[] = []
+/** 排队阶段：等发起方本轮回答写完（queued）还是等其它 Agent 的宽限（waiting） */
+let deferStage: 'queued' | 'waiting' = 'queued'
+/** 让排队立刻重新算一次：轮次收尾时调用，回答一写完就排定重启，不用等下一个节拍 */
+let deferTick: (() => void) | null = null
 
-export type RestartStage = 'idle' | 'waiting' | 'restarting'
+export type RestartStage = 'idle' | 'queued' | 'waiting' | 'restarting'
 
 export interface RestartState {
   stage: RestartStage
-  /** waiting 阶段在阻挡重启的 Agent；其它阶段为空 */
+  /** queued / waiting 阶段在阻挡重启的 Agent；其它阶段为空 */
   blocking: RunningAgent[]
 }
 
-/** 重启走到哪一步了：没排定 / 还在等 Agent 结束 / 已经开始重建。 */
+/**
+ * 重启走到哪一步了：
+ * - queued：重启信号已记录，正在等发起方这一轮回答写完（界面不上锁）；
+ * - waiting：等其它 Agent 的一小段宽限（界面不上锁）；
+ * - restarting：真正开始重建。
+ */
 export function restartState(): RestartState {
   if (restartTimer) return { stage: 'restarting', blocking: [] }
-  if (deferTimer) return { stage: 'waiting', blocking: deferBlocking }
+  if (deferTimer) return { stage: deferStage, blocking: deferBlocking }
   return { stage: 'idle', blocking: [] }
 }
 
@@ -169,6 +178,7 @@ export function scheduleSelfRestart(delayMs = 150): void {
     clearInterval(deferTimer)
     deferTimer = null
   }
+  deferTick = null
   deferBlocking = []
   touchPendingResumes()
   restartTimer = setTimeout(() => {
@@ -212,6 +222,8 @@ export function scheduleDeferredRestart(options: DeferredRestartOptions = {}): v
       scheduleSelfRestart(600)
       return
     }
+    // 还在等发起方自己这一轮写完 → queued；只剩其它 Agent 的宽限 → waiting
+    deferStage = own.length ? 'queued' : 'waiting'
     if (now - lastTouch >= DEFER_TOUCH_MS) {
       lastTouch = now
       touchPendingResumes()
@@ -221,8 +233,18 @@ export function scheduleDeferredRestart(options: DeferredRestartOptions = {}): v
       scheduleSelfRestart(600)
     }
   }
+  deferTick = tick
   deferTimer = setInterval(tick, DEFER_POLL_MS)
   deferTimer.unref?.()
   // 先算一次，状态查询立刻就能看到是谁在挡着
   tick()
+}
+
+/**
+ * 回答轮次收尾时催一下排队：重启信号等的是「本轮消息全部输出完」，
+ * 收尾后立刻重算，就不用等下一个 2s 节拍才开始重启。
+ */
+export function kickDeferredRestart(): void {
+  if (restartTimer || !deferTick) return
+  deferTick()
 }
