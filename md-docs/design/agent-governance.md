@@ -199,7 +199,14 @@ agent.local.json
 
 ## 5. 界面
 
-### 5.1 共用组件 `components/settings/SettingsPanels.vue`
+> **现状更新（通用设置面板改造后）**：下文 5.1 / 5.3 描述的 `SettingsPanels.vue`、`SettingsView.vue`、
+> `AiChatSettingsDialog.vue`、`ProjectSettingsDialog.vue` 均已退役删除。设置入口现在收敛成**一个**面板：
+> `App.vue` 里唯一的 `components/settings/SettingsShell.vue`（左树 + 搜索 + 作用域 tab），
+> 状态在 `stores/settingsPanel.ts`，页面清单在 `components/settings/registry.ts`，
+> 字段 schema 在 `components/settings/fields.ts`。所有入口只调 `useSettingsPanelStore().open(pageId, opts)`。
+> 详见 `md-docs/dev/通用设置面板改造规划.md` 的「2.1 实施进度」。
+
+### 5.1 共用组件 `components/settings/SettingsPanels.vue`（已退役）
 
 ```
 props: { scope: 'global' | 'project', projectId?: string }
@@ -220,7 +227,7 @@ tabs:  连接与密钥 | 模型参数 | 系统提示词 | 规则 | 安全策略
 | 系统提示词 | `chat` / `terminal` 两个模板，带占位符说明与 `PROMPT_DEFINITIONS` 默认内容、预览渲染（`{{modeAbility}}` 等）。全局态有版本历史与回退（现有 `prompt_versions`）；项目态历史交给 git（不额外做文件级版本） |
 | 安全策略 | 命令白名单 / 黑名单 + `inherit_blacklist` 开关 + `HARD_BLACKLIST` 只读展示 + 「试一条命令」校验（`/check`）；文件写入 `deny` / `allow` glob 编辑，附常用模板（`.env`、`data/**`、`node_modules/**`、`**/*.pem`） |
 
-### 5.3 两个外壳
+### 5.3 两个外壳（均已退役，现在只剩 App.vue 里的 `SettingsShell.vue`）
 
 - `MonthDev/src/views/SettingsView.vue`（`/settings` 页面）：渲染 `<SettingsPanels scope="global" />`
 - `MonthDev/src/components/aichat/AiChatSettingsDialog.vue`（Workbench 弹窗，标题「July 设置」）：渲染 `<SettingsPanels scope="project" :project-id="currentProjectId" />`

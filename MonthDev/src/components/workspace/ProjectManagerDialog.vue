@@ -3,12 +3,12 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { CircleAlert, FolderKanban, Plus, Settings, Trash2, Upload } from 'lucide-vue-next'
 import CreateProjectDialog from './CreateProjectDialog.vue'
 import ImportProjectDialog from './ImportProjectDialog.vue'
-import ProjectSettingsDialog from './ProjectSettingsDialog.vue'
 import UiAvatar from '../ui/UiAvatar.vue'
 import UiButton from '../ui/UiButton.vue'
 import UiDialog from '../ui/UiDialog.vue'
 import UiPagination from '../ui/UiPagination.vue'
 import UiSearch from '../ui/UiSearch.vue'
+import { useSettingsPanelStore } from '../../stores/settingsPanel'
 import { useWorkspaceStore } from '../../stores/workspace'
 import type { Project } from '../../api/types'
 import { formatRelativeTime } from '../../utils/time'
@@ -29,6 +29,7 @@ const emit = defineEmits<{
 }>()
 
 const store = useWorkspaceStore()
+const settingsPanel = useSettingsPanelStore()
 
 const searchInput = ref('')
 const keyword = ref('')
@@ -38,12 +39,8 @@ const deleteVisible = ref(false)
 const deleteTarget = ref<Project | null>(null)
 /** 删除项目时是否一并删掉工作区里的项目目录（false = 只移除记录，保留文件） */
 const deleteFiles = ref(true)
-const settingsVisible = ref(false)
-const settingsProjectId = ref('')
 const page = ref(1)
 const pageSize = ref(10)
-
-const settingsProject = computed(() => store.projectById(settingsProjectId.value) ?? null)
 
 const filteredProjects = computed(() => {
   const query = keyword.value.trim().toLowerCase()
@@ -111,13 +108,10 @@ function askDelete(project: Project) {
 
 function openSettings(project: Project) {
   store.clearError()
-  settingsProjectId.value = project.id
-  settingsVisible.value = true
-}
-
-function handleSettingsVisible(value: boolean) {
-  settingsVisible.value = value
-  if (!value) settingsProjectId.value = ''
+  // 项目设置已经并进通用设置面板的「项目基本信息」页：
+  // 先关掉项目管理弹窗（它的层级比设置面板高，不关会把面板盖住），再打开面板的那一页
+  emit('update:visible', false)
+  settingsPanel.open('project.basic', { projectId: project.id })
 }
 
 function handleDeleteVisible(value: boolean) {
@@ -254,11 +248,6 @@ onMounted(() => {
 
   <ImportProjectDialog v-model:visible="importVisible" />
   <CreateProjectDialog v-model:visible="createVisible" />
-  <ProjectSettingsDialog
-    :visible="settingsVisible"
-    :project="settingsProject"
-    @update:visible="handleSettingsVisible"
-  />
 
   <UiDialog
     :visible="deleteVisible"

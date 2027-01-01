@@ -5,7 +5,7 @@ import ControlCard from './ControlCard.vue'
 import UiButton from '../ui/UiButton.vue'
 import { getErrorMessage } from '../../api/client'
 import { useIdePrefsStore } from '../../stores/idePrefs'
-import { useIdeSettingsStore } from '../../stores/ideSettings'
+import { useSettingsPanelStore } from '../../stores/settingsPanel'
 import { useTerminalStore } from '../../stores/terminal'
 import { useToastStore } from '../../stores/toast'
 import type { TerminalSession } from '../../api/terminal'
@@ -21,7 +21,12 @@ const emit = defineEmits<{
 const store = useTerminalStore()
 const toast = useToastStore()
 const idePrefs = useIdePrefsStore()
-const ideSettings = useIdeSettingsStore()
+const settingsPanel = useSettingsPanelStore()
+
+/** 「去设置」：打开通用设置面板的「界面偏好」页（控制台 Agent 终端开关在那里） */
+function openSettings(): void {
+  settingsPanel.open('workbench.interface')
+}
 const refreshing = ref(false)
 
 /** 运行中的终端：Agent 自动打开的终端按 IDE 偏好决定要不要列在控制台 */
@@ -155,7 +160,7 @@ watch(
       type="button"
       class="terminal-list__hidden"
       title="在 IDE 设置里可以重新显示 Agent 终端"
-      @click="ideSettings.open('ide')"
+      @click="openSettings"
     >
       已隐藏 {{ hiddenAgentCount }} 个 Agent 终端 · 显示
     </button>

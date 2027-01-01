@@ -20,7 +20,6 @@ import UiSelect from '../ui/UiSelect.vue'
 import UiImagePreview from '../ui/UiImagePreview.vue'
 import AiChatTextBlock from '../aichat/AiChatTextBlock.vue'
 import AiModelDialog from '../aichat/AiModelDialog.vue'
-import AiChatSettingsDialog from '../aichat/AiChatSettingsDialog.vue'
 import { getErrorMessage } from '../../api/client'
 import { collapseHeight } from '../../utils/collapse'
 import { useChatDraft } from '../../utils/chatDraft'
@@ -28,6 +27,7 @@ import { useImageAttachments } from '../../utils/imageAttachments'
 import type { TerminalChatMode } from '../../api/terminal'
 import type { AiChatBlock } from '../../utils/aiChatMessage'
 import { useAiChatStore } from '../../stores/aiChat'
+import { useSettingsPanelStore } from '../../stores/settingsPanel'
 import { useTerminalChatStore, type TerminalChatMessage } from '../../stores/terminalChat'
 import { useToastStore } from '../../stores/toast'
 
@@ -55,7 +55,12 @@ const runningKey = ref('')
 /** 工具卡片的展开状态，默认折叠 */
 const expanded = ref<Set<string>>(new Set())
 const modelDialog = ref(false)
-const settingsDialog = ref(false)
+const settingsPanel = useSettingsPanelStore()
+
+/** 打开通用设置面板的 Agent 页；有项目就落在工作区作用域 */
+function openSettings(): void {
+  settingsPanel.open('ai.agents', { projectId: props.projectId })
+}
 const previewSrc = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 
@@ -392,7 +397,7 @@ onMounted(async () => {
           type="button"
           class="term-chat__icon"
           title="AI 设置"
-          @click="settingsDialog = true"
+          @click="openSettings"
         >
           <SlidersHorizontal :size="13" />
         </button>
@@ -674,7 +679,6 @@ onMounted(async () => {
     </footer>
 
     <AiModelDialog v-model:visible="modelDialog" />
-    <AiChatSettingsDialog v-model:visible="settingsDialog" :project-id="projectId" />
     <UiImagePreview v-model:visible="previewVisible" :src="previewSrc" alt="图片预览" />
   </aside>
 </template>

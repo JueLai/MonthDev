@@ -1,22 +1,26 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
 import { Settings } from 'lucide-vue-next'
-import AiChatSettingsDialog from '../aichat/AiChatSettingsDialog.vue'
 import { useIdePrefsStore } from '../../stores/idePrefs'
-import { useIdeSettingsStore } from '../../stores/ideSettings'
+import { useSettingsPanelStore } from '../../stores/settingsPanel'
 
 /**
- * IDE 设置入口：顶栏齿轮 + 设置弹窗（停在「界面」tab）。
+ * 设置入口：顶栏齿轮，打开通用设置面板并停在「界面偏好」页。
  *
  * 两条顶栏各挂一个：WorkspaceLayout（导航/项目列表/Agent/文档/…）与 WorkBenchView
- * （编辑器顶栏，与「重启后端」同一行）。弹窗与开关态共用 stores/ideSettings，
+ * （编辑器顶栏，与「重启后端」同一行）。面板本身是 App.vue 里唯一的那一份，
  * 界面偏好也在这里触发一次全局同步（store 内部去重，重复调用无副作用）。
  */
 
 const idePrefs = useIdePrefsStore()
-const ideSettings = useIdeSettingsStore()
+const settingsPanel = useSettingsPanelStore()
 
 onMounted(() => void idePrefs.load())
+
+/** 界面偏好是全局习惯（不随项目变化），所以不带 projectId */
+function openSettings(): void {
+  settingsPanel.open('workbench.interface')
+}
 </script>
 
 <template>
@@ -25,18 +29,10 @@ onMounted(() => void idePrefs.load())
     class="ide-settings-button"
     title="IDE 设置"
     aria-label="IDE 设置"
-    @click="ideSettings.open('ide')"
+    @click="openSettings"
   >
     <Settings :size="14" />
   </button>
-
-  <!-- IDE 配置是全局习惯（不随项目变化），所以不传 projectId -->
-  <AiChatSettingsDialog
-    :visible="ideSettings.visible"
-    project-id=""
-    :initial-tab="ideSettings.tab"
-    @update:visible="ideSettings.visible = $event"
-  />
 </template>
 
 <style scoped>

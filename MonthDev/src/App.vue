@@ -2,6 +2,7 @@
 import { onErrorCaptured, ref } from 'vue'
 import UiBackendRestartOverlay from './components/ui/UiBackendRestartOverlay.vue'
 import UiMermaidPreview from './components/ui/UiMermaidPreview.vue'
+import SettingsShell from './components/settings/SettingsShell.vue'
 import UiToastHost from './components/ui/UiToastHost.vue'
 import UiTextEditMenu from './components/ui/UiTextEditMenu.vue'
 import { getErrorMessage } from './api/client'
@@ -43,6 +44,8 @@ function reload() {
     </div>
   </div>
   <RouterView v-else />
+  <!-- 通用设置面板：全应用唯一一份，开合与当前页面由 stores/settingsPanel 管 -->
+  <SettingsShell />
   <UiToastHost />
   <UiTextEditMenu />
   <UiMermaidPreview />

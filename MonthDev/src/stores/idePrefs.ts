@@ -1,7 +1,14 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { getUiPrefs, saveUiPrefs, type ToolBlockExpandMode, type UiPrefs } from '../api/settings'
+import {
+  BANNER_ITEM_KEYS,
+  getUiPrefs,
+  saveUiPrefs,
+  type BannerItemKey,
+  type ToolBlockExpandMode,
+  type UiPrefs,
+} from '../api/settings'
 
 /**
  * IDE 界面偏好：用户习惯集中登记在这里，后续「可修改的界面配置」都往这里加字段。
@@ -40,6 +47,7 @@ export const DEFAULT_IDE_PREFS: UiPrefs = {
   chatFontSize: CHAT_FONT_SIZE_DEFAULT,
   toolBlockExpand: 'writes',
   allowDocsAgentUserDocs: false,
+  bannerHidden: [],
 }
 
 /** 对话字号取整并夹到 11–18：非数字退回默认值 */
@@ -64,6 +72,15 @@ function normalizeExpandMode(value: unknown): ToolBlockExpandMode {
     : DEFAULT_IDE_PREFS.toolBlockExpand
 }
 
+/** 顶栏导航条隐藏项：只留认识的 key（顺序无关），去重；脏值全丢就回到全部显示 */
+function normalizeBannerHidden(value: unknown): BannerItemKey[] {
+  if (!Array.isArray(value)) return []
+  const kept = value.filter((item): item is BannerItemKey =>
+    BANNER_ITEM_KEYS.includes(item as BannerItemKey),
+  )
+  return [...new Set(kept)]
+}
+
 /** 挡掉越界值与旧数据（照 stores/nav.ts 的 normalizeWallpaper 写法） */
 function normalizePrefs(raw: unknown): UiPrefs {
   const source = (raw ?? {}) as Partial<UiPrefs>
@@ -78,6 +95,7 @@ function normalizePrefs(raw: unknown): UiPrefs {
       typeof source.allowDocsAgentUserDocs === 'boolean'
         ? source.allowDocsAgentUserDocs
         : DEFAULT_IDE_PREFS.allowDocsAgentUserDocs,
+    bannerHidden: normalizeBannerHidden(source.bannerHidden),
   }
 }
 

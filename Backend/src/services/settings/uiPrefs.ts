@@ -13,6 +13,18 @@ import { getSettingRow, setSetting } from './store.js'
 /** 工具卡片的默认折叠策略：仅写入/删除类展开（默认）/ 全部展开 / 全部收起 */
 export const TOOL_BLOCK_EXPAND_MODES = ['writes', 'all', 'none'] as const
 
+/** 顶栏导航条上的入口标识（顺序即顶栏的固定顺序）；前端 AppHeader 按这些 key 渲染 */
+export const BANNER_ITEM_KEYS = [
+  'nav',
+  'code',
+  'docs',
+  'tests',
+  'agents',
+  'terminal',
+  'database',
+  'gitea',
+] as const
+
 export const UiPrefsSchema = z.object({
   /** 控制台「终端」卡片是否列出 Agent 自动打开的终端 */
   showAgentTerminals: z.boolean(),
@@ -22,6 +34,11 @@ export const UiPrefsSchema = z.object({
   toolBlockExpand: z.enum(TOOL_BLOCK_EXPAND_MODES),
   /** 是否允许文档助手（四月）访问用户文档库（user-docs/… 前缀） */
   allowDocsAgentUserDocs: z.boolean(),
+  /**
+   * 顶栏导航条要隐藏的入口：存「隐藏项」而不是「显示项」，
+   * 以后新增的入口默认就是显示的，老用户的偏好不用迁移
+   */
+  bannerHidden: z.array(z.enum(BANNER_ITEM_KEYS)).max(BANNER_ITEM_KEYS.length),
 })
 
 /** 局部更新：只带要改的字段 */
@@ -39,6 +56,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   chatFontSize: 13,
   toolBlockExpand: 'writes',
   allowDocsAgentUserDocs: false,
+  bannerHidden: [],
 }
 
 export interface UiPrefsState {

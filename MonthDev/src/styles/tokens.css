@@ -103,6 +103,8 @@
 
   /* 其它 */
   --code-bg: #f2f4f6;
+  /* 搜索命中高亮（设置面板等） */
+  --mark-bg: rgba(234, 160, 0, 0.3);
   --scrollbar: rgba(15, 17, 21, 0.22);
   --scrollbar-hover: rgba(15, 17, 21, 0.34);
 
@@ -202,6 +204,7 @@
   --mask: rgba(0, 0, 0, 0.6);
 
   --code-bg: #21252c;
+  --mark-bg: rgba(234, 160, 0, 0.34);
   --scrollbar: rgba(232, 234, 238, 0.18);
   --scrollbar-hover: rgba(232, 234, 238, 0.3);
 }

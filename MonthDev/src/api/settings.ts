@@ -99,6 +99,19 @@ export interface FileGuardResponse extends FileGuardPolicy {
 /** 工具卡片的默认折叠策略：仅写入/删除类展开（默认）/ 全部展开 / 全部收起 */
 export type ToolBlockExpandMode = 'writes' | 'all' | 'none'
 
+/** 顶栏导航条上的入口标识（顺序即顶栏的固定顺序），与后端 BANNER_ITEM_KEYS 保持一致 */
+export const BANNER_ITEM_KEYS = [
+  'nav',
+  'code',
+  'docs',
+  'tests',
+  'agents',
+  'terminal',
+  'database',
+  'gitea',
+] as const
+export type BannerItemKey = (typeof BANNER_ITEM_KEYS)[number]
+
 /** 界面偏好（IDE 配置）：白名单字段，新增偏好必须同步后端 UiPrefsSchema */
 export interface UiPrefs {
   /** 控制台「终端」卡片是否列出 Agent 自动打开的终端 */
@@ -109,6 +122,8 @@ export interface UiPrefs {
   toolBlockExpand: ToolBlockExpandMode
   /** 是否允许文档助手（四月）读写用户文档库（user-docs/… 前缀） */
   allowDocsAgentUserDocs: boolean
+  /** 顶栏导航条要隐藏的入口（存隐藏项：新增入口默认显示） */
+  bannerHidden: BannerItemKey[]
 }
 
 export interface UiPrefsState {

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { Folder, Settings } from 'lucide-vue-next'
-import ProjectSettingsDialog from '../workspace/ProjectSettingsDialog.vue'
 import ControlCard from './ControlCard.vue'
 import UiAvatar from '../ui/UiAvatar.vue'
 import UiButton from '../ui/UiButton.vue'
+import { useSettingsPanelStore } from '../../stores/settingsPanel'
 import type { Project } from '../../api/types'
 import { formatRelativeTime } from '../../utils/time'
 
@@ -12,11 +12,13 @@ const props = defineProps<{
   project: Project | null
 }>()
 
-const emit = defineEmits<{
-  (e: 'updated', project: Project): void
-}>()
+const settingsPanel = useSettingsPanelStore()
 
-const settingsOpen = ref(false)
+/** 「设置」不再开独立弹窗，直接打开通用设置面板的「项目基本信息」页 */
+function openSettings(): void {
+  if (!props.project) return
+  settingsPanel.open('project.basic', { projectId: props.project.id })
+}
 
 const sourceLabel = computed(() => {
   const type = props.project?.source.type
@@ -30,7 +32,7 @@ const sourceLabel = computed(() => {
 <template>
   <ControlCard title="项目信息" :icon="Folder" body-height="240px">
     <template #actions>
-      <UiButton variant="ghost" size="sm" :disabled="!project" @click="settingsOpen = true">
+      <UiButton variant="ghost" size="sm" :disabled="!project" @click="openSettings">
         <Settings :size="13" />
         设置
       </UiButton>
@@ -63,12 +65,6 @@ const sourceLabel = computed(() => {
         </div>
       </dl>
     </div>
-
-    <ProjectSettingsDialog
-      v-model:visible="settingsOpen"
-      :project="project"
-      @updated="emit('updated', $event)"
-    />
   </ControlCard>
 </template>
 

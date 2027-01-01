@@ -50,7 +50,6 @@ import AiMessageBar from './AiMessageBar.vue'
 import AiModelDialog from './AiModelDialog.vue'
 import AiChatPet from './AiChatPet.vue'
 import AiChatQuestionPanel from './AiChatQuestionPanel.vue'
-import AiChatSettingsDialog from './AiChatSettingsDialog.vue'
 import AiChatSkillManagerDialog from './AiChatSkillManagerDialog.vue'
 import FileTypeIcon from '../editor/FileTypeIcon.vue'
 import { getErrorMessage } from '../../api/client'
@@ -75,6 +74,7 @@ import {
   clampChatFontSize,
   useIdePrefsStore,
 } from '../../stores/idePrefs'
+import { useSettingsPanelStore } from '../../stores/settingsPanel'
 import { useSkillPrefsStore } from '../../stores/skillPrefs'
 import { useToastStore } from '../../stores/toast'
 import { CONTROL_PANEL_PATH, type FileNode } from '../../types/editor'
@@ -131,7 +131,12 @@ const agentName = props.scope === 'docs' ? '四月' : props.scope === 'apitest' 
 const draft = ref('')
 const scroller = ref<HTMLElement | null>(null)
 const modelDialog = ref(false)
-const settingsDialog = ref(false)
+const settingsPanel = useSettingsPanelStore()
+
+/** 打开通用设置面板的 Agent 页：带当前项目，直接落在工作区作用域 */
+function openSettings(): void {
+  settingsPanel.open('ai.agents', { projectId: props.projectId })
+}
 const composer = ref<HTMLFormElement | null>(null)
 /** 面板根节点，用于判断快捷键是不是在对话面板里按的 */
 const panelRoot = ref<HTMLElement | null>(null)
@@ -2551,7 +2556,7 @@ onBeforeUnmount(() => {
             type="button"
             class="ai-chat__icon"
             title="AI 设置"
-            @click="settingsDialog = true"
+            @click="openSettings"
           >
             <SlidersHorizontal :size="13" />
           </button>
@@ -3164,7 +3169,6 @@ onBeforeUnmount(() => {
       </footer>
 
       <AiModelDialog v-model:visible="modelDialog" />
-      <AiChatSettingsDialog v-model:visible="settingsDialog" :project-id="props.projectId" />
       <AiChatSkillManagerDialog v-model:visible="skillManagerVisible" :skills="usableSkills" />
       <UiImagePreview v-model:visible="previewVisible" :src="previewSrc" alt="图片预览" />
 

@@ -16,8 +16,10 @@ import {
 import IdeSettingsButton from '../ui/IdeSettingsButton.vue'
 import ThemeToggle from '../ui/ThemeToggle.vue'
 import ProjectManagerDialog from '../workspace/ProjectManagerDialog.vue'
+import { useIdePrefsStore } from '../../stores/idePrefs'
 import { useWorkspaceStore } from '../../stores/workspace'
 import type { Project } from '../../api/types'
+import type { BannerItemKey } from '../../api/settings'
 
 /**
  * 统一顶栏外壳：WorkspaceLayout（全局页面）与 WorkBenchView（项目内）共用同一条顶栏。
@@ -37,16 +39,16 @@ const router = useRouter()
 const workspace = useWorkspaceStore()
 const logoUrl = `${import.meta.env.BASE_URL}favicon.svg`
 
-const navLeading = [{ label: '导航', name: 'nav', to: '/nav', icon: Compass }]
-const navMiddle = [{ label: 'Agent', name: 'agents', to: '/agents', icon: Bot }]
+const navLeading = [{ key: 'nav' as BannerItemKey, label: '导航', name: 'nav', to: '/nav', icon: Compass }]
+const navMiddle = [{ key: 'agents' as BannerItemKey, label: 'Agent', name: 'agents', to: '/agents', icon: Bot }]
 const navTrailing = [
-  { label: '数据库', name: 'database', to: '/database', icon: Database },
-  { label: 'Gitea', name: 'gitea', to: '/gitea', icon: GitBranch },
+  { key: 'database' as BannerItemKey, label: '数据库', name: 'database', to: '/database', icon: Database },
+  { key: 'gitea' as BannerItemKey, label: 'Gitea', name: 'gitea', to: '/gitea', icon: GitBranch },
 ]
 
 /** 项目模块 tab；终端的顺序在 Agent 后面，所以拆成前/后两组 */
 interface ModuleTab {
-  key: string
+  key: BannerItemKey
   label: string
   icon: Component
 }
@@ -58,6 +60,19 @@ const moduleLeading: ModuleTab[] = [
 ]
 const moduleTail: ModuleTab[] = [{ key: 'terminal', label: '终端', icon: Terminal }]
 const allModules = [...moduleLeading, ...moduleTail]
+
+/** 导航条设置：用户在设置面板里勾选「导航条显示哪些项」，没勾的（隐藏项）就不渲染 */
+const idePrefs = useIdePrefsStore()
+function bannerVisible(key: BannerItemKey): boolean {
+  return !idePrefs.prefs.bannerHidden.includes(key)
+}
+const visibleNavLeading = computed(() => navLeading.filter((item) => bannerVisible(item.key)))
+const visibleNavMiddle = computed(() => navMiddle.filter((item) => bannerVisible(item.key)))
+const visibleNavTrailing = computed(() => navTrailing.filter((item) => bannerVisible(item.key)))
+const visibleModuleLeading = computed(() =>
+  moduleLeading.filter((item) => bannerVisible(item.key)),
+)
+const visibleModuleTail = computed(() => moduleTail.filter((item) => bannerVisible(item.key)))
 
 /** 当前高亮的项目模块（仅项目内有效；全局页面不高亮） */
 const activeSectionKey = computed(() => {
@@ -131,7 +146,7 @@ onMounted(() => {
 
       <nav class="app-header__nav" aria-label="主导航">
         <RouterLink
-          v-for="item in navLeading"
+          v-for="item in visibleNavLeading"
           :key="item.name"
           :to="item.to"
           class="app-header__nav-item"
@@ -144,7 +159,7 @@ onMounted(() => {
 
         <!-- 项目模块 tab 的前半（代码 / 文档 / 测试） -->
         <RouterLink
-          v-for="item in moduleLeading"
+          v-for="item in visibleModuleLeading"
           :key="item.key"
           :to="sectionLink(item.key)"
           class="app-header__nav-item"
@@ -156,7 +171,7 @@ onMounted(() => {
         </RouterLink>
 
         <RouterLink
-          v-for="item in navMiddle"
+          v-for="item in visibleNavMiddle"
           :key="item.name"
           :to="item.to"
           class="app-header__nav-item"
@@ -169,7 +184,7 @@ onMounted(() => {
 
         <!-- 项目模块 tab 的后半（终端） -->
         <RouterLink
-          v-for="item in moduleTail"
+          v-for="item in visibleModuleTail"
           :key="item.key"
           :to="sectionLink(item.key)"
           class="app-header__nav-item"
@@ -181,7 +196,7 @@ onMounted(() => {
         </RouterLink>
 
         <RouterLink
-          v-for="item in navTrailing"
+          v-for="item in visibleNavTrailing"
           :key="item.name"
           :to="item.to"
           class="app-header__nav-item"
