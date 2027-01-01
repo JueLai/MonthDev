@@ -719,14 +719,200 @@ const {
 } = useImageAttachments()
 const fileInput = ref<HTMLInputElement | null>(null)
 
+// 运行途中也允许发送：此时不是直接发出，而是排进消息队列，等上一轮结束后自动发出
 const canSend = computed(
   () =>
-    (Boolean(draft.value.trim()) ||
-      attachments.value.length > 0 ||
-      references.value.length > 0 ||
-      Boolean(selectedSkill.value)) &&
-    !busy.value,
+    Boolean(draft.value.trim()) ||
+    attachments.value.length > 0 ||
+    references.value.length > 0 ||
+    Boolean(selectedSkill.value),
 )
+
+// ------------------------------------------------------------ 消息队列（运行途中排队发送）
+
+/** 排队等待发送的一条消息：结构与直接发送时一致 */
+interface QueuedMessage {
+  id: string
+  text: string
+  images: string[]
+  references: AiChatReference[]
+  skill: AiChatSkill | null
+  /** 发送失败后的重试次数（后端会话刚停止、还没释放时会短时间重试） */
+  retries?: number
+  /** 强制发送：打断当前回答后优先发出这一条，不等它排到队头 */
+  force?: boolean
+}
+
+const queue = ref<QueuedMessage[]>([])
+/** 正在修改的排队消息 id；非空时提交会更新这一条，而不是发送或再排队 */
+const editingQueueId = ref('')
+
+let queueSeq = 0
+function queueUid() {
+  queueSeq += 1
+  return `queue-${Date.now()}-${queueSeq}`
+}
+
+const inputPlaceholder = computed(() => {
+  if (dragging.value) return '松开以上传图片'
+  if (editingQueueId.value) return '修改排队的消息，回车保存'
+  if (busy.value) return '当前还在回答，发送的消息会先排队'
+  return '@引用上下文，/使用技能'
+})
+
+/** 队列行主文字：没有正文时退回到技能 / 引用 / 图片的说明 */
+function queuePreview(item: QueuedMessage): string {
+  const text = item.text.trim()
+  if (text) return text
+  if (item.skill) return `/${item.skill.slash}`
+  if (item.references.length) return `引用 ${item.references.length} 个文件`
+  if (item.images.length) return `${item.images.length} 张图片`
+  return '（空消息）'
+}
+
+/** 队列行的附加信息：有正文时才补充技能 / 引用 / 图片数量 */
+function queueMeta(item: QueuedMessage): string {
+  if (!item.text.trim()) return ''
+  const parts: string[] = []
+  if (item.skill) parts.push(`/${item.skill.slash}`)
+  if (item.references.length) parts.push(`${item.references.length} 个引用`)
+  if (item.images.length) parts.push(`${item.images.length} 张图片`)
+  return parts.join(' · ')
+}
+
+/** 修改排队消息：把它回填到输入框，提交时更新队列里的那一条 */
+function editQueued(item: QueuedMessage) {
+  editingMessage.value = null
+  editingQueueId.value = item.id
+  draft.value = item.text
+  references.value = item.references.map((ref) => ({ ...ref }))
+  selectedSkill.value = item.skill
+  attachments.value = [...item.images]
+  closeMention()
+  closeSlash()
+  void nextTick(() => {
+    const el = input.value
+    if (!el) return
+    el.focus()
+    const caret = draft.value.length
+    el.setSelectionRange(caret, caret)
+  })
+}
+
+function cancelQueueEdit() {
+  editingQueueId.value = ''
+  void chatDraft.clear()
+}
+
+function removeQueued(id: string) {
+  queue.value = queue.value.filter((item) => item.id !== id)
+  if (editingQueueId.value === id) cancelQueueEdit()
+}
+
+/**
+ * 强制发送：立即打断正在跑的回答，并让这一条排队消息插队发出。
+ * 打断后后端要一小会儿才释放会话（409 正在回复中），sendQueued 的失败重试会接着跑。
+ */
+function forceSendQueued(item: QueuedMessage) {
+  queue.value = [
+    { ...item, force: true, retries: 0 },
+    ...queue.value.filter((entry) => entry.id !== item.id),
+  ]
+  if (editingQueueId.value === item.id) editingQueueId.value = ''
+  if (busy.value) {
+    store.stop(props.projectId)
+    toast.info('已打断当前回答，正在发送这条排队消息')
+  }
+  void flushQueue()
+}
+
+/** 队列驱动：同一时间只允许一个 flush 循环，避免上一条还没真正发出去就把后面的也发了 */
+let flushing = false
+/** 队列代号：切会话/换项目清空队列时递增，在途的循环据此放弃后续发送 */
+let queueEpoch = 0
+/** 一条排队消息因「会话正在回复中」等原因没发出去时的重试上限与间隔 */
+const QUEUE_MAX_RETRIES = 12
+const QUEUE_RETRY_DELAY = 600
+
+function queueDelay(ms: number) {
+  return new Promise<void>((resolve) => {
+    window.setTimeout(resolve, ms)
+  })
+}
+
+/** 把一条排队消息真正发出去；返回 false 表示这一轮没发成功（需要重试） */
+async function sendQueued(item: QueuedMessage): Promise<boolean> {
+  const assistantId = await store.send(
+    props.projectId,
+    item.text,
+    [...item.images],
+    item.references.map((ref) => ({ ...ref })),
+    { skill: item.skill ?? undefined, activeFile: currentActiveFile() },
+  )
+  // 本地就忙，或者内容为空：根本没有开出一轮
+  if (!assistantId) return false
+  const message = store.messages(props.projectId).find((entry) => entry.id === assistantId)
+  // 消息被会话重载顶掉了：后端根本没收到这一轮（例如上一轮刚停止、后端还没释放会话）
+  if (!message) return false
+  // 后端明确回报「该会话正在回复中」：等一会儿再重试
+  if (message.error && message.error.includes('正在回复中')) return false
+  return true
+}
+
+/**
+ * 依次把队列里的消息发出去：每发一条都要等这一轮真正结束（store.send 结束于这一轮收尾）
+ * 才会发下一条；发不出去就放回队首稍后重试。
+ */
+async function flushQueue() {
+  if (flushing) return
+  flushing = true
+  const epoch = queueEpoch
+  try {
+    while (queue.value.length) {
+      // 还有回答在跑（可能是用户自己发的）：等这一轮结束的 watch 再触发
+      if (busy.value) return
+      // 强制发送的排在队尾也要先发；否则按顺序取队头
+      const forcedIndex = queue.value.findIndex((entry) => entry.force)
+      const pick = forcedIndex >= 0 ? forcedIndex : 0
+      const next = queue.value[pick]
+      if (!next) return
+      queue.value = queue.value.filter((_, index) => index !== pick)
+      // 若这条正在被修改，自动发出后退出修改态（输入框内容不动，避免披掉用户正在敲的字）
+      if (editingQueueId.value === next.id) editingQueueId.value = ''
+      void scrollToBottom()
+      const sent = await sendQueued(next)
+      // 期间切了会话 / 换了项目：队列已清空，不再继续
+      if (epoch !== queueEpoch) return
+      if (sent) continue
+      const retries = (next.retries ?? 0) + 1
+      if (retries > QUEUE_MAX_RETRIES) {
+        queue.value = [next, ...queue.value]
+        toast.error('排队消息发送失败，已保留在队列中')
+        return
+      }
+      // 放回队首，稍后重试；避免把后面的消息一并往外泼
+      queue.value = [{ ...next, retries }, ...queue.value]
+      await queueDelay(QUEUE_RETRY_DELAY)
+      if (epoch !== queueEpoch) return
+    }
+  } finally {
+    flushing = false
+  }
+}
+
+/** 切换会话 / 换项目时清空队列：排队消息只对当时那个会话有意义 */
+function clearQueue(notify = true) {
+  // 即使队列已空也要递增代号：可能有一条正在发送中，要让它后面的不再自动发出
+  queueEpoch += 1
+  if (!queue.value.length) return
+  queue.value = []
+  if (editingQueueId.value) cancelQueueEdit()
+  if (notify) toast.info('已清空排队消息')
+}
+
+watch(busy, (running) => {
+  if (!running) void flushQueue()
+})
 
 // ------------------------------------------------------------ 技能与内置指令（/ 命令）
 
@@ -1525,6 +1711,7 @@ function handleMessageMenu(key: string) {
 
 function editUserMessage(message: AiChatMessage) {
   if (busy.value) return
+  editingQueueId.value = ''
   editingMessage.value = {
     id: message.id,
     ...(message.serverId ? { serverId: message.serverId } : {}),
@@ -1621,6 +1808,15 @@ async function reloadOpenFiles() {
   )
 }
 
+/** 当前打开的文件（作为技能上下文传给后端）；接口测试页与控制面板取不到文件 */
+function currentActiveFile(): string {
+  const activePath =
+    props.scope === 'apitest'
+      ? ''
+      : (props.scope === 'docs' ? editorStore.docsActivePath : editorStore.activePath) || ''
+  return activePath && activePath !== CONTROL_PANEL_PATH ? activePath : ''
+}
+
 function submit() {
   if (!canSend.value) return
   let text = draft.value
@@ -1632,6 +1828,11 @@ function submit() {
       // 内置指令优先：直接执行、不请求模型；/slash 之后剩下的文字留在输入框
       const command = commands.value.find((item) => item.slash.toLowerCase() === word)
       if (command) {
+        // 内置指令是即时动作，不排队；运行途中就先把文字留在输入框里
+        if (busy.value) {
+          toast.info('当前回答还在进行，内置指令等这一轮结束后再执行')
+          return
+        }
         draft.value = text.slice(match[0].length).trim()
         selectedSkill.value = null
         editingMessage.value = null
@@ -1653,20 +1854,45 @@ function submit() {
       }
     }
   }
-  const activePath =
-    props.scope === 'apitest'
-      ? ''
-      : (props.scope === 'docs' ? editorStore.docsActivePath : editorStore.activePath) || ''
-  const activeFile =
-    activePath && activePath !== CONTROL_PANEL_PATH ? activePath : ''
+  const images = [...attachments.value]
+  const refs = [...references.value]
+
+  // 正在修改排队消息：只更新队列里的那一条，不发送也不再排队
+  const queueEditId = editingQueueId.value
+  if (queueEditId) {
+    queue.value = queue.value.map((item) =>
+      item.id === queueEditId
+        ? { ...item, text, images, references: refs, skill: skill ?? null }
+        : item,
+    )
+    editingQueueId.value = ''
+    void chatDraft.clear()
+    closeMention()
+    closeSlash()
+    return
+  }
+
+  // 运行途中：先排队，上一轮结束后自动发出
+  if (busy.value) {
+    queue.value = [
+      ...queue.value,
+      { id: queueUid(), text, images, references: refs, skill: skill ?? null },
+    ]
+    void chatDraft.clear()
+    editingMessage.value = null
+    closeMention()
+    closeSlash()
+    toast.info('已加入队列，上一轮结束后自动发送')
+    return
+  }
+
+  const activeFile = currentActiveFile()
   const edit = editingMessage.value
     ? {
         localId: editingMessage.value.id,
         ...(editingMessage.value.serverId ? { serverId: editingMessage.value.serverId } : {}),
       }
     : undefined
-  const images = [...attachments.value]
-  const refs = [...references.value]
   // 发送后清空输入框与草稿
   void chatDraft.clear()
   editingMessage.value = null
@@ -1795,6 +2021,7 @@ function startNewChat() {
   deleteTarget.value = null
   editingMessage.value = null
   rewindTarget.value = null
+  clearQueue()
   closeMention()
   closeSlash()
   // 点击新对话后空态品牌动画重新播放一次（此前已在空态时组件不会重新挂载，需要主动触发）
@@ -1811,6 +2038,7 @@ async function selectSession(sessionId: string) {
     editingId.value = ''
     editingMessage.value = null
     rewindTarget.value = null
+    clearQueue()
     closeMention()
     closeSlash()
     void scrollToBottom()
@@ -2206,6 +2434,7 @@ watch(
     deleteTarget.value = null
     editingMessage.value = null
     rewindTarget.value = null
+    clearQueue(false)
     closeMention()
     closeSlash()
     void loadProjectChats(projectId)
@@ -2538,6 +2767,59 @@ onBeforeUnmount(() => {
       <footer class="ai-chat__foot">
         <AiBrandWordmark v-if="!messages.length" ref="brandRef" class="ai-chat__welcome" />
         <p v-if="!messages.length" class="ai-chat__slogan">相信自己，剩下交给时间</p>
+        <!-- 消息队列：运行途中发的消息先排在这里，上一轮结束后自动发出；
+             层级比输入框低，输入框的候选菜单弹出来时会盖在它上面 -->
+        <div v-if="queue.length" class="ai-chat__queue" aria-label="消息队列">
+          <div class="ai-chat__queue-head">
+            <ListTree :size="12" />
+            <span>排队中（{{ queue.length }}）</span>
+            <span class="ai-chat__queue-hint">上一轮结束后自动发送</span>
+          </div>
+          <ul class="ai-chat__queue-list">
+            <li
+              v-for="item in queue"
+              :key="item.id"
+              class="ai-chat__queue-item"
+              :class="{
+                'is-editing': item.id === editingQueueId,
+                'is-forced': item.force,
+              }"
+            >
+              <div class="ai-chat__queue-main">
+                <span class="ai-chat__queue-text">{{ queuePreview(item) }}</span>
+                <span v-if="queueMeta(item)" class="ai-chat__queue-meta">
+                  {{ queueMeta(item) }}
+                </span>
+              </div>
+              <div class="ai-chat__queue-actions">
+                <button
+                  type="button"
+                  class="ai-chat__queue-action"
+                  title="强制发送：打断当前回答并立刻发送这条"
+                  @click="forceSendQueued(item)"
+                >
+                  <Zap :size="12" />
+                </button>
+                <button
+                  type="button"
+                  class="ai-chat__queue-action"
+                  title="修改这条排队消息"
+                  @click="editQueued(item)"
+                >
+                  <Pencil :size="12" />
+                </button>
+                <button
+                  type="button"
+                  class="ai-chat__queue-action is-danger"
+                  title="删除这条排队消息"
+                  @click="removeQueued(item.id)"
+                >
+                  <X :size="12" />
+                </button>
+              </div>
+            </li>
+          </ul>
+        </div>
         <form
           ref="composer"
           class="ai-chat__composer"
@@ -2701,6 +2983,19 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div v-if="editingQueueId" class="ai-chat__editing">
+            <Pencil :size="11" />
+            <span class="ai-chat__editing-text">正在修改排队消息，发送后更新队列里的那一条</span>
+            <button
+              type="button"
+              class="ai-chat__ref-remove"
+              title="取消修改"
+              @click="cancelQueueEdit"
+            >
+              <X :size="10" />
+            </button>
+          </div>
+
           <div v-if="editingMessage" class="ai-chat__editing">
             <Pencil :size="11" />
             <span class="ai-chat__editing-text">正在修改之前的消息，发送后将替换其后的对话</span>
@@ -2776,7 +3071,7 @@ onBeforeUnmount(() => {
             class="ai-chat__input"
             rows="2"
             :style="{ height: `${inputHeight}px` }"
-            :placeholder="dragging ? '松开以上传图片' : '@引用上下文，/使用技能'"
+            :placeholder="inputPlaceholder"
             @keydown="handleKeydown"
             @input="updateMention"
             @click="updateMention"
@@ -2855,10 +3150,9 @@ onBeforeUnmount(() => {
               停止
             </UiButton>
             <button
-              v-else
               type="submit"
               class="ai-chat__send"
-              title="发送"
+              :title="busy ? '加入队列，上一轮结束后自动发送' : '发送'"
               :disabled="!canSend"
             >
               <ArrowUp :size="15" />
@@ -3894,6 +4188,113 @@ onBeforeUnmount(() => {
   padding: 8px 10px 10px;
 }
 
+/* 消息队列：紧贴在输入框上方，层级低于输入框，不会盖住输入框的候选菜单 */
+.ai-chat__queue {
+  position: relative;
+  z-index: 1;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ai-chat__queue-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px 4px;
+}
+
+.ai-chat__queue-hint {
+  margin-left: auto;
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.ai-chat__queue-list {
+  max-height: 132px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.ai-chat__queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  border-radius: 6px;
+}
+
+.ai-chat__queue-item:hover {
+  background: var(--surface-hover);
+}
+
+.ai-chat__queue-item.is-editing {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.ai-chat__queue-item.is-forced .ai-chat__queue-text {
+  color: var(--accent);
+}
+
+.ai-chat__queue-main {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ai-chat__queue-text {
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__queue-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.ai-chat__queue-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+.ai-chat__queue-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ai-chat__queue-action:hover {
+  background: var(--surface-active);
+  color: var(--text);
+}
+
+.ai-chat__queue-action.is-danger:hover {
+  color: var(--danger);
+}
+
 /* 默认输入与输出区域限制最大宽度并居中，顶栏可切换为全宽延展 */
 .ai-chat:not(.is-wide-content) .ai-chat__body {
   padding-right: max(16px, calc((100% - 760px) / 2));
@@ -3923,6 +4324,7 @@ onBeforeUnmount(() => {
 
 .ai-chat__composer {
   position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);

@@ -1074,7 +1074,8 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
       (!content && attachments.length === 0 && refs.length === 0 && !skill) ||
       isBusy(projectId)
     ) {
-      return
+      // 返回空串表示这一轮根本没发出去（本地正忙或内容为空），调用方（消息队列）据此重试
+      return ''
     }
 
     const key = currentKey(projectId)
@@ -1149,6 +1150,8 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
       ),
       sessionId,
     )
+    // 返回本轮助手消息的本地 ID：消息队列据此确认这一轮真的发出并被记住了
+    return assistantId
   }
 
   /** 重试某轮回答：已落库的轮次走服务端截断重试，未落库的本地失败轮次直接重新发送 */
