@@ -39,6 +39,7 @@ export const DEFAULT_IDE_PREFS: UiPrefs = {
   showAgentTerminals: false,
   chatFontSize: CHAT_FONT_SIZE_DEFAULT,
   toolBlockExpand: 'writes',
+  allowDocsAgentUserDocs: false,
 }
 
 /** 对话字号取整并夹到 11–18：非数字退回默认值 */
@@ -73,6 +74,10 @@ function normalizePrefs(raw: unknown): UiPrefs {
         : DEFAULT_IDE_PREFS.showAgentTerminals,
     chatFontSize: clampChatFontSize(Number(source.chatFontSize)),
     toolBlockExpand: normalizeExpandMode(source.toolBlockExpand),
+    allowDocsAgentUserDocs:
+      typeof source.allowDocsAgentUserDocs === 'boolean'
+        ? source.allowDocsAgentUserDocs
+        : DEFAULT_IDE_PREFS.allowDocsAgentUserDocs,
   }
 }
 

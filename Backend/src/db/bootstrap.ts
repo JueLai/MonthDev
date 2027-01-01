@@ -449,6 +449,53 @@ function ensureDbConnectionProject(): void {
   }
 }
 
+/**
+ * db_connections 从「按项目隔离」回到「全局」：
+ * 把 project_id 非空的历史行归并到全局作用域（project_id = ''）；
+ * 归并后重名的追加 (2)/(3) 后缀，避免撞上 (project_id, name) 唯一约束；幂等（全空时直接返回）。
+ */
+function ensureDbConnectionsGlobal(): void {
+  const table = sqlite
+    .prepare("select name from sqlite_master where type = 'table' and name = 'db_connections'")
+    .get()
+  if (!table) return
+
+  const columns = sqlite.prepare('pragma table_info(db_connections)').all() as Array<{ name: string }>
+  if (!columns.some((column) => column.name === 'project_id')) return
+
+  const scoped = sqlite
+    .prepare("select id, name from db_connections where project_id != '' order by created_at, id")
+    .all() as Array<{ id: string; name: string }>
+  if (!scoped.length) return
+
+  const taken = new Set(
+    (
+      sqlite.prepare("select name from db_connections where project_id = ''").all() as Array<{
+        name: string
+      }>
+    ).map((row) => row.name)
+  )
+  const update = sqlite.prepare('update db_connections set project_id = ?, name = ? where id = ?')
+
+  sqlite.exec('begin')
+  try {
+    for (const row of scoped) {
+      let name = row.name
+      let suffix = 2
+      while (taken.has(name)) {
+        name = `${row.name} (${suffix})`
+        suffix += 1
+      }
+      taken.add(name)
+      update.run('', name, row.id)
+    }
+    sqlite.exec('commit')
+  } catch (error) {
+    sqlite.exec('rollback')
+    throw error
+  }
+}
+
 export function ensureSchema(): void {
   for (const statement of STATEMENTS) sqlite.exec(statement)
   ensureProjectColumns()
@@ -458,4 +505,5 @@ export function ensureSchema(): void {
   ensureAiChatSessionColumns()
   ensureAgentColumns()
   ensureDbConnectionProject()
+  ensureDbConnectionsGlobal()
 }

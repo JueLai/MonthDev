@@ -20,6 +20,8 @@ export const UiPrefsSchema = z.object({
   chatFontSize: z.number().int().min(11).max(18),
   /** 对话里工具卡片（命令 / 读文件 / 写入…）的默认展开策略 */
   toolBlockExpand: z.enum(TOOL_BLOCK_EXPAND_MODES),
+  /** 是否允许文档助手（四月）访问用户文档库（user-docs/… 前缀） */
+  allowDocsAgentUserDocs: z.boolean(),
 })
 
 /** 局部更新：只带要改的字段 */
@@ -36,6 +38,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   showAgentTerminals: false,
   chatFontSize: 13,
   toolBlockExpand: 'writes',
+  allowDocsAgentUserDocs: false,
 }
 
 export interface UiPrefsState {

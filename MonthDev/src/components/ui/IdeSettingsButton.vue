@@ -13,11 +13,6 @@ import { useIdeSettingsStore } from '../../stores/ideSettings'
  * 界面偏好也在这里触发一次全局同步（store 内部去重，重复调用无副作用）。
  */
 
-const props = defineProps<{
-  /** 导航页的顶栏半透明：图标要加不透明的圆角底，否则浮在壁纸上看不清 */
-  solid?: boolean
-}>()
-
 const idePrefs = useIdePrefsStore()
 const ideSettings = useIdeSettingsStore()
 
@@ -28,7 +23,6 @@ onMounted(() => void idePrefs.load())
   <button
     type="button"
     class="ide-settings-button"
-    :class="{ 'is-solid': props.solid }"
     title="IDE 设置"
     aria-label="IDE 设置"
     @click="ideSettings.open('ide')"
@@ -72,19 +66,6 @@ onMounted(() => void idePrefs.load())
 .ide-settings-button:focus-visible {
   outline: 1px solid var(--banner-focus);
   outline-offset: -1px;
-}
-
-.ide-settings-button.is-solid {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--text-muted);
-}
-
-.ide-settings-button.is-solid:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-  color: var(--text);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 
 import { parseBody } from '../lib/validate.js'
@@ -46,73 +46,66 @@ function toNumber(value: string | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-/** 作用域解析：独立连接池返回空串，项目连接返回项目 id。 */
-type ScopeOf = (request: FastifyRequest) => string
+/** 数据库连接全部是全局的（不再按项目隔离），接口统一挂在 /db-connections 下。 */
+export async function databaseRoutes(app: FastifyInstance): Promise<void> {
+  const base = '/db-connections'
 
-function registerConnectionRoutes(
-  app: FastifyInstance,
-  base: string,
-  scopeOf: ScopeOf
-): void {
-  app.get(base, async (request) => service.listConnections(scopeOf(request)))
+  app.get(base, async () => service.listConnections())
 
   app.post(base, async (request, reply) => {
     const body = parseBody(ConnectionPayloadSchema, request.body ?? {})
-    return reply
-      .code(201)
-      .send(service.createConnection(scopeOf(request), body as Record<string, unknown>))
+    return reply.code(201).send(service.createConnection(body as Record<string, unknown>))
   })
 
   app.put(`${base}/:connId`, async (request) => {
     const { connId } = request.params as { connId: string }
     const body = parseBody(ConnectionUpdateSchema, request.body ?? {})
-    return service.updateConnection(scopeOf(request), connId, body as Record<string, unknown>)
+    return service.updateConnection(connId, body as Record<string, unknown>)
   })
 
   app.delete(`${base}/:connId`, async (request, reply) => {
     const { connId } = request.params as { connId: string }
-    service.deleteConnection(scopeOf(request), connId)
+    service.deleteConnection(connId)
     return reply.code(204).send()
   })
 
   app.post(`${base}/:connId/test`, async (request) => {
     const { connId } = request.params as { connId: string }
-    return service.testConnection(scopeOf(request), connId)
+    return service.testConnection(connId)
   })
 
   app.get(`${base}/:connId/info`, async (request) => {
     const { connId } = request.params as { connId: string }
-    return service.connectionInfo(scopeOf(request), connId)
+    return service.connectionInfo(connId)
   })
 
   app.get(`${base}/:connId/tables`, async (request) => {
     const { connId } = request.params as { connId: string }
-    return service.listTables(scopeOf(request), connId)
+    return service.listTables(connId)
   })
 
   app.get(`${base}/:connId/tables/:table/columns`, async (request) => {
     const { connId, table } = request.params as { connId: string; table: string }
     const query = request.query as TableQuery
-    return service.tableColumns(scopeOf(request), connId, table, query.schema ?? null)
+    return service.tableColumns(connId, table, query.schema ?? null)
   })
 
   app.get(`${base}/:connId/tables/:table/indexes`, async (request) => {
     const { connId, table } = request.params as { connId: string; table: string }
     const query = request.query as TableQuery
-    return service.tableIndexes(scopeOf(request), connId, table, query.schema ?? null)
+    return service.tableIndexes(connId, table, query.schema ?? null)
   })
 
   app.get(`${base}/:connId/tables/:table/ddl`, async (request) => {
     const { connId, table } = request.params as { connId: string; table: string }
     const query = request.query as TableQuery
-    return service.tableDdl(scopeOf(request), connId, table, query.schema ?? null)
+    return service.tableDdl(connId, table, query.schema ?? null)
   })
 
   app.get(`${base}/:connId/tables/:table/rows`, async (request) => {
     const { connId, table } = request.params as { connId: string; table: string }
     const query = request.query as TableQuery
     return service.tableRows(
-      scopeOf(request),
       connId,
       table,
       query.schema ?? null,
@@ -125,25 +118,11 @@ function registerConnectionRoutes(
   app.post(`${base}/:connId/query`, async (request) => {
     const { connId } = request.params as { connId: string }
     const body = parseBody(QueryPayloadSchema, request.body ?? {})
-    return service.runQuery(scopeOf(request), connId, body.sql, body.limit ?? null)
+    return service.runQuery(connId, body.sql, body.limit ?? null)
   })
 
   app.get(`${base}/:connId/graph`, async (request) => {
     const { connId } = request.params as { connId: string }
-    return service.schemaGraph(scopeOf(request), connId)
+    return service.schemaGraph(connId)
   })
-}
-
-/**
- * 数据库连接存后端 SQLite，分两种作用域：
- * - /db-connections：工作区的独立连接池，不归属任何项目；
- * - /projects/:projectId/db-connections：归属于某个项目，项目之间互不可见。
- */
-export async function databaseRoutes(app: FastifyInstance): Promise<void> {
-  registerConnectionRoutes(app, '/db-connections', () => '')
-  registerConnectionRoutes(
-    app,
-    '/projects/:projectId/db-connections',
-    (request) => (request.params as { projectId: string }).projectId
-  )
 }

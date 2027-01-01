@@ -20,6 +20,12 @@ export async function docRoutes(app: FastifyInstance): Promise<void> {
     return service.initDocs(projectId, body.repo)
   })
 
+  app.post('/projects/:projectId/docs/migrate', async (request) => {
+    const { projectId } = request.params as { projectId: string }
+    const body = parseBody(RepoSchema, request.body ?? {})
+    return service.migrateDocs(projectId, body.repo)
+  })
+
   app.post('/projects/:projectId/docs/library', async (request, reply) => {
     const { projectId } = request.params as { projectId: string }
     const body = parseBody(CreateLibrarySchema, request.body)

@@ -202,7 +202,9 @@ onMounted(() => {
             <Clock :size="14" />
             最近项目
           </h2>
-          <RouterLink class="nav-section__link" :to="{ name: 'workspace' }">查看全部</RouterLink>
+          <button type="button" class="nav-section__link" @click="workspace.openProjectManager()">
+            查看全部
+          </button>
         </header>
 
         <div v-if="workspace.loading && !workspace.projects.length" class="nav-empty">加载中…</div>
@@ -210,7 +212,9 @@ onMounted(() => {
           {{ workspace.error }}
           <button type="button" class="nav-empty__retry" @click="workspace.loadProjects()">重试</button>
         </div>
-        <div v-else-if="!recentProjects.length" class="nav-empty">还没有项目，去「项目」页新建一个吧</div>
+        <div v-else-if="!recentProjects.length" class="nav-empty">
+          还没有项目，点顶部的项目名可以新建一个
+        </div>
         <div v-else class="nav-recent">
           <div v-for="project in recentProjects" :key="project.id" class="nav-recent__card">
             <RouterLink
@@ -445,8 +449,10 @@ onMounted(() => {
   border-radius: 8px;
   background: var(--glass-bg);
   color: var(--text-muted);
+  font-family: inherit;
   font-size: 12px;
   text-decoration: none;
+  cursor: pointer;
   -webkit-backdrop-filter: blur(10px) saturate(1.3);
   backdrop-filter: blur(10px) saturate(1.3);
   transition:

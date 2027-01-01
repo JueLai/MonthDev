@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronRight, X } from 'lucide-vue-next'
 import UiSearch from '../ui/UiSearch.vue'
 import UiSelect from '../ui/UiSelect.vue'
 import UiAvatar from '../ui/UiAvatar.vue'
-import UiButton from '../ui/UiButton.vue'
 import { fetchCommit, type CommitDetail, type GitCommit } from '../../api/git'
 import { formatRelativeTime } from '../../utils/time'
 import { renderMarkdown } from '../../utils/markdown'
@@ -53,6 +52,7 @@ const hoverDetail = ref<CommitDetail | null>(null)
 const hoverLoading = ref(false)
 const detailCache = new Map<string, CommitDetail>()
 const rootRef = ref<HTMLElement | null>(null)
+const listRef = ref<HTMLElement | null>(null)
 let hoverTimer: ReturnType<typeof setTimeout> | undefined
 let hideTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -124,6 +124,36 @@ function hideTip() {
   hoverDetail.value = null
   hoverLoading.value = false
 }
+
+/** 距底部多少像素内视为「触底」 */
+const LOAD_MORE_THRESHOLD = 120
+/** 上一次自动补页时的条数，用来避免后端返回空页时死循环 */
+let lastAutoFillLength = -1
+
+/** 滑到底部时自动加载下一页 */
+function maybeLoadMore() {
+  if (!props.hasMore || props.loading) return
+  const el = listRef.value
+  if (!el) return
+  if (el.scrollHeight - el.scrollTop - el.clientHeight > LOAD_MORE_THRESHOLD) return
+  lastAutoFillLength = props.commits.length
+  emit('load-more')
+}
+
+function onListScroll() {
+  hideTip()
+  maybeLoadMore()
+}
+
+// 一页内容不足满一屏时没法滚动，自动再补一页；条数没变就停，避开空页死循环
+watch(
+  () => [props.commits.length, props.hasMore, props.loading] as const,
+  ([length, hasMore, loading]) => {
+    if (!hasMore || loading) return
+    if (length === lastAutoFillLength) return
+    void nextTick(maybeLoadMore)
+  },
+)
 
 watch(keyword, (value) => {
   if (timer) clearTimeout(timer)
@@ -220,7 +250,12 @@ function cleanRefs(refs: string[]) {
       </div>
     </header>
 
-    <div class="commits__list" @scroll="hideTip" @pointerleave="scheduleHide">
+    <div
+      ref="listRef"
+      class="commits__list"
+      @scroll="onListScroll"
+      @pointerleave="scheduleHide"
+    >
       <template v-if="loading && !commits.length">
         <div v-for="index in 6" :key="index" class="commit-skeleton">
           <span class="commit-skeleton__sha" />
@@ -284,12 +319,6 @@ function cleanRefs(refs: string[]) {
         </span>
         <ChevronRight class="commit__arrow" :size="14" />
       </button>
-    </div>
-
-    <div v-if="hasMore" class="commits__more">
-      <UiButton size="sm" :loading="loading" @click="emit('load-more')">
-        加载更多
-      </UiButton>
     </div>
 
     <Teleport to="body">
@@ -588,14 +617,6 @@ function cleanRefs(refs: string[]) {
 
 .commit:hover .commit__arrow {
   color: var(--text-muted);
-}
-
-.commits__more {
-  display: flex;
-  justify-content: center;
-  flex-shrink: 0;
-  padding: 8px 0 10px;
-  border-top: 1px solid var(--border);
 }
 
 .commit-skeleton {

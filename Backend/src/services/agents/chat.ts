@@ -65,6 +65,8 @@ import { buildSkillContext } from '../skills/context.js'
 import { getSkill, listSkillCatalog } from '../skills/loader.js'
 import { getSkillPrefs } from '../skills/prefs.js'
 import { writeRoots as docsWriteRoots } from '../docs.js'
+import { getUiPrefs } from '../settings/uiPrefs.js'
+import { USER_DOCS_PREFIX } from './toolsWorkspace.js'
 import { getAgentBySlug, defaultPermissions, maxStepsOf, type AgentConfig, type AgentPermissions } from './registry.js'
 import { normalizeChatScope } from './scopes.js'
 
@@ -815,8 +817,12 @@ async function runChat(options: TurnOptions): Promise<Dict> {
   const agent = getAgentBySlug(
     docsScope ? 'april' : apiTestScope ? 'august' : 'july'
   )
-  // 文档页与接口测试页的写入都只限文档目录（接口测试 Agent 的接口文档也写在 docs/ 下）
+  // 文档页与接口测试页的写入都只限文档目录（接口测试 Agent 的接口文档也写在 md-docs/ 下）
   const permissionScopes = scope === 'code' ? [] : await docsWriteRoots(projectId)
+  // 「允许四月访问用户文档」：只有文档 scope 且开关打开时才给用户文档库根（user-docs/ 前缀）
+  const allowUserDocs = docsScope && getUiPrefs().prefs.allowDocsAgentUserDocs
+  if (allowUserDocs) permissionScopes.push(USER_DOCS_PREFIX)
+  const userDocsRoot = allowUserDocs ? settings.docsWorkspaceDir : undefined
   const permissions = scope === 'code' ? null : docsPermissions(agent, permissionScopes)
 
   const requestedMode = String(payload.mode ?? 'agent')
@@ -1158,6 +1164,7 @@ async function runChat(options: TurnOptions): Promise<Dict> {
           ...(permissions ? { permissions } : {}),
           checkpoint: { sessionId, messageId: turn.userMessageId },
           readonly_terminal: true,
+          ...(userDocsRoot ? { user_docs_root: userDocsRoot } : {}),
           turn_payload: {
             mode,
             approval_mode: currentApprovalMode(),

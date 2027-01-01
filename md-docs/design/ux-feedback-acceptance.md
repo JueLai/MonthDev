@@ -1,6 +1,6 @@
 # UX 反馈方案 2 / 3 手测验收清单
 
-> 配套 `docs/design/ux-feedback-plan.md`。方案 1（IDE 配置）与方案 4（命令退出策略与停止）已有自检探针
+> 配套 `md-docs/design/ux-feedback-plan.md`。方案 1（IDE 配置）与方案 4（命令退出策略与停止）已有自检探针
 > （`scripts/selfcheck/ui-prefs.mjs`、`scripts/selfcheck/terminal-stop.mjs`）自动断言；方案 2（统一右键菜单）与
 > 方案 3（执行中的指令可见）的可见行为依赖真实交互与真实模型输出，影子实例里断言不了，只能手测。
 > 用法：逐条勾选；发现不符就在那条后面记现象。终端 / 菜单类条目建议先在终端 AI 里把终端跑起来（`powershell`），

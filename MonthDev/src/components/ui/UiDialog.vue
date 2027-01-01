@@ -8,7 +8,10 @@ const props = withDefaults(
     visible: boolean
     title: string
     icon?: Component
-    width?: number
+    /** 宽度：数字按 px，字符串原样用（如 '70vw'） */
+    width?: number | string
+    /** 高度：同上；给了高度就是固定高度弹窗（内容区自己滚，底部按钮贴底） */
+    height?: number | string
     closeOnMask?: boolean
     /** 透明无内边距容器：不渲染默认头部与底部操作区，由内容自行布局 */
     plain?: boolean
@@ -22,13 +25,26 @@ const props = withDefaults(
   },
 )
 
+/** 数字当 px，字符串（vw / % / calc）原样传 */
+function sizeValue(value: number | string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  return typeof value === 'number' ? `${value}px` : value
+}
+
 const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
 }>()
 
 const panel = ref<HTMLElement | null>(null)
+const maskEl = ref<HTMLElement | null>(null)
 let previousActive: HTMLElement | null = null
 let maskPressed = false
+
+/** 多层弹窗叠开时（如项目管理弹窗 + 删除确认），只有最上层那个响应 Esc */
+function isTopmost(): boolean {
+  const masks = document.querySelectorAll('.ui-dialog-mask')
+  return masks.length > 0 && masks[masks.length - 1] === maskEl.value
+}
 
 async function close() {
   if (!props.closeOnMask) return
@@ -60,7 +76,7 @@ function handleKeydown(event: KeyboardEvent) {
   if (!props.visible) return
 
   if (event.key === 'Escape') {
-    if (props.closeOnMask) close()
+    if (props.closeOnMask && isTopmost()) close()
     return
   }
 
@@ -105,6 +121,7 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div
       v-if="visible"
+      ref="maskEl"
       class="ui-dialog-mask"
       @mousedown="onMaskMousedown"
       @mouseup="onMaskMouseup"
@@ -112,11 +129,11 @@ onBeforeUnmount(() => {
       <div
         ref="panel"
         class="ui-dialog"
-        :class="{ 'is-plain': plain }"
+        :class="{ 'is-plain': plain, 'is-fixed-height': Boolean(height) }"
         role="dialog"
         aria-modal="true"
         :aria-label="title"
-        :style="{ width: `${width}px` }"
+        :style="{ width: sizeValue(width), height: sizeValue(height) }"
       >
         <div v-if="!plain" class="ui-dialog__header">
           <div class="ui-dialog__heading">
@@ -136,7 +153,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <slot />
-        <div v-if="!plain" class="ui-dialog__actions">
+        <div v-if="!plain && $slots.actions" class="ui-dialog__actions">
           <slot name="actions" />
         </div>
       </div>
@@ -178,6 +195,23 @@ onBeforeUnmount(() => {
   border-radius: 0;
   background: transparent;
   box-shadow: none;
+}
+
+/* 固定高度弹窗：头 / 内容 / 按钮三段式，只有内容区滚动，底部按钮始终贴底 */
+.ui-dialog.is-fixed-height {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ui-dialog.is-fixed-height > :not(.ui-dialog__header):not(.ui-dialog__actions) {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ui-dialog.is-fixed-height .ui-dialog__actions {
+  flex-shrink: 0;
 }
 
 .ui-dialog__header {

@@ -12,6 +12,13 @@ import { ToolError } from './toolError.js'
 import type { ToolContext } from './tools.js'
 
 export const IGNORED_DIRS = new Set([...settings.ignoredDirs, '.git'])
+
+/**
+ * 用户文档库的保留路径前缀：`user-docs/…` 代表本地用户文档库（数据目录下的隐藏项目），
+ * 不在项目根目录内。只对开启了「允许四月访问用户文档」的文档 scope 生效，
+ * 其他 Agent 的 ToolContext 没有 user_docs_root，碰到这个前缀直接拒绝。
+ */
+export const USER_DOCS_PREFIX = 'user-docs'
 const SENSITIVE_NAMES = new Set([
   '.env',
   '.netrc',
@@ -46,6 +53,42 @@ export function relativePath(root: string, target: string): string {
   if (resolved === base) return ''
   if (!resolved.startsWith(base + path.sep)) return path.basename(target)
   return resolved.slice(base.length + 1).replace(/\\/g, '/')
+}
+
+/** 把工具参数里的路径解析成绝对路径：普通路径在项目根内，`user-docs/…` 映射到用户文档库根。 */
+export function resolveToolPath(
+  root: string,
+  userDocsRoot: string | undefined,
+  relative: string
+): string {
+  const raw = clean(relative)
+  if (raw === USER_DOCS_PREFIX || raw.startsWith(`${USER_DOCS_PREFIX}/`)) {
+    if (!userDocsRoot) {
+      throw new ToolError(
+        `${USER_DOCS_PREFIX}/… 是用户文档库路径，当前对话没有访问权限（需要用户在文档树里打开「允许四月访问用户文档」）。这是权限策略，请勿重试`
+      )
+    }
+    const rest = raw.slice(USER_DOCS_PREFIX.length).replace(/^\/+/, '')
+    return resolvePath(userDocsRoot, rest || '.')
+  }
+  return resolvePath(root, relative)
+}
+
+/** 工具输出展示用的相对路径：用户文档库内的目标带上 `user-docs/` 前缀。 */
+export function logicalPath(
+  root: string,
+  userDocsRoot: string | undefined,
+  target: string
+): string {
+  if (userDocsRoot) {
+    const base = path.resolve(userDocsRoot)
+    const resolved = path.resolve(target)
+    if (resolved === base) return USER_DOCS_PREFIX
+    if (resolved.startsWith(base + path.sep)) {
+      return `${USER_DOCS_PREFIX}/${resolved.slice(base.length + 1).replace(/\\/g, '/')}`
+    }
+  }
+  return relativePath(root, target)
 }
 
 export function isSensitive(target: string): boolean {

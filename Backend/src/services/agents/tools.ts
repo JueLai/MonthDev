@@ -55,9 +55,11 @@ import {
   IGNORED_DIRS,
   isBinary,
   isSensitive,
+  logicalPath,
   readText,
   relativePath,
   resolvePath,
+  resolveToolPath,
   walkFiles,
 } from './toolsWorkspace.js'
 
@@ -282,7 +284,7 @@ export function normalizeQuestions(raw: unknown): AskUserQuestionInput[] {
  * 属于项目治理策略（不是审批），因此不走审批流程，理由写进 tool 错误里让模型放弃重试。
  */
 function assertFileWritable(ctx: ToolContext, target: string, action: '写入' | '删除'): void {
-  const result = checkFileWrite(ctx.project_id, relativePath(ctx.root, target))
+  const result = checkFileWrite(ctx.project_id, logicalPath(ctx.root, ctx.user_docs_root, target))
   if (!result.denied) return
   throw new ToolError(
     `${action}被文件保护策略拒绝：${result.reason}。这是项目/全局安全策略，请勿重试；` +
@@ -353,7 +355,7 @@ function assertAgentWritable(ctx: ToolContext, target: string, action: '写入' 
   }
   const roots = permissions.write_paths.map(normalizeWriteRoot)
   if (roots.length === 0 || roots.includes('')) return
-  const relative = relativePath(ctx.root, target).replace(/\\/g, '/')
+  const relative = logicalPath(ctx.root, ctx.user_docs_root, target).replace(/\\/g, '/')
   if (relative.startsWith('..')) {
     throw new ToolError(`只能${action}工作区内的文件`)
   }
@@ -387,6 +389,11 @@ export interface ToolContext {
   readonly_terminal?: boolean
   /** 代码页对话本轮参数：restart_backend 靠它在重启后复现同样的对话上下文 */
   turn_payload?: Record<string, string>
+  /**
+   * 用户文档库根（仅文档 scope 且用户打开了「允许四月访问用户文档」时才给）：
+   * 有它才能用 `user-docs/…` 前缀读写用户文档库；其他 Agent 不传。
+   */
+  user_docs_root?: string
   acceptance: Dict[]
   changed_files: Set<string>
   decisions: Dict[]
@@ -408,6 +415,7 @@ export function createToolContext(init: {
   checkpoint?: { sessionId: string; messageId: string }
   readonly_terminal?: boolean
   turn_payload?: Record<string, string>
+  user_docs_root?: string
   acceptance?: Dict[]
   changed_files?: Set<string>
   decisions?: Dict[]
@@ -423,6 +431,7 @@ export function createToolContext(init: {
     checkpoint: init.checkpoint,
     readonly_terminal: init.readonly_terminal,
     turn_payload: init.turn_payload,
+    user_docs_root: init.user_docs_root,
     acceptance: init.acceptance ?? [],
     changed_files: init.changed_files ?? new Set<string>(),
     decisions: init.decisions ?? [],
@@ -468,6 +477,16 @@ function errorOutcome(name: string, message: string): ToolOutcome {
   })
 }
 
+/** 工具参数路径 → 绝对路径：`user-docs/…` 映射到用户文档库根（未授权时直接报错） */
+function toolTarget(ctx: ToolContext, relative: string): string {
+  return resolveToolPath(ctx.root, ctx.user_docs_root, relative)
+}
+
+/** 工具输出展示用的相对路径：用户文档库内的目标带上 `user-docs/` 前缀 */
+function toolLabel(ctx: ToolContext, target: string): string {
+  return logicalPath(ctx.root, ctx.user_docs_root, target)
+}
+
 export async function executeTool(
   name: string,
   args: Dict,
@@ -484,7 +503,7 @@ export async function executeTool(
     if (apiTestOutcome) return apiTestOutcome
 
     if (name === 'list_files') {
-      const target = resolvePath(ctx.root, String(args.path ?? '.') || '.')
+      const target = toolTarget(ctx, String(args.path ?? '.') || '.')
       if (!statSync(target, { throwIfNoEntry: false })?.isDirectory()) {
         throw new ToolError('目录不存在')
       }
@@ -527,11 +546,11 @@ export async function executeTool(
           if (entry.isDirectory()) {
             if (IGNORED_DIRS.has(entry.name)) continue
             if (selfProject && atProjectRoot && SELF_IGNORED_DIRS.includes(entry.name)) continue
-            lines.push(`${relativePath(ctx.root, child)}/`)
+            lines.push(`${toolLabel(ctx, child)}/`)
             if (level + 1 <= depth) pending.push({ abs: child, level: level + 1 })
           } else {
             if (isSensitive(child)) continue
-            lines.push(relativePath(ctx.root, child))
+            lines.push(toolLabel(ctx, child))
           }
         }
       }
@@ -543,13 +562,13 @@ export async function executeTool(
       while (pending.length > 0) {
         const next = pending.shift()!
         if (lines.length >= LIMIT) {
-          skipped.push(`${relativePath(ctx.root, next.abs)}/`)
+          skipped.push(`${toolLabel(ctx, next.abs)}/`)
           continue
         }
         listDir(next.abs, next.level, LIMIT)
       }
 
-      const relative = relativePath(ctx.root, target) || '.'
+      const relative = toolLabel(ctx, target) || '.'
       const hints: string[] = []
       if (truncated) hints.push('输出已达行数上限，部分条目未列出，可按 path 逐个目录查看')
       if (skipped.length) {
@@ -573,10 +592,10 @@ export async function executeTool(
     }
 
     if (name === 'read_file') {
-      const target = resolvePath(ctx.root, String(args.path ?? ''))
+      const target = toolTarget(ctx, String(args.path ?? ''))
       const content = readText(target)
       const lines = splitLines(content)
-      const relative = relativePath(ctx.root, target)
+      const relative = toolLabel(ctx, target)
       const total = lines.length
       if (total === 0) {
         return toolOutcome({
@@ -651,7 +670,7 @@ export async function executeTool(
       } catch (error) {
         throw new ToolError(`正则表达式无效：${(error as Error).message}`)
       }
-      const start = resolvePath(ctx.root, String(args.path ?? '.') || '.')
+      const start = toolTarget(ctx, String(args.path ?? '.') || '.')
       const startInfo = statSync(start, { throwIfNoEntry: false })
       if (!startInfo) {
         throw new ToolError(`搜索路径不存在：${String(args.path ?? '')}（可先用 list_files 查看目录结构）`)
@@ -675,7 +694,7 @@ export async function executeTool(
       for (const file of files) {
         if (matcher) {
           const name = path.basename(file)
-          const relative = relativePath(ctx.root, file)
+          const relative = toolLabel(ctx, file)
           if (!matcher.test(name) && !matcher.test(relative)) continue
         }
         const info = statSync(file, { throwIfNoEntry: false })
@@ -687,7 +706,7 @@ export async function executeTool(
           continue
         }
         const lines = splitLines(text)
-        const relative = relativePath(ctx.root, file)
+        const relative = toolLabel(ctx, file)
         for (let index = 0; index < lines.length; index += 1) {
           const line = lines[index] as string
           if (!regex.test(line)) continue
@@ -736,7 +755,7 @@ export async function executeTool(
     }
 
     if (name === 'write_file') {
-      const target = resolvePath(ctx.root, String(args.path ?? ''))
+      const target = toolTarget(ctx, String(args.path ?? ''))
       if (target === path.resolve(ctx.root)) throw new ToolError('不能写入工作区根目录')
       if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止写入')
       assertFileWritable(ctx, target, '写入')
@@ -749,7 +768,7 @@ export async function executeTool(
       checkpointBeforeWrite(ctx, target)
       mkdirSync(path.dirname(target), { recursive: true })
       writeFileSync(target, content, 'utf8')
-      const relative = relativePath(ctx.root, target)
+      const relative = toolLabel(ctx, target)
       ctx.changed_files.add(relative)
       const { diff, additions, deletions } = buildDiff(old, content, relative)
       return toolOutcome({
@@ -762,7 +781,7 @@ export async function executeTool(
     }
 
     if (name === 'apply_patch') {
-      const target = resolvePath(ctx.root, String(args.path ?? ''))
+      const target = toolTarget(ctx, String(args.path ?? ''))
       if (isSensitive(target)) throw new ToolError('该文件被标记为敏感文件，禁止写入')
       assertFileWritable(ctx, target, '写入')
       assertAgentWritable(ctx, target, '写入')
@@ -793,7 +812,7 @@ export async function executeTool(
 
       checkpointBeforeWrite(ctx, target)
       writeFileSync(target, content, 'utf8')
-      const relative = relativePath(ctx.root, target)
+      const relative = toolLabel(ctx, target)
       ctx.changed_files.add(relative)
       const { diff, additions, deletions } = buildDiff(old, content, relative)
       return toolOutcome({
@@ -812,7 +831,7 @@ export async function executeTool(
     }
 
     if (name === 'delete_file') {
-      const target = resolvePath(ctx.root, String(args.path ?? ''))
+      const target = toolTarget(ctx, String(args.path ?? ''))
       if (target === path.resolve(ctx.root) || !statSync(target, { throwIfNoEntry: false })?.isFile()) {
         throw new ToolError('只能删除单个文件')
       }
@@ -820,7 +839,7 @@ export async function executeTool(
       assertFileWritable(ctx, target, '删除')
       assertAgentWritable(ctx, target, '删除')
       const old = readText(target)
-      const relative = relativePath(ctx.root, target)
+      const relative = toolLabel(ctx, target)
       checkpointBeforeWrite(ctx, target)
       unlinkSync(target)
       ctx.changed_files.add(relative)

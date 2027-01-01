@@ -81,58 +81,16 @@ const activeRemote = computed(() => {
 const activity = ref<{ date: string; count: number }[]>([])
 const ignoreMounted = ref(false)
 
-const MIN_INSPECTOR_WIDTH = 300
-const MAX_INSPECTOR_WIDTH = 760
-const INSPECTOR_STORAGE_KEY = 'monthdev:git-inspector-width'
+/** 右侧卡片固定宽度（不再支持拖拽调整） */
+const INSPECTOR_WIDTH = 400
 
-function clampInspectorWidth(value: number) {
-  const limit = Math.max(
-    MIN_INSPECTOR_WIDTH,
-    Math.min(MAX_INSPECTOR_WIDTH, window.innerWidth - 360),
-  )
-  return Math.min(limit, Math.max(MIN_INSPECTOR_WIDTH, value))
-}
+/** 容器宽度：弹窗里空间有限，窄到一定程度就退化成上下堆叠（不靠视口断点，因为弹窗不是全宽） */
+const rootRef = ref<HTMLElement | null>(null)
+const containerWidth = ref(0)
+let rootObserver: ResizeObserver | null = null
 
-const inspectorWidth = ref(
-  clampInspectorWidth(Number(localStorage.getItem(INSPECTOR_STORAGE_KEY)) || 380),
-)
-
-watch(inspectorWidth, (value) => {
-  localStorage.setItem(INSPECTOR_STORAGE_KEY, String(value))
-})
-
-function startResize(event: PointerEvent) {
-  if (event.button !== 0) return
-  event.preventDefault()
-
-  const startX = event.clientX
-  const startWidth = inspectorWidth.value
-  document.body.classList.add('is-resizing')
-
-  function handleMove(moveEvent: PointerEvent) {
-    inspectorWidth.value = clampInspectorWidth(startWidth - (moveEvent.clientX - startX))
-  }
-
-  function stopResize() {
-    window.removeEventListener('pointermove', handleMove)
-    window.removeEventListener('pointerup', stopResize)
-    document.body.classList.remove('is-resizing')
-  }
-
-  window.addEventListener('pointermove', handleMove)
-  window.addEventListener('pointerup', stopResize)
-}
-
-function handleResizeKey(event: KeyboardEvent) {
-  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-  event.preventDefault()
-  const delta = event.key === 'ArrowLeft' ? 16 : -16
-  inspectorWidth.value = clampInspectorWidth(inspectorWidth.value + delta)
-}
-
-function handleWindowResize() {
-  inspectorWidth.value = clampInspectorWidth(inspectorWidth.value)
-}
+/** 400px 固定右栏 + 300px 最小列表栏 + 间距/内边距，装不下时就切成上下堆叠 */
+const compact = computed(() => containerWidth.value > 0 && containerWidth.value < 760)
 
 watch(tab, (value) => {
   if (value === 'ignore') ignoreMounted.value = true
@@ -147,9 +105,9 @@ function toIso(day: Date) {
 const MINI_CELL = 5
 const MINI_GAP = 2
 
-/** 右侧卡片宽度变化时，热力图按可用宽度决定展示多少周，保证不溢出。 */
+/** 右侧卡片宽度固定，热力图按它的可用宽度决定展示多少周，保证不溢出。 */
 const heatmapWeeks = computed(() => {
-  const usable = Math.max(0, inspectorWidth.value - 4)
+  const usable = Math.max(0, INSPECTOR_WIDTH - 4)
   const count = Math.floor((usable + MINI_GAP) / (MINI_CELL + MINI_GAP))
   return Math.max(16, Math.min(52, count))
 })
@@ -290,14 +248,22 @@ function pollVersion() {
 }
 
 onMounted(() => {
-  window.addEventListener('resize', handleWindowResize)
+  if (rootRef.value && typeof ResizeObserver !== 'undefined') {
+    rootObserver = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0
+      if (!width || width === containerWidth.value) return
+      containerWidth.value = width
+    })
+    rootObserver.observe(rootRef.value)
+  }
   load(props.projectId)
   void loadGiteaInstances()
   pollTimer = window.setInterval(pollVersion, POLL_INTERVAL)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', handleWindowResize)
+  rootObserver?.disconnect()
+  rootObserver = null
   if (pollTimer !== undefined) window.clearInterval(pollTimer)
 })
 
@@ -399,7 +365,12 @@ function openChange(change: GitChange) {
 </script>
 
 <template>
-  <div class="versions" :style="{ '--inspector-width': `${inspectorWidth}px` }">
+  <div
+    ref="rootRef"
+    class="versions"
+    :class="{ 'is-compact': compact }"
+    :style="{ '--inspector-width': `${INSPECTOR_WIDTH}px` }"
+  >
     <div v-if="!projectId" class="versions__placeholder">
       <GitBranch :size="22" />
       <p>请先选择项目</p>
@@ -515,19 +486,6 @@ function openChange(change: GitChange) {
             @select="openChange"
           />
         </div>
-
-        <div
-          class="versions__splitter"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="调整右侧卡片宽度"
-          :aria-valuemin="MIN_INSPECTOR_WIDTH"
-          :aria-valuemax="MAX_INSPECTOR_WIDTH"
-          :aria-valuenow="inspectorWidth"
-          tabindex="0"
-          @pointerdown.prevent="startResize"
-          @keydown="handleResizeKey"
-        />
 
         <section class="inspector">
           <header class="inspector__tabs" role="tablist" aria-label="仓库详情">
@@ -900,37 +858,8 @@ function openChange(change: GitChange) {
 .versions__body {
   display: flex;
   flex: 1;
-  gap: 0;
+  gap: 12px;
   min-height: 0;
-}
-
-.versions__splitter {
-  position: relative;
-  flex-shrink: 0;
-  width: 12px;
-  cursor: col-resize;
-  touch-action: none;
-}
-
-.versions__splitter::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 5px;
-  width: 1px;
-  background: transparent;
-  transition: background-color 120ms ease;
-}
-
-.versions__splitter:hover::after,
-.versions__splitter:focus-visible::after,
-body.is-resizing .versions__splitter::after {
-  background: var(--accent);
-}
-
-.versions__splitter:focus-visible {
-  outline: none;
 }
 
 .versions__changes {
@@ -947,8 +876,8 @@ body.is-resizing .versions__splitter::after {
 .inspector {
   display: flex;
   flex-direction: column;
-  flex: 0 0 var(--inspector-width, 380px);
-  width: var(--inspector-width, 380px);
+  flex: 0 0 var(--inspector-width, 400px);
+  width: var(--inspector-width, 400px);
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -1113,6 +1042,45 @@ body.is-resizing .versions__splitter::after {
   margin: 0;
 }
 
+/* ---------------------------------------------------------------- 窄容器（抽屉里） */
+
+/* 与下方视口断点同一套规则，但看的是容器宽度：抽屉不是全宽，不能靠 @media */
+.versions.is-compact {
+  overflow-y: auto;
+}
+
+.versions.is-compact .repo-bar {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.versions.is-compact .repo-bar__list {
+  flex-basis: 100%;
+}
+
+.versions.is-compact .repo-bar__side {
+  margin-left: auto;
+}
+
+.versions.is-compact .versions__body {
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.versions.is-compact .versions__changes {
+  flex: none;
+  height: 340px;
+  min-width: 0;
+}
+
+.versions.is-compact .inspector {
+  flex: none;
+  width: 100%;
+  height: 400px;
+  min-width: 0;
+}
+
 /* ---------------------------------------------------------------- 响应式 */
 
 @media (max-width: 920px) {
@@ -1137,10 +1105,6 @@ body.is-resizing .versions__splitter::after {
     flex-direction: column;
     gap: 12px;
     min-height: 0;
-  }
-
-  .versions__splitter {
-    display: none;
   }
 
   .versions__changes {

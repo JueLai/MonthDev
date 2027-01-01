@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ChevronRight, Folder, FolderGit2, FolderOpen } from 'lucide-vue-next'
+import { ChevronRight, Folder, FolderOpen } from 'lucide-vue-next'
 import { useEditorStore } from '../../stores/editor'
-import { categoryLabel } from '../../utils/docs'
+import { categoryLabel, DOC_ROOT, LEGACY_DOC_ROOT } from '../../utils/docs'
+import { useToastStore } from '../../stores/toast'
 import FileTypeIcon from '../editor/FileTypeIcon.vue'
 import TreeInlineInput from '../editor/TreeInlineInput.vue'
 import type { FileNode } from '../../types/editor'
@@ -31,6 +32,17 @@ defineEmits<{
 }>()
 
 const store = useEditorStore()
+const toast = useToastStore()
+
+/** 迁移旧 docs/ 目录：先确认再调接口，成功后树会自动刷新 */
+async function migrate(repo: string) {
+  const ok = window.confirm(
+    `把旧的 ${LEGACY_DOC_ROOT}/ 目录重命名为 ${DOC_ROOT}/？\n${DOC_ROOT}/ 目前不存在，迁移后目录内容不变。`,
+  )
+  if (!ok) return
+  const done = await store.migrateDocsRepo(repo)
+  if (done) toast.success('文档目录已迁移')
+}
 
 const entry = computed(() => store.entryDialog)
 const createState = computed(() => {
@@ -51,8 +63,6 @@ function displayName(node: FileNode, depth: number) {
 
 interface TreeGroup {
   key: string
-  /** 分组标题；空串表示不分组、直接渲染 */
-  label: string
   nodes: FileNode[]
 }
 
@@ -63,12 +73,12 @@ function inDocsRoot(path: string, docsRoot: string) {
 }
 
 /**
- * 仓库节点的子项分组：仓库根的 README 与文档根目录下的内容原本混在同一层，
- * 同时看到多个同名 README 时分不清层级，这里按路径分开并加分组标题。
+ * 仓库节点的子项分组：仓库根的文件（README 等）排在前面，文档根目录下的内容跟在后面。
+ * 不再显示「根目录 / 文档目录」分组标题，只保留先后顺序。
  */
 const groups = computed<TreeGroup[]>(() => {
   const repo = props.repo
-  const all: TreeGroup[] = [{ key: 'all', label: '', nodes: props.nodes }]
+  const all: TreeGroup[] = [{ key: 'all', nodes: props.nodes }]
   if (!repo || repo.kind !== 'repo') return all
 
   const docsRoot = repo.docsRoot ?? ''
@@ -77,14 +87,9 @@ const groups = computed<TreeGroup[]>(() => {
   // 只有一类时不必分组（例如文档库、仓库根没有 README）
   if (!rootNodes.length || !docNodes.length) return all
 
-  const repoPath = repo.repoPath ?? ''
-  const prefix = repoPath ? `${repoPath}/` : ''
-  const docsLabel =
-    prefix && docsRoot.startsWith(prefix) ? docsRoot.slice(prefix.length) : docsRoot
-
   return [
-    { key: 'root', label: '根目录', nodes: rootNodes },
-    { key: 'docs', label: docsLabel ? `文档目录 ${docsLabel}` : '文档目录', nodes: docNodes },
+    { key: 'root', nodes: rootNodes },
+    { key: 'docs', nodes: docNodes },
   ]
 })
 
@@ -124,29 +129,15 @@ function rowStyle(depth: number) {
     </li>
 
     <template v-for="group in groups" :key="group.key">
-      <li v-if="group.label" class="docs-tree__group" :style="rowStyle(depth)">
-        {{ group.label }}
-      </li>
-
       <li v-for="node in group.nodes" :key="node.path">
         <div v-if="node.kind === 'repo'" class="docs-tree__repo" :style="rowStyle(depth)">
+          <!-- 仓库根节点永远展开，不可收起 -->
           <button
             type="button"
-            class="docs-tree__item docs-tree__item--repo"
-            @click="store.toggleDocsExpanded(node.path)"
+            class="docs-tree__item docs-tree__item--repo docs-tree__item--static"
             @contextmenu.stop.prevent="store.openTreeMenu($event, node.path)"
           >
-            <ChevronRight
-              class="docs-tree__chevron"
-              :class="{ 'is-open': store.docsExpandedPaths.has(node.path) }"
-              :size="13"
-            />
-            <FolderOpen
-              v-if="store.docsExpandedPaths.has(node.path)"
-              class="docs-tree__folder"
-              :size="15"
-            />
-            <FolderGit2 v-else class="docs-tree__folder" :size="15" />
+            <FolderOpen class="docs-tree__folder" :size="15" />
             <span class="docs-tree__name">{{ node.name }}</span>
             <span v-if="node.library" class="docs-tree__badge">项目</span>
           </button>
@@ -221,8 +212,31 @@ function rowStyle(depth: number) {
           <span class="docs-tree__name">{{ node.name }}</span>
         </button>
 
+        <!-- 旧 docs/ 目录：不自动改用户文件，只在仓库节点下给一个迁移入口 -->
+        <div
+          v-if="node.kind === 'repo' && node.legacyMovable"
+          class="docs-tree__legacy"
+          :style="rowStyle(depth + 1)"
+        >
+          <span class="docs-tree__legacy-text" :title="node.legacyRoot">
+            旧 {{ LEGACY_DOC_ROOT }}/ 目录可以迁移成 {{ DOC_ROOT }}/
+          </span>
+          <button
+            type="button"
+            class="docs-tree__init"
+            :disabled="store.docsMigrating"
+            @click="migrate(node.repoPath ?? '')"
+          >
+            {{ store.docsMigrating ? '迁移中…' : '迁移' }}
+          </button>
+        </div>
+
         <DocsTree
-          v-if="node.type === 'directory' && store.docsExpandedPaths.has(node.path) && node.children"
+          v-if="
+            node.type === 'directory' &&
+            (node.kind === 'repo' || store.docsExpandedPaths.has(node.path)) &&
+            node.children
+          "
           :nodes="node.children"
           :depth="depth + 1"
           :parent-path="node.path"
@@ -244,22 +258,31 @@ function rowStyle(depth: number) {
   padding: 0;
 }
 
-/* 分组标题：仓库根目录与文档目录分开显示，避免同名 README 混在一起 */
-.docs-tree__group {
-  padding: 6px 8px 2px;
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  line-height: 1.4;
-  user-select: none;
-}
-
 .docs-tree__repo {
   display: flex;
   align-items: center;
   gap: 4px;
   padding-right: 8px;
+}
+
+/* 旧 docs/ 迁移提示行：文字 + 迁移按钮 */
+.docs-tree__legacy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 8px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.docs-tree__legacy-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-subtle);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .docs-tree__repo .docs-tree__item {
@@ -287,6 +310,15 @@ function rowStyle(depth: number) {
 
 .docs-tree__item--repo {
   font-weight: 500;
+}
+
+/* 仓库根节点固定展开：没有折叠交互，也就不要 hover 反馈 */
+.docs-tree__item--static {
+  cursor: default;
+}
+
+.docs-tree__item--static:hover {
+  background: transparent;
 }
 
 .docs-tree__item .docs-tree__chevron {

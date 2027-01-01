@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  ChevronRight,
   Code2,
   Database,
   Info,
@@ -43,11 +44,11 @@ const toast = useToastStore()
 const route = useRoute()
 const router = useRouter()
 
-/** 连接作用域：不传 projectId 时操作工作区的独立连接池，传了则只看该项目的连接 */
-const props = withDefaults(defineProps<{ projectId?: string }>(), { projectId: '' })
-
+/** 数据库连接已全部是全局的（不再按项目隔离） */
 const connections = ref<DbConnection[]>([])
 const activeId = ref('')
+/** 当前连接节点是否展开（一次只展开一个连接：数据库 + 表） */
+const expanded = ref(true)
 const tables = ref<TableInfo[]>([])
 const selected = ref<TableInfo | null>(null)
 const tabs: { key: Tab; label: string; icon: typeof Table2 }[] = [
@@ -86,9 +87,27 @@ const driverLabel: Record<string, string> = {
   sqlite: 'SQLite',
 }
 
+/** 数据库层只展示连接上配置的库：sqlite 显示文件名，其它驱动显示 database 名 */
+function databaseLabel(conn: DbConnection): string {
+  if (conn.driver === 'sqlite') {
+    const name = conn.file_path.split(/[\\/]/).pop() ?? ''
+    return name || conn.file_path || '—'
+  }
+  return conn.database || '—'
+}
+
+function selectConnection(id: string) {
+  if (id === activeId.value) {
+    expanded.value = !expanded.value
+    return
+  }
+  expanded.value = true
+  activeId.value = id
+}
+
 async function loadConnections() {
   try {
-    connections.value = await fetchConnections(props.projectId)
+    connections.value = await fetchConnections()
     if (!connections.value.some((item) => item.id === activeId.value)) {
       activeId.value = connections.value[0]?.id ?? ''
     }
@@ -104,7 +123,7 @@ async function loadTables() {
   }
   loadingTables.value = true
   try {
-    tables.value = await fetchTables(props.projectId, activeId.value)
+    tables.value = await fetchTables(activeId.value)
   } catch (err) {
     tables.value = []
     toast.error(getErrorMessage(err))
@@ -140,7 +159,7 @@ async function loadGraph() {
   if (!activeId.value) return
   graphLoading.value = true
   try {
-    graph.value = await fetchSchemaGraph(props.projectId, activeId.value)
+    graph.value = await fetchSchemaGraph(activeId.value)
   } catch (err) {
     graph.value = null
     toast.error(getErrorMessage(err))
@@ -154,7 +173,9 @@ function openCreate() {
   managerOpen.value = true
 }
 
-function openEdit() {
+/** 编辑指定连接（默认当前选中的）：先切到它，弹窗里编辑的就是它 */
+function openEdit(id?: string) {
+  if (id) activeId.value = id
   if (!active.value) {
     openCreate()
     return
@@ -163,18 +184,28 @@ function openEdit() {
   managerOpen.value = true
 }
 
+async function refreshTables(id?: string) {
+  if (id && id !== activeId.value) {
+    expanded.value = true
+    activeId.value = id
+    return
+  }
+  expanded.value = true
+  await loadTables()
+}
+
 async function handleSave(payload: ConnectionInput & { id?: string }) {
   saving.value = true
   try {
     if (payload.id) {
       const { id, password, ...rest } = payload
       const body = password ? { ...rest, password } : rest
-      const saved = await updateConnection(props.projectId, id, body)
+      const saved = await updateConnection(id, body)
       connections.value = connections.value.map((item) => (item.id === saved.id ? saved : item))
       toast.success('连接已更新')
       await loadTables()
     } else {
-      const created = await createConnection(props.projectId, payload)
+      const created = await createConnection(payload)
       connections.value = [created, ...connections.value]
       activeId.value = created.id
       toast.success('连接已创建')
@@ -210,7 +241,7 @@ async function runDelete() {
   pendingDelete.value = null
   if (!current) return
   try {
-    await deleteConnection(props.projectId, current.id)
+    await deleteConnection(current.id)
     connections.value = connections.value.filter((item) => item.id !== current.id)
     activeId.value = connections.value[0]?.id ?? ''
     toast.success('连接已删除')
@@ -223,7 +254,7 @@ async function handleTest(id?: string) {
   const targetId = id || activeId.value
   if (!targetId) return
   try {
-    const result = await testConnection(props.projectId, targetId)
+    const result = await testConnection(targetId)
     toast.success(`连接成功 · ${result.version} · ${result.elapsed_ms} ms`)
     await loadTables()
   } catch (err) {
@@ -270,20 +301,6 @@ function resetToOverview() {
   }
 }
 
-// 切作用域（比如从独立连接池切到某个项目）：清掉旧连接与选中状态重新拉
-watch(
-  () => props.projectId,
-  () => {
-    connections.value = []
-    activeId.value = ''
-    tables.value = []
-    selected.value = null
-    graph.value = null
-    resetToOverview()
-    void loadConnections()
-  },
-)
-
 onMounted(() => {
   resetToOverview()
   loadConnections()
@@ -294,53 +311,75 @@ onMounted(() => {
   <section class="db">
     <aside class="db__side">
       <div class="db__side-head">
-        <button class="db__connect" type="button" @click="openEdit">
+        <button class="db__connect" type="button" @click="openEdit()">
           <Plus :size="14" />
           建立连接
         </button>
-      </div>
-
-      <div v-if="active" class="db__conn">
-        <span class="db__badge">{{ driverLabel[active.driver] ?? active.driver }}</span>
-        <span class="db__target">{{ active.driver === 'sqlite' ? active.file_path : `${active.host}:${active.port}/${active.database}` }}</span>
-        <div class="db__conn-actions">
-          <button class="icon-btn" type="button" title="测试连接" @click="handleTest()">
-            <Zap :size="13" />
-          </button>
-          <button class="icon-btn" type="button" title="编辑连接" @click="openEdit">
-            <Pencil :size="13" />
-          </button>
-          <button class="icon-btn" type="button" title="删除连接" @click="handleDelete()">
-            <Trash2 :size="13" />
-          </button>
-          <button class="icon-btn" type="button" title="刷新表" @click="loadTables">
-            <RefreshCw :size="13" />
-          </button>
-        </div>
       </div>
 
       <div class="db__filter">
         <input v-model="filter" class="db__input" type="text" placeholder="筛选表" />
       </div>
 
-      <div class="db__tables">
-        <div v-if="!active" class="db__hint">还没有数据库连接</div>
-        <div v-else-if="loadingTables" class="db__hint">加载中…</div>
-        <div v-else-if="!filteredTables.length" class="db__hint">没有表</div>
-        <template v-else>
-          <button
-            v-for="table in filteredTables"
-            :key="`${table.schema}.${table.name}`"
-            class="db__table"
-            :class="{ 'is-active': selected?.name === table.name && selected?.schema === table.schema }"
-            type="button"
-            @click="selectTable(table)"
-          >
-            <Table2 :size="12" />
-            <span class="db__table-name">{{ table.name }}</span>
-            <span v-if="table.type === 'view'" class="db__table-tag">视图</span>
-          </button>
-        </template>
+      <!-- 三级树：连接 → 数据库 → 数据表 -->
+      <div class="db__tree">
+        <div v-if="!connections.length" class="db__hint">还没有数据库连接</div>
+        <div v-for="conn in connections" :key="conn.id" class="db__node">
+          <div class="db__conn" :class="{ 'is-active': conn.id === activeId }">
+            <button class="db__conn-main" type="button" @click="selectConnection(conn.id)">
+              <ChevronRight
+                :size="12"
+                class="db__chev"
+                :class="{ 'is-open': conn.id === activeId && expanded }"
+              />
+              <span class="db__badge">{{ driverLabel[conn.driver] ?? conn.driver }}</span>
+              <span class="db__conn-name">{{ conn.name }}</span>
+            </button>
+            <div class="db__conn-actions">
+              <button class="icon-btn" type="button" title="测试连接" @click="handleTest(conn.id)">
+                <Zap :size="13" />
+              </button>
+              <button class="icon-btn" type="button" title="编辑连接" @click="openEdit(conn.id)">
+                <Pencil :size="13" />
+              </button>
+              <button class="icon-btn" type="button" title="删除连接" @click="handleDelete(conn.id)">
+                <Trash2 :size="13" />
+              </button>
+              <button class="icon-btn" type="button" title="刷新表" @click="refreshTables(conn.id)">
+                <RefreshCw :size="13" />
+              </button>
+            </div>
+          </div>
+
+          <template v-if="conn.id === activeId && expanded">
+            <div
+              class="db__database"
+              :title="conn.driver === 'sqlite' ? conn.file_path : `${conn.host}:${conn.port}/${conn.database}`"
+            >
+              <Database :size="12" />
+              <span class="db__database-name">{{ databaseLabel(conn) }}</span>
+            </div>
+
+            <div class="db__tables">
+              <div v-if="loadingTables" class="db__hint">加载中…</div>
+              <div v-else-if="!filteredTables.length" class="db__hint">没有表</div>
+              <template v-else>
+                <button
+                  v-for="table in filteredTables"
+                  :key="`${table.schema}.${table.name}`"
+                  class="db__table"
+                  :class="{ 'is-active': selected?.name === table.name && selected?.schema === table.schema }"
+                  type="button"
+                  @click="selectTable(table)"
+                >
+                  <Table2 :size="12" />
+                  <span class="db__table-name">{{ table.name }}</span>
+                  <span v-if="table.type === 'view'" class="db__table-tag">视图</span>
+                </button>
+              </template>
+            </div>
+          </template>
+        </div>
       </div>
     </aside>
 
@@ -370,7 +409,7 @@ onMounted(() => {
 
       <template v-else>
         <template v-if="tab === 'info'">
-          <DatabaseOverview :project-id="projectId" :connection-id="active.id" />
+          <DatabaseOverview :connection-id="active.id" />
         </template>
 
         <template v-else-if="tab === 'graph'">
@@ -385,23 +424,17 @@ onMounted(() => {
         </template>
 
         <template v-else-if="tab === 'sql'">
-          <SqlConsole
-            :project-id="projectId"
-            :connection-id="active.id"
-            :read-only="active.read_only"
-          />
+          <SqlConsole :connection-id="active.id" :read-only="active.read_only" />
         </template>
 
         <template v-else>
           <TableStructure
             v-if="selected && tab === 'structure'"
-            :project-id="projectId"
             :connection-id="active.id"
             :table="selected"
           />
           <TableDataGrid
             v-else-if="selected && tab === 'data'"
-            :project-id="projectId"
             :connection-id="active.id"
             :table="selected"
           />
@@ -484,37 +517,112 @@ onMounted(() => {
   background: var(--surface-hover);
 }
 
+.db__tree {
+  flex: 1;
+  min-height: 0;
+  padding: 0 6px 8px;
+  overflow-y: auto;
+}
+
+.db__node {
+  margin-bottom: 2px;
+}
+
 .db__conn {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 4px 0 2px;
+  border-radius: 4px;
+}
+
+.db__conn:hover {
+  background: var(--surface-hover);
+}
+
+.db__conn.is-active {
+  background: var(--surface-hover);
+}
+
+.db__conn-main {
+  display: flex;
+  flex: 1;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--border);
-}
-
-.db__badge {
-  padding: 1px 6px;
-  border-radius: 3px;
-  background: var(--surface-hover);
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
   color: var(--text);
-  font-size: 11px;
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
 }
 
-.db__target {
+.db__chev {
+  flex-shrink: 0;
+  color: var(--text-subtle);
+  transition: transform 150ms ease;
+}
+
+.db__chev.is-open {
+  transform: rotate(90deg);
+}
+
+.db__conn-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: var(--text-muted);
-  font-size: 11.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.db__badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--surface-hover);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 .db__conn-actions {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 2px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.db__conn:hover .db__conn-actions,
+.db__conn.is-active .db__conn-actions {
+  opacity: 1;
+}
+
+.db__database {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px 0 20px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.db__database-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db__database :deep(svg) {
+  flex-shrink: 0;
 }
 
 .db__filter {
@@ -536,10 +644,7 @@ onMounted(() => {
 }
 
 .db__tables {
-  flex: 1;
-  min-height: 0;
-  padding: 0 6px 8px;
-  overflow-y: auto;
+  padding-bottom: 4px;
 }
 
 .db__table {
@@ -548,7 +653,7 @@ onMounted(() => {
   gap: 6px;
   width: 100%;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 8px 0 32px;
   border: none;
   border-radius: 4px;
   background: transparent;

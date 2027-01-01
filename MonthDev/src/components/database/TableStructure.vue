@@ -12,11 +12,10 @@ import {
 import { getErrorMessage } from '../../api/client'
 import { useToastStore } from '../../stores/toast'
 
-const props = withDefaults(defineProps<{
-  projectId?: string
+const props = defineProps<{
   connectionId: string
   table: TableInfo
-}>(), { projectId: '' })
+}>()
 
 const toast = useToastStore()
 
@@ -32,14 +31,9 @@ async function load() {
   error.value = ''
   try {
     const [cols, idxs, statement] = await Promise.all([
-      fetchColumns(props.projectId, props.connectionId, props.table.name, props.table.schema),
-      fetchIndexes(props.projectId, props.connectionId, props.table.name, props.table.schema),
-      fetchTableDdl(
-        props.projectId,
-        props.connectionId,
-        props.table.name,
-        props.table.schema,
-      ).catch(() => null),
+      fetchColumns(props.connectionId, props.table.name, props.table.schema),
+      fetchIndexes(props.connectionId, props.table.name, props.table.schema),
+      fetchTableDdl(props.connectionId, props.table.name, props.table.schema).catch(() => null),
     ])
     columns.value = cols
     indexes.value = idxs
@@ -62,7 +56,7 @@ async function copyDdl() {
 }
 
 watch(
-  () => [props.projectId, props.connectionId, props.table.name, props.table.schema],
+  () => [props.connectionId, props.table.name, props.table.schema],
   load,
   { immediate: true },
 )

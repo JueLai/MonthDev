@@ -1163,9 +1163,9 @@ function filterFileTree(nodes: FileNode[], query: string): FileNode[] {
   return result
 }
 
-/** @ 引用候选的文件树：文档页用文档树，代码页用项目文件树 */
+/** @ 引用候选的文件树：文档页用项目文档树（不带来源前缀），代码页用项目文件树 */
 const referenceTree = computed<FileNode[]>(() =>
-  props.scope === 'docs' ? editorStore.docsTree : editorStore.tree,
+  props.scope === 'docs' ? editorStore.docsAgentTree : editorStore.tree,
 )
 
 /** 引用文件候选：跟随目录树层级渲染，搜索时自动展开命中目录 */

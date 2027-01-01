@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Bot, ChevronRight } from 'lucide-vue-next'
+import { Bot, ChevronRight, Cloud, ShieldCheck } from 'lucide-vue-next'
 import type { FileNode } from '../../types/editor'
+import type { DocSource } from '../../stores/editor'
 import DocPreview from './DocPreview.vue'
+import DocsRemoteDialog from './DocsRemoteDialog.vue'
 import DocsSidebarHeader from './DocsSidebarHeader.vue'
 import DocsTree from './DocsTree.vue'
 import MonacoEditor from '../editor/MonacoEditor.vue'
@@ -12,6 +14,7 @@ import { SEPARATOR, type UiMenuEntry } from '../ui/contextMenu'
 import { getErrorMessage } from '../../api/client'
 import { rawImageUrl, uploadDocAsset } from '../../api/docs'
 import { useEditorStore } from '../../stores/editor'
+import { useIdePrefsStore } from '../../stores/idePrefs'
 import { useToastStore } from '../../stores/toast'
 import { DOC_EXTENSIONS, categoryLabel, extensionOf } from '../../utils/docs'
 import { detectLanguage, isImageFile } from '../../utils/language'
@@ -24,9 +27,19 @@ const props = defineProps<{
 }>()
 
 const store = useEditorStore()
+const idePrefs = useIdePrefsStore()
 const toast = useToastStore()
 
+/** 「允许四月访问用户文档」：与设置面板里的同一项是同一个偏好字段 */
+const allowDocsAgentUserDocs = computed({
+  get: () => idePrefs.prefs.allowDocsAgentUserDocs,
+  set: (value: boolean) => idePrefs.setPref('allowDocsAgentUserDocs', value),
+})
+
 const mode = ref<'preview' | 'edit'>('preview')
+/** 当前操作的文档块：新建 / 右键菜单等默认作用在该块上 */
+const sidebarBlock = ref<DocSource>('project')
+const remoteOpen = ref(false)
 /** AI 面板：与代码页一致地停靠在右侧，与文档并排显示 */
 const chatOpen = ref(true)
 /** 对话面板全宽模式：隐藏文档区，仅保留目录与对话面板 */
@@ -35,6 +48,7 @@ const fullWidth = ref(false)
 const contextMenu = ref<{ x: number; y: number; selection: string } | null>(null)
 const activeImage = ref<string | null>(null)
 const editorRef = ref<{ insertSnippet: (text: string) => void } | null>(null)
+const chatRef = ref<InstanceType<typeof AiChatPanel> | null>(null)
 /** 跨文档跳转后要对齐的锚点，预览完成滚动后清空 */
 const docAnchor = ref('')
 
@@ -102,14 +116,22 @@ const breadcrumb = computed(() => {
   const path = store.docsActivePath
   if (!path) return ''
 
+  const source = store.docSourceOf(path)
   const repo = store.docRepoOfPath(path)
   const relative = store.docPathWithinRepo(path)
   const parts = relative.split('/').filter(Boolean)
   const items: string[] = []
-  if (repo && repo.path) items.push(repo.name)
+  if (source === 'user') items.push('用户文档')
+  else if (repo && repo.path) items.push(repo.name)
   if (parts.length) items.push(categoryLabel(parts[0]), ...parts.slice(1))
   return items.join(' / ')
 })
+/** 当前文档所在的项目：用户文档是隐藏项目，项目文档是当前项目 */
+const activeDocProjectId = computed(() =>
+  store.docsActivePath ? store.docProjectIdOf(store.docsActivePath) : props.projectId,
+)
+/** 当前文档的仓库相对路径（DocPreview 解析相对图片 / 链接用，不带来源前缀） */
+const activeDocPath = computed(() => (store.docsActivePath ? store.docPathOf(store.docsActivePath) : ''))
 const dirty = computed(() => store.docsDirty)
 const language = computed(() =>
   store.docsActivePath ? detectLanguage(store.docsActivePath) : 'plaintext',
@@ -119,30 +141,56 @@ function toggleChat() {
   chatOpen.value = !chatOpen.value
 }
 
+/** 文档树右键「添加到引用」：把文档加入文档助手的引用列表，面板未打开时自动打开 */
+async function addReference(path: string) {
+  chatOpen.value = true
+  await nextTick()
+  chatRef.value?.referenceFile(path)
+}
+
+defineExpose({ addReference })
+
 watch(chatOpen, (open) => {
   if (!open) chatExpanded.value = false
 })
 
 function openImage(path: string) {
-  activeImage.value = path
+  activeImage.value = toDocKey(path)
 }
+
+/** 把不带前缀的文档路径当作项目文档；已带前缀的原样返回 */
+function toDocKey(raw: string): string {
+  if (raw.startsWith('project:') || raw.startsWith('user:')) return raw
+  return store.docKeyOf('project', raw)
+}
+
+/** 图片预览的地址：图片可能属于项目文档，也可能是用户文档 */
+const activeImageUrl = computed(() => {
+  const target = store.docApiTarget(activeImage.value ?? '')
+  return rawImageUrl(target.projectId, target.path)
+})
 
 function openDoc(path: string) {
   activeImage.value = null
   mode.value = 'preview'
   docAnchor.value = ''
-  void store.openDocFile(path)
+  void store.openDocFile(toDocKey(path))
 }
 
 /** 文档预览里点击链接：文档链接在应用内跳转，图片直接开大图 */
 function openDocLink(payload: { path: string; anchor?: string }) {
   const value = payload.path.trim()
   if (!value) return
-  if (isImageFile(value)) {
-    openImage(value)
+  // 链接是相对当前文档解析出来的，跟当前文档同一个来源
+  const key =
+    store.docSourceOf(store.docsActivePath ?? 'project:') === 'user'
+      ? store.docKeyOf('user', value)
+      : toDocKey(value)
+  if (isImageFile(key)) {
+    openImage(key)
     return
   }
-  openDoc(value)
+  openDoc(key)
   // openDoc 会清空锚点，这里在它之后再设回来，预览渲染完成后自动滚动
   docAnchor.value = payload.anchor ?? ''
 }
@@ -151,12 +199,13 @@ function openDocLink(payload: { path: string; anchor?: string }) {
 function openAgentFile(path: string) {
   const value = path.trim()
   if (!value) return
-  if (isImageFile(value)) {
-    openImage(value)
+  const key = toDocKey(value)
+  if (isImageFile(key)) {
+    openImage(key)
     return
   }
   activeImage.value = null
-  void store.openDocFile(value)
+  void store.openDocFile(key)
 }
 
 /** 文档页 AI 改写文件的 diff：直接打开该文档的编辑区查看 */
@@ -164,7 +213,7 @@ async function openAgentDiff(payload: { path: string }) {
   const value = payload.path.trim()
   if (!value) return
   activeImage.value = null
-  await store.openDocFile(value)
+  await store.openDocFile(toDocKey(value))
   // 等 docsActivePath 的 watch 跑完（它会把模式重置为预览），再切到编辑模式
   await nextTick()
   mode.value = 'edit'
@@ -215,20 +264,37 @@ function handleUpdate(value: string) {
   if (store.docsActivePath) store.updateDocContent(store.docsActivePath, value)
 }
 
+/** 当前操作块跟着打开的文档走（在用户文档里点开一篇 → 块切到用户文档） */
+watch(
+  () => store.docsActivePath,
+  (path) => {
+    if (path) sidebarBlock.value = store.docSourceOf(path)
+  },
+)
+
+/** 用户文档块是否正开着内联新建输入框（为空时不能把树整个藏掉，否则输入框无处渲染） */
+const creatingInUserDocs = computed(() => {
+  const state = store.entryDialog
+  if (!state || state.kind !== 'docs' || state.mode === 'rename') return false
+  return (state.parent ?? '') === store.docRootKey('user')
+})
+
 function createDoc() {
-  store.openCreateDialog(store.defaultDocsRoot, 'file', 'docs')
+  store.openCreateDialog(store.docRootKey(sidebarBlock.value), 'file', 'docs')
 }
 
 async function insertImages(files: File[]) {
   const docPath = store.docsActivePath
   if (!docPath) return
 
-  const repo = store.activeDocRepo?.path ?? ''
+  const owner = store.docOwnerOf(docPath)
+  const target = store.docApiTarget(docPath)
+  const repo = owner?.repo.path ?? ''
 
   for (const file of files) {
     try {
-      const asset = await uploadDocAsset(props.projectId, repo, file)
-      const relative = relativePath(dirname(docPath), asset.path)
+      const asset = await uploadDocAsset(target.projectId, repo, file)
+      const relative = relativePath(dirname(target.path), asset.path)
       editorRef.value?.insertSnippet(`![${basename(asset.path)}](${relative})`)
       await store.refreshDocs()
     } catch (err) {
@@ -278,11 +344,7 @@ function firstDocPath(): string {
     }
     return ''
   }
-  for (const repo of store.docRepos) {
-    const found = walk(repo.nodes ?? [])
-    if (found) return found
-  }
-  return ''
+  return walk(store.docsTree)
 }
 
 /** 是否已做过“默认打开第一篇文档”：同一轮文档加载只做一次，不打扰用户后续的选择 */
@@ -333,17 +395,99 @@ watch(
       :aria-hidden="sidebarCollapsed"
     >
       <div class="docs__sidebar-content" :style="{ width: `${sidebarWidth}px` }">
-        <DocsSidebarHeader />
-        <div class="docs__tree" @contextmenu.prevent="store.openTreeMenu($event, null)">
+        <DocsSidebarHeader v-model:block="sidebarBlock" />
+        <div class="docs__tree">
           <div v-if="store.loadingDocs" class="docs__hint">加载中…</div>
-          <DocsTree
-            v-else
-            :nodes="store.docsTree"
-            :active-image="activeImage"
-            @open-image="openImage"
-            @open-doc="openDoc"
-            @init-repo="initRepo"
-          />
+          <template v-else>
+            <!-- 项目文档块 -->
+            <section class="docs-block">
+              <header
+                class="docs-block__head"
+                :class="{ 'is-active': sidebarBlock === 'project' }"
+              >
+                <button
+                  type="button"
+                  class="docs-block__title"
+                  title="当前项目的文档（项目文档目录与文档库）"
+                  @click="sidebarBlock = 'project'"
+                >
+                  项目文档
+                </button>
+              </header>
+              <div
+                class="docs-block__body"
+                @contextmenu.prevent="store.openTreeMenu($event, null, store.docRootKey('project'))"
+              >
+                <DocsTree
+                  :nodes="store.projectDocsTree"
+                  :active-image="activeImage"
+                  @open-image="openImage"
+                  @open-doc="openDoc"
+                  @init-repo="initRepo"
+                />
+              </div>
+            </section>
+
+            <!-- 用户文档块（本地文档库，平铺） -->
+            <section class="docs-block">
+              <header
+                class="docs-block__head"
+                :class="{ 'is-active': sidebarBlock === 'user' }"
+              >
+                <button
+                  type="button"
+                  class="docs-block__title"
+                  title="存在本地的用户文档库（不随项目切换）"
+                  @click="sidebarBlock = 'user'"
+                >
+                  用户文档
+                </button>
+                <button
+                  type="button"
+                  class="docs-block__action"
+                  role="switch"
+                  :aria-checked="allowDocsAgentUserDocs"
+                  :title="
+                    allowDocsAgentUserDocs
+                      ? '已允许四月读写用户文档，点击关闭'
+                      : '开启后四月可读写用户文档'
+                  "
+                  :aria-label="'允许四月访问用户文档'"
+                  :class="{ 'is-on': allowDocsAgentUserDocs }"
+                  @click="allowDocsAgentUserDocs = !allowDocsAgentUserDocs"
+                >
+                  <ShieldCheck :size="13" />
+                </button>
+                <button
+                  type="button"
+                  class="docs-block__action"
+                  title="用户文档远程仓库"
+                  aria-label="用户文档远程仓库"
+                  :disabled="!store.userDocsProjectId"
+                  @click="remoteOpen = true"
+                >
+                  <Cloud :size="13" />
+                </button>
+              </header>
+              <div
+                class="docs-block__body"
+                @contextmenu.prevent="store.openTreeMenu($event, null, store.docRootKey('user'))"
+              >
+                <!-- 用户文档块是平铺的，没有仓库节点：把内联新建/重命名的父路径定在块根上 -->
+                <DocsTree
+                  :nodes="store.userDocsTree"
+                  :parent-path="store.docRootKey('user')"
+                  :active-image="activeImage"
+                  @open-image="openImage"
+                  @open-doc="openDoc"
+                  @init-repo="initRepo"
+                />
+                <div v-if="!store.userDocsTree.length && !creatingInUserDocs" class="docs__hint">
+                  用户文档库为空
+                </div>
+              </div>
+            </section>
+          </template>
         </div>
       </div>
     </aside>
@@ -392,7 +536,7 @@ watch(
           <span class="docs-toolbar__crumb">{{ activeImage }}</span>
         </div>
         <div class="docs__image">
-          <img :src="rawImageUrl(projectId, activeImage)" :alt="basename(activeImage)" />
+          <img :src="activeImageUrl" :alt="basename(activeImage)" />
         </div>
       </template>
 
@@ -446,8 +590,8 @@ watch(
           <DocPreview
             v-if="mode === 'preview'"
             :content="store.docsActiveContent"
-            :path="store.docsActivePath ?? ''"
-            :project-id="projectId"
+            :path="activeDocPath"
+            :project-id="activeDocProjectId"
             :full-width="fullWidth"
             :anchor="docAnchor"
             @open-link="openDocLink"
@@ -487,6 +631,7 @@ watch(
     <Transition v-bind="collapseWidth">
       <AiChatPanel
         v-if="chatOpen"
+        ref="chatRef"
         :project-id="projectId"
         scope="docs"
         :expanded="chatExpanded"
@@ -505,6 +650,13 @@ watch(
       :items="contextMenuItems"
       @select="handleContextMenuSelect"
       @close="closeContextMenu()"
+    />
+
+    <DocsRemoteDialog
+      v-if="store.userDocsProjectId"
+      v-model:visible="remoteOpen"
+      :project-id="store.userDocsProjectId"
+      :local-path="store.userDocsPath"
     />
   </div>
 </template>
@@ -662,6 +814,83 @@ watch(
   min-height: 0;
   padding: 2px 0 8px;
   overflow-y: auto;
+}
+
+/* 文档树分两块：项目文档 / 用户文档 */
+.docs-block + .docs-block {
+  margin-top: 6px;
+}
+
+.docs-block__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px 0 6px;
+}
+
+.docs-block__title {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease;
+}
+
+.docs-block__title:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* 当前块：文字提亮，提醒新建/右键目标落在哪一块 */
+.docs-block__head.is-active .docs-block__title {
+  color: var(--text);
+}
+
+.docs-block__action {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.docs-block__action:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.docs-block__action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 开启态：强调色，一眼看出允许四月访问用户文档 */
+.docs-block__action.is-on {
+  color: var(--accent);
+}
+
+.docs-block__body {
+  min-width: 0;
 }
 
 .docs__main {

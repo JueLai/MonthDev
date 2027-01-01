@@ -2,7 +2,14 @@
 import { ref } from 'vue'
 import { ChevronsDownUp, FilePlus, FolderPlus, Library, RefreshCw } from 'lucide-vue-next'
 import DocsLibraryDialog from './DocsLibraryDialog.vue'
-import { useEditorStore } from '../../stores/editor'
+import { useEditorStore, type DocSource } from '../../stores/editor'
+
+const props = defineProps<{
+  /** 当前块：新建等操作落在该块上（用户文档块没有「新建项目文档库」） */
+  block: DocSource
+}>()
+
+defineEmits<{ (e: 'update:block', value: DocSource): void }>()
 
 const store = useEditorStore()
 
@@ -10,7 +17,7 @@ const libraryOpen = ref(false)
 const creatingLibrary = ref(false)
 
 function create(type: 'file' | 'directory') {
-  store.openCreateDialog(store.defaultDocsRoot, type, 'docs')
+  store.openCreateDialog(store.docRootKey(props.block), type, 'docs')
 }
 
 async function submitLibrary(name: string) {
@@ -48,7 +55,7 @@ async function refresh() {
         <FolderPlus :size="15" />
       </button>
       <button
-        v-if="!store.docsFlat"
+        v-if="props.block === 'project'"
         type="button"
         class="docs-sidebar-header__action"
         title="新建项目文档库"

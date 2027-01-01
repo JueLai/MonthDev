@@ -144,7 +144,10 @@ export const settings = {
   maxUploadSize: 32 * 1024 * 1024,
   maxTreeNodes: 5000,
   maxTreeDepth: 20,
-  docRoot: 'docs',
+  /** 项目文档目录名（表示由 MonthDev 管理的文档）；旧的 docs/ 只做迁移入口，不再自动写入 */
+  docRoot: 'md-docs',
+  /** 早期的文档目录名：仅用于检测旧目录并提供迁移入口 */
+  legacyDocRoot: 'docs',
   docAssetsDir: 'assets',
   docLibraryMarker: '.monthdev-docs',
   docDefaultCategories: ['design', 'dev', 'api', 'test'],
