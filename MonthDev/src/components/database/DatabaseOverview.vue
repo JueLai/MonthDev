@@ -6,10 +6,9 @@ import { getErrorMessage } from '../../api/client'
 import { formatBytes, formatCount } from '../../utils/number'
 import { useToastStore } from '../../stores/toast'
 
-const props = withDefaults(defineProps<{
-  projectId?: string
+const props = defineProps<{
   connectionId: string
-}>(), { projectId: '' })
+}>()
 
 const toast = useToastStore()
 const info = ref<DatabaseInfo | null>(null)
@@ -75,7 +74,7 @@ async function load() {
   if (!props.connectionId) return
   loading.value = true
   try {
-    info.value = await fetchDatabaseInfo(props.projectId, props.connectionId)
+    info.value = await fetchDatabaseInfo(props.connectionId)
   } catch (err) {
     toast.error(getErrorMessage(err))
   } finally {

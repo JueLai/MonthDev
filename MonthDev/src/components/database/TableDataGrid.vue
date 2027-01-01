@@ -5,11 +5,10 @@ import UiPagination from '../ui/UiPagination.vue'
 import { fetchRows, type CellValue, type TableInfo } from '../../api/database'
 import { getErrorMessage } from '../../api/client'
 
-const props = withDefaults(defineProps<{
-  projectId?: string
+const props = defineProps<{
   connectionId: string
   table: TableInfo
-}>(), { projectId: '' })
+}>()
 
 const columns = ref<string[]>([])
 const rows = ref<CellValue[][]>([])
@@ -33,7 +32,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const result = await fetchRows(props.projectId, props.connectionId, props.table.name, {
+    const result = await fetchRows(props.connectionId, props.table.name, {
       schema: props.table.schema,
       limit: pageSize.value,
       offset: (page.value - 1) * pageSize.value,
@@ -68,7 +67,7 @@ function cellText(value: CellValue) {
 }
 
 watch(
-  () => [props.projectId, props.connectionId, props.table.name, props.table.schema],
+  () => [props.connectionId, props.table.name, props.table.schema],
   () => {
     order.value = ''
     if (page.value !== 1) page.value = 1
