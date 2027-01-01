@@ -802,8 +802,10 @@ onBeforeUnmount(() => {
           @pointerdown.prevent="startResize"
           @keydown="handleResizeKey"
         >
-          <div v-if="!sidebarCollapsed && sidebarPushReady" class="editor-peek" aria-hidden="true">
-            <ChevronsRight class="editor-peek__icon" :size="16" />
+          <div v-if="!sidebarCollapsed" class="editor-peek" aria-hidden="true">
+            <span class="editor-peek__pill">
+              <ChevronsRight :size="13" />
+            </span>
           </div>
         </div>
 
@@ -1419,55 +1421,58 @@ onBeforeUnmount(() => {
   background: var(--accent);
 }
 
-/* 进入往右推的引导区：分割线加粗加亮，配合探出的预告条表达“再往右还有东西” */
+/* 进入往右推的引导区：分割线加细加亮，配合右侧胶囊表达“再往右还有东西” */
 .editor-splitter.is-push::after {
-  left: -2px;
-  width: 4px;
+  left: -1px;
+  width: 1px;
   background: var(--accent);
 }
 
 /*
- * 引导动画：vibe 模式下把文件树往右推过最大宽度时，右侧探出一条预告条。
- * 宽度与透明度跟着推进进度走；这里只给动画、不写文案：松手后会发生什么，
- * 留给用户自己发现。
+ * 引导动画：vibe 模式下把文件树往右推过最大宽度时，右边缘出现一条细强调线
+ * + 居中弹出的圆形箭头胶囊。透明度与滑入位移跟着进度走，不再整条覆盖编辑器。
+ * 这里只给动画、不写文案：松手后会发生什么，留给用户自己发现。
  */
 .editor-peek {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 0;
+  right: 0;
   z-index: 4;
   display: flex;
   align-items: center;
-  width: calc(var(--editor-sidebar-push, 0) * 40px);
-  padding-left: 6px;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--accent) 26%, transparent) 0%,
-    transparent 100%
-  );
-  opacity: var(--editor-sidebar-push, 0);
-  overflow: hidden;
+  justify-content: flex-end;
   pointer-events: none;
 }
 
-.editor-peek__icon {
-  flex: none;
-  color: var(--accent);
-  animation: editor-peek-nudge 1s ease-in-out infinite;
+/* 右侧 1px 强调线 */
+.editor-peek::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 1px;
+  background: var(--accent);
+  opacity: var(--editor-sidebar-push, 0);
 }
 
-@keyframes editor-peek-nudge {
-  0%,
-  100% {
-    opacity: 0.55;
-    transform: translateX(0);
-  }
-
-  50% {
-    opacity: 1;
-    transform: translateX(4px);
-  }
+.editor-peek__pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: 0 1px 4px rgb(15 17 21 / 12%);
+  opacity: var(--editor-sidebar-push, 0);
+  transform: translateX(calc((1 - var(--editor-sidebar-push, 0)) * 10px));
+  transition:
+    opacity 140ms ease,
+    transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .editor-splitter:focus-visible {
@@ -1599,8 +1604,8 @@ onBeforeUnmount(() => {
     transition: none;
   }
 
-  .editor-peek__icon {
-    animation: none;
+  .editor-peek__pill {
+    transition: none;
   }
 }
 </style>

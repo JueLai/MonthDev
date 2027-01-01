@@ -563,7 +563,7 @@ const pendingApproval = computed(() => {
   return null
 })
 
-/** 等待状态：审批 > 回答 > 模型运行中；固定显示在输入框上方，不受滚动位置影响 */
+/** 等待状态：审批 > 回答 > 模型运行中；跟着最后一条消息显示，不会和卡片脱节 */
 const waitingState = computed<'approval' | 'question' | 'running' | null>(() => {
   if (pendingApproval.value) return 'approval'
   if (pendingQuestion.value) return 'question'
@@ -2155,6 +2155,11 @@ watch(
   { deep: true },
 )
 
+// 等待审批 / 回答挂在消息末尾，出现时强制滚到底，保证一定看得到
+watch(waitingState, (state) => {
+  if (state === 'approval' || state === 'question') void scrollToBottom()
+})
+
 /** 会写磁盘文件的工具：文档页 Agent（四月）写完这些工具后要立刻对齐文档内容 */
 const DOC_WRITE_TOOLS = new Set(['write_file', 'apply_patch', 'delete_file'])
 
@@ -2254,8 +2259,11 @@ onBeforeUnmount(() => {
         @pointerdown.prevent="startResize"
         @keydown="handleResizeKey"
       />
-      <div v-if="!expanded && snapReady" class="ai-chat__peek" aria-hidden="true">
-        <ChevronsLeft class="ai-chat__peek-icon" :size="16" />
+      <!-- 一直渲染、由拖动进度淡入淡出：收回时也能平滑滑出，不会突然消失 -->
+      <div v-if="!expanded" class="ai-chat__peek" aria-hidden="true">
+        <span class="ai-chat__peek-pill">
+          <ChevronsLeft :size="13" />
+        </span>
       </div>
       <header class="ai-chat__head">
         <div class="ai-chat__top">
@@ -2496,6 +2504,26 @@ onBeforeUnmount(() => {
             />
           </div>
         </template>
+
+        <!-- 处理中 / 等待审批提示：跟在最后一条消息（执行过程卡片）下面，随内容滚动 -->
+        <div v-if="waitingState" class="ai-chat__waiting" :class="`is-${waitingState}`">
+          <button
+            v-if="waitingState === 'approval'"
+            type="button"
+            class="ai-chat__waiting-main"
+            title="点击定位到待审批的工具"
+            @click="revealPendingApproval"
+          >
+            <ShieldAlert :size="12" />
+            <span>{{ waitingText }}</span>
+            <span class="ai-chat__waiting-hint">点击定位</span>
+          </button>
+          <span v-else class="ai-chat__waiting-main">
+            <MessageCircleQuestionMark v-if="waitingState === 'question'" :size="12" />
+            <LoaderCircle v-else :size="12" class="ai-chat__spin" />
+            <span>{{ waitingText }}</span>
+          </span>
+        </div>
       </div>
 
       <UiContextMenu
@@ -2506,25 +2534,6 @@ onBeforeUnmount(() => {
         @select="handleMessageMenu"
         @close="messageMenu = null"
       />
-
-      <div v-if="waitingState" class="ai-chat__waiting" :class="`is-${waitingState}`">
-        <button
-          v-if="waitingState === 'approval'"
-          type="button"
-          class="ai-chat__waiting-main"
-          title="点击定位到待审批的工具"
-          @click="revealPendingApproval"
-        >
-          <ShieldAlert :size="12" />
-          <span>{{ waitingText }}</span>
-          <span class="ai-chat__waiting-hint">点击定位</span>
-        </button>
-        <span v-else class="ai-chat__waiting-main">
-          <MessageCircleQuestionMark v-if="waitingState === 'question'" :size="12" />
-          <LoaderCircle v-else :size="12" class="ai-chat__spin" />
-          <span>{{ waitingText }}</span>
-        </span>
-      </div>
 
       <footer class="ai-chat__foot">
         <AiBrandWordmark v-if="!messages.length" ref="brandRef" class="ai-chat__welcome" />
@@ -3102,16 +3111,16 @@ onBeforeUnmount(() => {
   background: var(--accent);
 }
 
-/* 进入引导区：分割线加粗加亮，配合探出的预告条表达“再往左还有东西” */
+/* 进入引导区：分割线加亮，配合左侧胶囊表达“再往左还有东西” */
 .ai-chat__splitter.is-snap::after {
-  left: 2px;
-  width: 4px;
+  left: 3px;
+  width: 1px;
   background: var(--accent);
 }
 
 /*
- * 引导动画：靠近全宽边界时，左侧探出一条“再往左还有东西”的预告条。
- * 宽度与透明度跟着拖动进度走，而不是把面板宽度一下吸到边界。
+ * 引导动画：靠近全宽边界时，左侧出现一条细强调线 + 居中弹出的圆形箭头胶囊。
+ * 透明度与滑入位移跟着拖动进度走，不再整条覆盖对话内容，也不来回抽动。
  * 这里只给动画、不写文案：松手后会发生什么，留给用户自己发现。
  */
 .ai-chat__peek {
@@ -3122,36 +3131,37 @@ onBeforeUnmount(() => {
   z-index: 4;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  width: calc(var(--ai-chat-snap, 0) * 40px);
-  padding-right: 6px;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--accent) 26%, transparent) 100%
-  );
-  opacity: var(--ai-chat-snap, 0);
-  overflow: hidden;
   pointer-events: none;
 }
 
-.ai-chat__peek-icon {
-  flex: none;
-  color: var(--accent);
-  animation: ai-chat-peek-nudge 1s ease-in-out infinite;
+/* 左侧 1px 强调线 */
+.ai-chat__peek::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: var(--accent);
+  opacity: var(--ai-chat-snap, 0);
 }
 
-@keyframes ai-chat-peek-nudge {
-  0%,
-  100% {
-    opacity: 0.55;
-    transform: translateX(0);
-  }
-
-  50% {
-    opacity: 1;
-    transform: translateX(-4px);
-  }
+.ai-chat__peek-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: 0 1px 4px rgb(15 17 21 / 12%);
+  opacity: var(--ai-chat-snap, 0);
+  transform: translateX(calc((1 - var(--ai-chat-snap, 0)) * -10px));
+  transition:
+    opacity 140ms ease,
+    transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .ai-chat__splitter:focus-visible {
@@ -3810,24 +3820,26 @@ onBeforeUnmount(() => {
   line-height: 1.6;
 }
 
-/* 等待状态条：固定在输入框上方，不随消息列表滚动 */
+/* 等待状态条：跟在最后一条消息（执行过程卡片）下面，跟内容一起滚动 */
 .ai-chat__waiting {
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  padding: 5px 12px;
-  border-top: 1px solid var(--border);
+  align-self: flex-start;
+  padding: 2px 2px 0;
   color: var(--text-subtle);
   font-size: 12px;
 }
 
 .ai-chat__waiting.is-approval {
-  border-top-color: var(--accent-line);
+  padding: 5px 10px;
+  border-radius: 6px;
   background: var(--accent-soft);
 }
 
 .ai-chat__waiting.is-question {
-  border-top-color: var(--accent-line);
+  padding: 5px 10px;
+  border-radius: 6px;
   background: var(--accent-soft);
 }
 
@@ -4445,11 +4457,11 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .ai-chat__spin,
-  .ai-chat__sessions-panel,
-  .ai-chat__peek-icon {
+  .ai-chat__sessions-panel {
     animation: none;
   }
 
+  .ai-chat__peek-pill,
   .ai-chat__sessions-splitter::after,
   .ai-chat__process-chevron,
   .ai-chat__mention-chevron {
