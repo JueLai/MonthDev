@@ -15,6 +15,7 @@ import {
 } from '../api/projects'
 import type { LocalImportProbe, ProjectUpdate } from '../api/projects'
 import type { Project } from '../api/types'
+import { SELF_PROJECT_ID, readLastProjectId, writeLastProjectId } from '../utils/lastProject'
 
 export const useWorkspaceStore = defineStore('workspace', () => {
   const projects = ref<Project[]>([])
@@ -24,6 +25,39 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const savingLogo = ref(false)
   const savingProject = ref(false)
   const error = ref('')
+
+  /** 上次打开的项目 id（项目页退役后：默认项目与顶栏当前项目名都看它） */
+  const lastProjectId = ref(readLastProjectId())
+  /** 项目管理弹窗的开合（顶栏项目名、导航页「查看全部」共用） */
+  const managerOpen = ref(false)
+
+  function rememberProject(id: string) {
+    if (!id) return
+    lastProjectId.value = id
+    writeLastProjectId(id)
+  }
+
+  function openProjectManager() {
+    managerOpen.value = true
+  }
+
+  function closeProjectManager() {
+    managerOpen.value = false
+  }
+
+  /**
+   * 默认项目：优先用「上次打开的项目」，已不存在（或没记录）时回退到内置自举项目。
+   * 返回可用作路由参数的 projectId。
+   */
+  async function ensureDefaultProject(): Promise<string> {
+    if (!projects.value.length) await loadProjects()
+    const remembered = lastProjectId.value
+    if (projects.value.some((project) => project.id === remembered)) return remembered
+    const self = projects.value.find((project) => project.source.type === 'self')
+    const fallback = self?.id ?? SELF_PROJECT_ID
+    rememberProject(fallback)
+    return fallback
+  }
 
   function projectById(id: string | null | undefined) {
     return id ? projects.value.find((project) => project.id === id) : undefined
@@ -193,6 +227,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     savingLogo,
     savingProject,
     error,
+    lastProjectId,
+    managerOpen,
+    rememberProject,
+    openProjectManager,
+    closeProjectManager,
+    ensureDefaultProject,
     projectById,
     clearError,
     loadProjects,

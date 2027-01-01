@@ -2,7 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  ArrowLeft,
   ChevronRight,
   ChevronsRight,
   Code2,
@@ -29,17 +28,16 @@ import ImageViewer from '../components/editor/ImageViewer.vue'
 import DeleteEntryDialog from '../components/editor/DeleteEntryDialog.vue'
 import DocsWorkspace from '../components/docs/DocsWorkspace.vue'
 import DocPreview from '../components/docs/DocPreview.vue'
-import GitWorkspace from '../components/versions/GitWorkspace.vue'
+import GitDialog from '../components/versions/GitDialog.vue'
 import TerminalWorkspace from '../components/terminal/TerminalWorkspace.vue'
 import TerminalPanel from '../components/terminal/TerminalPanel.vue'
 import ApiTestWorkspace from '../components/apitest/ApiTestWorkspace.vue'
 import AiChatPanel from '../components/aichat/AiChatPanel.vue'
 import ScratchPad from '../components/workspace/ScratchPad.vue'
 import AppHeader from '../components/layout/AppHeader.vue'
-import UiAvatar from '../components/ui/UiAvatar.vue'
 import UiConfirmDialog from '../components/ui/UiConfirmDialog.vue'
 import UiContextMenu from '../components/ui/UiContextMenu.vue'
-import { SEPARATOR, type UiMenuEntry } from '../components/ui/contextMenu'
+import { type UiMenuEntry } from '../components/ui/contextMenu'
 import { useEditorStore } from '../stores/editor'
 import { useTerminalStore } from '../stores/terminal'
 import { useWorkspaceStore } from '../stores/workspace'
@@ -58,7 +56,6 @@ import { previewCopyItems, runPreviewCopy } from '../utils/previewMenu'
 import { useSelfBackendRestart } from '../utils/selfBackend'
 import { getErrorMessage } from '../api/client'
 import { useToastStore } from '../stores/toast'
-import type { Project } from '../api/types'
 import { CONTROL_PANEL_PATH } from '../types/editor'
 
 const store = useEditorStore()
@@ -71,9 +68,6 @@ const router = useRouter()
 const projectId = computed(() =>
   typeof route.params.projectId === 'string' ? route.params.projectId : '',
 )
-const projectName = ref('WorkBench')
-const projectLogo = `${import.meta.env.BASE_URL}favicon.svg`
-
 /** 从系统拖入文件到文件树：按命中的目录上传，没命中就放到项目根目录 */
 const {
   active: treeDropActive,
@@ -221,7 +215,6 @@ const sections = [
   { key: 'code', label: '代码', icon: Code2 },
   { key: 'docs', label: '文档', icon: FileText },
   { key: 'tests', label: '测试', icon: FlaskConical },
-  { key: 'versions', label: '版本管理', icon: GitBranch },
   { key: 'terminal', label: '终端', icon: Terminal },
 ] as const
 
@@ -236,9 +229,38 @@ const activeSection = ref<(typeof sections)[number]['key']>(
 const activeSectionTitle = computed(
   () => sections.find((section) => section.key === activeSection.value)?.label ?? '',
 )
-const gitMounted = ref(activeSection.value === 'versions')
+
+/** 版本管理已并入代码页：不再是独立模块 tab，而是弹窗 */
+const gitDialogOpen = ref(false)
 const docsMounted = ref(activeSection.value === 'docs')
 const apiTestMounted = ref(activeSection.value === 'tests')
+
+/** 代码页的 Git 图标角标：当前项目的未提交变更数（弹窗关着时靠轮询保持新鲜） */
+const gitChangeCount = computed(() =>
+  version.projectId === projectId.value ? (version.summary?.changed.total ?? 0) : 0,
+)
+const gitBadgeLabel = computed(() => (gitChangeCount.value > 99 ? '99+' : String(gitChangeCount.value)))
+
+const GIT_BADGE_POLL = 10000
+let gitBadgeTimer: number | undefined
+
+function pollGitBadge() {
+  if (activeSection.value !== 'code' || gitDialogOpen.value) return
+  if (!projectId.value || document.visibilityState === 'hidden') return
+  if (version.busy || version.loading.summary || version.loading.repos) return
+  void version.pollRefresh()
+}
+
+function toggleGitDialog() {
+  gitDialogOpen.value = !gitDialogOpen.value
+}
+
+function closeGitDialog() {
+  if (!gitDialogOpen.value) return
+  gitDialogOpen.value = false
+  // 弹窗里可能刚提交过，关掉后刷一下角标
+  if (projectId.value) void version.loadAll(projectId.value, { silent: true })
+}
 
 watch(activeSection, (value) => {
   if (value === 'docs') {
@@ -247,13 +269,6 @@ watch(activeSection, (value) => {
   }
   if (value === 'tests') {
     apiTestMounted.value = true
-    return
-  }
-  if (value !== 'versions') return
-  if (!gitMounted.value) {
-    gitMounted.value = true
-  } else if (projectId.value) {
-    version.loadAll(projectId.value, { silent: true })
   }
 })
 
@@ -263,7 +278,7 @@ function selectSection(key: (typeof sections)[number]['key']) {
   const query = { ...route.query }
   if (key === 'code') delete query.section
   else query.section = key
-  if (key !== 'versions') delete query.commit
+  delete query.commit
   router.push({ query })
 }
 
@@ -277,7 +292,7 @@ watch(
   },
 )
 
-/** 顶栏模块标签的右键菜单（代码 / 文档 / 测试 / 版本管理 / 终端） */
+/** 顶栏模块标签的右键菜单（代码 / 文档 / 测试 / 终端） */
 const navMenu = ref<{ x: number; y: number; key: (typeof sections)[number]['key'] } | null>(null)
 
 const navMenuItems = computed<UiMenuEntry[]>(() => {
@@ -292,8 +307,6 @@ const navMenuItems = computed<UiMenuEntry[]>(() => {
       icon: section.icon,
       disabled: active,
     },
-    SEPARATOR,
-    { key: 'exit', label: '退出项目', icon: ArrowLeft, danger: true },
   ]
 })
 
@@ -305,7 +318,6 @@ function handleNavMenuSelect(key: string) {
   const target = navMenu.value
   if (!target) return
   if (key === 'switch') selectSection(target.key)
-  else if (key === 'exit') void router.push('/')
 }
 
 /** 代码 tab 的 Markdown 预览区右键菜单（预览是渲染出的 DOM，没有输入控件，得自己接管） */
@@ -338,9 +350,19 @@ async function enterProject(id: string) {
   if (!id) return
 
   const project = await workspace.ensureProject(id)
-  projectName.value = project?.name ?? 'WorkBench'
+  if (!project) {
+    // 项目不存在（旧链接 / 已被删除）：回退到默认项目，避免停在一个坏页面上
+    const fallback = await workspace.ensureDefaultProject()
+    if (fallback && fallback !== id) {
+      void router.replace({ name: 'workbench', params: { projectId: fallback } })
+    }
+    return
+  }
+  workspace.rememberProject(project.id)
   await loadSelfStatus()
   await store.loadProject(id)
+  // 代码页顶部的 Git 角标需要摘要，进项目就静默拉一次（弹窗打开时 GitWorkspace 会自己再拉）
+  void version.loadAll(id, { silent: true })
 }
 
 /** 从控制面板打开终端：本地会话优先在底部面板打开，SSH 会话进入终端模块。 */
@@ -392,10 +414,6 @@ function openScriptFile(path: string) {
 function openPreviewLink(payload: { path: string }) {
   const value = payload.path.trim()
   if (value) void store.openFile(value)
-}
-
-function handleProjectUpdated(project: Project) {
-  projectName.value = project.name
 }
 
 const language = computed(() =>
@@ -662,6 +680,9 @@ function handleTreeKeydown(event: KeyboardEvent) {
 onMounted(async () => {
   document.body.classList.add('fullscreen-route')
   window.addEventListener('keydown', handleTreeKeydown)
+  gitBadgeTimer = window.setInterval(pollGitBadge, GIT_BADGE_POLL)
+  // 旧链接 ?commit=<sha> 仍能直达：直接打开版本管理弹窗，弹窗里的 GitWorkspace 会打开该提交
+  if (typeof route.query.commit === 'string' && route.query.commit) gitDialogOpen.value = true
   await enterProject(projectId.value)
 })
 
@@ -673,6 +694,7 @@ onBeforeUnmount(() => {
   store.stopTreeWatch()
   window.removeEventListener('keydown', handleTreeKeydown)
   document.body.classList.remove('fullscreen-route')
+  if (gitBadgeTimer !== undefined) window.clearInterval(gitBadgeTimer)
   clearPushTimer()
 })
 </script>
@@ -680,10 +702,8 @@ onBeforeUnmount(() => {
 <template>
   <div class="editor-page">
     <AppHeader>
-      <!-- 项目上下文：项目名 + 项目模块 tab（全局导航由 AppHeader 常驻） -->
+      <!-- 项目上下文：项目模块 tab（全局导航由 AppHeader 常驻） -->
       <template #context>
-        <UiAvatar class="editor-header__logo" :src="projectLogo" :name="projectName" :size="20" />
-        <span class="editor-header__project">{{ projectName }}</span>
         <nav class="editor-header__nav" role="tablist" aria-label="项目模块">
           <button
             v-for="section in sections"
@@ -720,6 +740,19 @@ onBeforeUnmount(() => {
           @toggle-terminal="toggleTerminalPanel"
           @toggle-ai="toggleAiPanel"
         />
+        <button
+          v-if="activeSection === 'code'"
+          type="button"
+          class="editor-header__git"
+          :class="{ 'is-active': gitDialogOpen }"
+          title="版本管理"
+          aria-label="版本管理"
+          :aria-pressed="gitDialogOpen"
+          @click="toggleGitDialog"
+        >
+          <GitBranch :size="14" />
+          <span v-if="gitChangeCount" class="editor-header__git-badge">{{ gitBadgeLabel }}</span>
+        </button>
         <template v-if="isSelfProject">
           <span
             class="editor-header__self-badge"
@@ -739,13 +772,6 @@ onBeforeUnmount(() => {
             {{ restartingBackend ? '重启中…' : '重启后端' }}
           </button>
         </template>
-      </template>
-
-      <template #back>
-        <RouterLink to="/" class="editor-header__back" title="退出项目">
-          <ArrowLeft :size="14" />
-          退出项目
-        </RouterLink>
       </template>
     </AppHeader>
 
@@ -873,7 +899,6 @@ onBeforeUnmount(() => {
             :project="currentProject"
             @open-terminal="openTerminal"
             @open-file="openScriptFile"
-            @updated="handleProjectUpdated"
           />
           <div v-else-if="store.loadingTree" class="editor-empty">加载目录中…</div>
           <div v-else-if="store.activeFileLoading" class="editor-empty">加载文件中…</div>
@@ -931,12 +956,6 @@ onBeforeUnmount(() => {
             </div>
           </Transition>
         </template>
-        <GitWorkspace
-          v-if="gitMounted"
-          v-show="activeSection === 'versions'"
-          :project-id="projectId"
-          :active="activeSection === 'versions'"
-        />
         <DocsWorkspace
           v-if="docsMounted"
           v-show="activeSection === 'docs'"
@@ -954,7 +973,6 @@ onBeforeUnmount(() => {
         <div
           v-if="
             activeSection !== 'code' &&
-            activeSection !== 'versions' &&
             activeSection !== 'docs' &&
             activeSection !== 'terminal' &&
             activeSection !== 'tests'
@@ -985,7 +1003,6 @@ onBeforeUnmount(() => {
 
     <EditorStatusBar
       :project-id="projectId"
-      :section="activeSection"
       :path="store.activePath"
       :show-file-info="showEditorStatus"
       :diff-mode="Boolean(store.diffPath)"
@@ -998,7 +1015,7 @@ onBeforeUnmount(() => {
       :has-bom="store.activeHasBom"
       :content="store.activeContent"
       :language="activeLanguageLabel"
-      @open-versions="selectSection('versions')"
+      @open-versions="toggleGitDialog"
       @open-terminal="openTerminalFromStatus"
     />
 
@@ -1008,6 +1025,7 @@ onBeforeUnmount(() => {
       @add-references="handleAddReferences"
     />
     <ScratchPad v-if="scratchOpen" :project-id="projectId" @close="scratchOpen = false" />
+    <GitDialog v-if="gitDialogOpen" :project-id="projectId" @close="closeGitDialog" />
     <DeleteEntryDialog
       :target="store.deleteDialog"
       :busy="store.deleteBusy"
@@ -1038,36 +1056,55 @@ onBeforeUnmount(() => {
   letter-spacing: normal;
 }
 
-.editor-header__back {
+/* 代码页顶栏的 Git 入口：图标 + 未提交变更数角标 */
+.editor-header__git {
+  position: relative;
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  width: 28px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0;
+  border: none;
   border-radius: 4px;
-  color: var(--banner-text);
-  font-size: 13px;
-  font-weight: 500;
-  text-decoration: none;
-  white-space: nowrap;
+  background: transparent;
+  color: var(--banner-text-muted);
+  cursor: pointer;
   transition:
     background-color 150ms ease,
     color 150ms ease;
 }
 
-.editor-header__back:hover {
+.editor-header__git:hover {
   background: var(--banner-surface);
+  color: var(--banner-text);
 }
 
-.editor-header__back:active {
+.editor-header__git.is-active {
   background: var(--banner-surface);
-  color: var(--banner-surface-strong-text);
+  color: var(--banner-text);
 }
 
-.editor-header__back:focus-visible {
+.editor-header__git:focus-visible {
   outline: 1px solid var(--banner-focus);
   outline-offset: -1px;
+}
+
+.editor-header__git-badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
 }
 
 .editor-header__self-badge {
@@ -1132,29 +1169,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 项目上下文（AppHeader 的插槽内容）：项目 logo + 项目名 */
-.editor-header__logo {
-  flex-shrink: 0;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--banner-logo-border);
-  border-radius: 5px;
-  background: var(--banner-logo-bg);
-  box-shadow: var(--banner-logo-shadow);
-  color: var(--banner-text-muted);
-}
-
-.editor-header__project {
-  flex-shrink: 0;
-  max-width: 180px;
-  overflow: hidden;
-  color: var(--banner-text);
-  font-size: 13px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
+/* 项目上下文（AppHeader 的插槽内容）：仅项目模块 tab */
 .editor-header__nav {
   display: flex;
   align-items: center;
@@ -1566,7 +1581,6 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .editor-header__back,
   .editor-header__nav-item,
   .diff-header__close,
   .code-switch__item {

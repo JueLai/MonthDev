@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { readLastProjectId } from '../utils/lastProject'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -8,9 +9,13 @@ const router = createRouter({
       component: () => import('../views/WorkspaceLayout.vue'),
       children: [
         {
+          // 项目页已退役：根路径直接进上次打开的项目（没记录就是内置自举项目）
           path: '',
-          name: 'workspace',
-          component: () => import('../views/WorkspaceView.vue'),
+          name: 'home',
+          redirect: () => ({
+            name: 'workbench',
+            params: { projectId: readLastProjectId() },
+          }),
         },
         {
           path: 'nav',

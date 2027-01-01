@@ -1,40 +1,84 @@
 <script setup lang="ts">
-import { RouterLink, useRoute } from 'vue-router'
-import { Bot, Compass, Database, FileText, Folder, GitBranch, Terminal } from 'lucide-vue-next'
+import { computed, onMounted } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { Bot, ChevronDown, Compass, Database, GitBranch } from 'lucide-vue-next'
 import IdeSettingsButton from '../ui/IdeSettingsButton.vue'
 import ThemeToggle from '../ui/ThemeToggle.vue'
+import ProjectManagerDialog from '../workspace/ProjectManagerDialog.vue'
+import { useWorkspaceStore } from '../../stores/workspace'
+import type { Project } from '../../api/types'
 
 /**
  * 统一顶栏外壳：WorkspaceLayout（全局页面）与 WorkBenchView（项目内）共用同一条顶栏。
  *
- * 左侧固定为 MonthDev 品牌 + 全局导航；进入项目后由调用方通过插槽追加项目上下文：
- *   #context  项目名（logo）+ 项目模块 tab（代码/文档/测试/版本管理/终端）
+ * 左侧固定为当前项目名（+ 全局导航）；进入项目后由调用方通过插槽追加项目上下文：
+ *   #context  项目模块 tab（代码/文档/测试/终端）
  *   #actions  项目专属按钮（布局开关、自举徽标、重启后端…）
- *   #back     「退出项目」
  * 右侧的设置齿轮与主题切换由顶栏自己渲染，保证两处入口位置一致。
+ *
+ * 「项目管理」也收在顶栏：点当前项目名开弹窗（项目页已退役，弹窗才是入口）。
  *
  * translucent：导航页的磨砂渐隐（壁纸从顶栏背后透出）。
  */
 const props = defineProps<{ translucent?: boolean }>()
 const route = useRoute()
+const router = useRouter()
+const workspace = useWorkspaceStore()
 const logoUrl = `${import.meta.env.BASE_URL}favicon.svg`
 
 const globalNav = [
   { label: '导航', name: 'nav', to: '/nav', icon: Compass },
-  { label: '项目', name: 'workspace', to: '/', icon: Folder },
   { label: 'Agent', name: 'agents', to: '/agents', icon: Bot },
-  { label: '文档', name: 'docs', to: '/docs', icon: FileText },
   { label: '数据库', name: 'database', to: '/database', icon: Database },
-  { label: '终端', name: 'terminal', to: '/terminal', icon: Terminal },
   { label: 'Gitea', name: 'gitea', to: '/gitea', icon: GitBranch },
 ]
+
+/** 顶栏显示的项目：项目内看当前项目，全局页面看「上次打开的项目」 */
+const currentProjectId = computed(() => {
+  const param = route.name === 'workbench' ? route.params.projectId : ''
+  const id = typeof param === 'string' && param ? param : workspace.lastProjectId
+  return id
+})
+
+const currentProject = computed(() => workspace.projectById(currentProjectId.value) ?? null)
+const currentProjectName = computed(() => currentProject.value?.name ?? '项目管理')
+/** 项目自己设了 logo 就用它，没设就用 MonthDev 的 logo 兜底 */
+const currentProjectLogo = computed(() => currentProject.value?.logo_url || logoUrl)
+
+function openManager() {
+  workspace.openProjectManager()
+}
+
+/** 弹窗里选了个项目：跳过去（已在那个项目里就只关弹窗） */
+function handleManagerSelect(project: Project) {
+  workspace.closeProjectManager()
+  workspace.rememberProject(project.id)
+  if (route.name === 'workbench' && route.params.projectId === project.id) return
+  void router.push({ name: 'workbench', params: { projectId: project.id } })
+}
+
+onMounted(() => {
+  // 顶栏要显示项目名/logo，进任何页面都先把项目列表拿到
+  if (!workspace.projects.length) void workspace.loadProjects()
+})
 </script>
 
 <template>
   <header class="app-header" :class="{ 'is-translucent': props.translucent }">
     <div class="app-header__left">
-      <img class="app-header__logo" :src="logoUrl" alt="" width="20" height="20" />
-      <span class="app-header__brand">MonthDev</span>
+      <!-- 当前项目 + 项目管理入口（顶栏最左侧就是项目，不再放 MonthDev 品牌区） -->
+      <button
+        type="button"
+        class="app-header__project"
+        :title="`${currentProjectName} · 点击打开项目管理`"
+        :aria-label="`当前项目：${currentProjectName}，点击打开项目管理`"
+        @click="openManager"
+      >
+        <img class="app-header__project-logo" :src="currentProjectLogo" alt="" width="18" height="18" />
+        <span class="app-header__project-name">{{ currentProjectName }}</span>
+        <ChevronDown :size="12" class="app-header__project-caret" />
+      </button>
+
       <span class="app-header__divider" aria-hidden="true" />
 
       <nav class="app-header__nav" aria-label="主导航">
@@ -50,11 +94,10 @@ const globalNav = [
         </RouterLink>
       </nav>
 
-      <!-- 项目上下文：进入项目后追加（项目名 + 项目模块 tab） -->
-      <template v-if="$slots.context">
-        <span class="app-header__divider app-header__divider--context" aria-hidden="true" />
+      <!-- 项目上下文：进入项目后追加（项目模块 tab），与全局导航之间的间距跟导航项一致 -->
+      <div v-if="$slots.context" class="app-header__context">
         <slot name="context" />
-      </template>
+      </div>
     </div>
 
     <div class="app-header__right">
@@ -63,6 +106,13 @@ const globalNav = [
       <ThemeToggle :class="{ 'is-solid': props.translucent }" />
       <slot name="back" />
     </div>
+
+    <ProjectManagerDialog
+      :visible="workspace.managerOpen"
+      :current-project-id="currentProjectId"
+      @update:visible="workspace.managerOpen = $event"
+      @select="handleManagerSelect"
+    />
   </header>
 </template>
 
@@ -123,25 +173,71 @@ const globalNav = [
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 12px;
+  gap: 4px;
   min-width: 0;
 }
 
-.app-header__logo {
-  flex-shrink: 0;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--banner-logo-border);
-  border-radius: 5px;
-  background: var(--banner-logo-bg);
-  box-shadow: var(--banner-logo-shadow);
+/* 左侧 flex 的 4px 间距减去 2px，让项目 tab 与全局导航之间只剩 2px（与导航项间距一致） */
+.app-header__context {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin-left: -2px;
 }
 
-.app-header__brand {
+/* 当前项目名：顶栏最左侧的项目入口，点开是项目管理弹窗 */
+.app-header__project {
+  display: flex;
   flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  height: 26px;
+  padding: 0 6px 0 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
   color: var(--banner-text);
+  font-family: inherit;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.app-header__project:hover {
+  background: var(--banner-surface);
+}
+
+.app-header__project:focus-visible {
+  outline: 1px solid var(--banner-focus);
+  outline-offset: -1px;
+}
+
+.app-header__project-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-header__project-caret {
+  flex-shrink: 0;
+  color: var(--banner-text-muted);
+}
+
+.app-header__project-logo {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--banner-logo-border);
+  border-radius: 4px;
+  background: var(--banner-logo-bg);
+  box-shadow: var(--banner-logo-shadow);
+  object-fit: cover;
 }
 
 .app-header__divider {
@@ -149,11 +245,6 @@ const globalNav = [
   width: 1px;
   height: 16px;
   background: var(--banner-divider);
-}
-
-/* 项目上下文前的分隔线：把「全局导航」与「项目模块」视觉上分开 */
-.app-header__divider--context {
-  margin-left: 2px;
 }
 
 .app-header__nav {
@@ -228,14 +319,14 @@ const globalNav = [
 }
 
 @media (max-width: 720px) {
-  .app-header__brand,
   .app-header__divider {
     display: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .app-header__nav-item {
+  .app-header__nav-item,
+  .app-header__project {
     transition: none;
   }
 }
