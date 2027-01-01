@@ -661,6 +661,27 @@ export async function executeTool(
       })
     }
 
+    if (name === 'open_file') {
+      const target = toolTarget(ctx, String(args.path ?? ''))
+      const info = statSync(target, { throwIfNoEntry: false })
+      if (!info || !info.isFile()) {
+        throw new ToolError(`文件不存在：${String(args.path ?? '')}（可先用 list_files 确认路径）`)
+      }
+      const relative = toolLabel(ctx, target)
+      // 行号只做跳转提示：文件改名 / 行号越界由编辑器自己收拢，这里不读内容
+      const startLine = Math.max(0, Math.round(Number(args.start_line ?? 0)) || 0)
+      const rawEnd = Math.max(0, Math.round(Number(args.end_line ?? 0)) || 0)
+      const endLine = startLine > 0 && rawEnd > startLine ? rawEnd : 0
+      const lines = startLine > 0 ? { startLine, ...(endLine ? { endLine } : {}) } : {}
+      return toolOutcome({
+        result: { path: relative, opened: true, ...lines },
+        tool,
+        title,
+        summary: `${relative}${startLine > 0 ? ` · 第 ${startLine} 行` : ''}`,
+        detail: { path: relative, ...lines },
+      })
+    }
+
     if (name === 'search_code') {
       const pattern = String(args.pattern ?? '').trim()
       if (!pattern) throw new ToolError('pattern 不能为空')

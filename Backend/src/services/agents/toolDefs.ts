@@ -39,6 +39,31 @@ export const TOOL_DEFS: Dict[] = [
   {
     type: 'function',
     function: {
+      name: 'open_file',
+      description:
+        'Open a text file in the MonthDev code editor UI as the active tab (adding a tab if needed) and scroll to the given line. It does not return the file content: use read_file when you need to read. Call it when the user asks to open / show / jump to a file.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Project-relative file path' },
+          start_line: {
+            type: 'integer',
+            minimum: 1,
+            description: '1-based line to reveal; omit to just open the file',
+          },
+          end_line: {
+            type: 'integer',
+            minimum: 1,
+            description: '1-based last line to select together with start_line, optional',
+          },
+        },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'search_code',
       description:
         'Search text files with a regular expression. Returns matches with file path, line number and text, plus total match count. Use context to also get the surrounding lines in reading order (one window per match) so you can often skip a follow-up read_file. When has_more is true, call again with offset=next_offset to read the rest.',
@@ -811,6 +836,7 @@ export const TOOL_DEFS: Dict[] = [
 export const TOOL_META: Record<string, [string, string]> = {
   list_files: ['read', '列出文件'],
   read_file: ['read', '读取文件'],
+  open_file: ['read', '打开文件'],
   search_code: ['search', '搜索代码'],
   write_file: ['write', '写入文件'],
   apply_patch: ['write', '修改文件'],

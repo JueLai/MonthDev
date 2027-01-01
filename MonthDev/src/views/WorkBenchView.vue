@@ -929,6 +929,7 @@ onBeforeUnmount(() => {
               :path="store.activePath"
               :language="language"
               :model-value="store.activeContent"
+              :reveal-target="store.revealTarget"
               quotable
               referenceable
               @update:model-value="handleUpdate"

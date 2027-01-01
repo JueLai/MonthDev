@@ -163,6 +163,9 @@ export interface AiChatQuestion {
 
 export interface AiToolDetail {
   path?: string
+  /** open_file：要定位到的行号（从 1 开始） */
+  startLine?: number
+  endLine?: number
   command?: string
   cwd?: string
   output?: string[]
@@ -197,6 +200,8 @@ export type AiChatEvent =
   | {
       type: 'tool_end'
       id: string
+      /** 工具名（如 open_file），分类在 tool 字段里 */
+      name?: string
       tool: string
       title: string
       summary: string

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as monaco from '../../utils/monaco'
 import { getMonacoTheme } from '../../utils/monaco'
 import { isDark } from '../../utils/theme'
@@ -39,6 +39,8 @@ const props = defineProps<{
   minimap?: boolean
   /** 折叠箭头常驻显示，默认悬停时才显示 */
   foldingAlways?: boolean
+  /** 打开文件后要定位到的行（AI 的 open_file）：seq 变化即重新滚动 */
+  revealTarget?: { path: string; line: number; endLine: number | null; seq: number } | null
 }>()
 
 const emit = defineEmits<{
@@ -64,6 +66,8 @@ let editorSubs: monaco.IDisposable[] = []
 let quoteTimer: number | undefined
 let quoteAnchor: SelectionPayload | null = null
 let pointerDown = false
+/** 已处理过的定位行序号，避免重复滚动 */
+let appliedRevealSeq = 0
 
 /** 选中结束后停顿多久再显示引用按钮 */
 const QUOTE_DELAY = 300
@@ -280,7 +284,33 @@ watch(
     htmlPreviewKey?.set(isHtmlFile(path))
     editor.setModel(resolveModel(path, props.modelValue, props.language))
     emitCursor()
+    void nextTick(applyReveal)
   },
+)
+
+/** 滚动到 revealTarget 指定的行（AI 打开文件 / 跳到某行） */
+function applyReveal() {
+  const target = props.revealTarget
+  const model = editor?.getModel()
+  if (!editor || !target || !model) return
+  if (target.path !== props.path || target.seq === appliedRevealSeq) return
+  const lineCount = model.getLineCount()
+  const line = Math.min(Math.max(1, target.line), lineCount)
+  const requestedEnd = target.endLine ?? line
+  const endLine = Math.min(Math.max(line, requestedEnd), lineCount)
+  editor.setSelection(
+    new monaco.Selection(line, 1, endLine, model.getLineMaxColumn(endLine)),
+  )
+  editor.revealLineInCenter(line)
+  appliedRevealSeq = target.seq
+}
+
+watch(
+  () => props.revealTarget,
+  () => {
+    void nextTick(applyReveal)
+  },
+  { deep: true },
 )
 
 watch(

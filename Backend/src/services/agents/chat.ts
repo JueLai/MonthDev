@@ -91,6 +91,7 @@ const SUMMARY_RETRY_COOLDOWN = 60_000
 const CHAT_TOOLS = new Set([
   'list_files',
   'read_file',
+  'open_file',
   'search_code',
   'git_status',
   'git_diff',
@@ -1190,6 +1191,8 @@ async function runChat(options: TurnOptions): Promise<Dict> {
         emitEvent({
           type: 'tool_end',
           id: call.id,
+          // 工具名（不是分类）：前端靠它在编辑器里同步副作用，如 open_file 打开文件
+          name: call.name,
           tool: outcome.tool,
           title: outcome.title,
           summary: outcome.summary,

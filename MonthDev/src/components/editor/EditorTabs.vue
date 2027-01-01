@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { LayoutDashboard, X } from 'lucide-vue-next'
 import UiConfirmDialog from '../ui/UiConfirmDialog.vue'
 import UiContextMenu from '../ui/UiContextMenu.vue'
@@ -7,6 +7,59 @@ import { SEPARATOR, type UiMenuEntry } from '../ui/contextMenu'
 import { useEditorStore } from '../../stores/editor'
 
 const store = useEditorStore()
+
+const tabsRef = ref<HTMLElement | null>(null)
+
+/**
+ * 把激活的标签页滚到可见区域（横向）。
+ * 目录树点击、AI 打开文件都会改 activePath，这里统一负责定位。
+ * 用 getBoundingClientRect 量当前屏幕位置（已含滚动，调整 scrollLeft 是 1:1 的），
+ * 不依赖 offsetLeft/offsetParent；重复调用是幂等的，已经在可见区内就不动。
+ */
+function scrollActiveIntoView() {
+  const container = tabsRef.value
+  if (!container) return
+  const active = container.querySelector<HTMLElement>('.tab.is-active')
+  if (!active) return
+
+  const activeRect = active.getBoundingClientRect()
+  // 还没布局（或标签处于隐藏的面试区）时不处理，等下一帧
+  if (activeRect.width === 0 && activeRect.height === 0) {
+    requestAnimationFrame(scrollActiveIntoView)
+    return
+  }
+
+  const containerRect = container.getBoundingClientRect()
+  // 开头的固定标签页是 sticky 的，会盖在滚动区左侧：可见区的左边界以它的右边缘为准
+  let visibleLeft = containerRect.left
+  for (const el of container.querySelectorAll<HTMLElement>('.tab.is-fixed')) {
+    visibleLeft = Math.max(visibleLeft, el.getBoundingClientRect().right)
+  }
+  const visibleRight = containerRect.right
+
+  const gap = 8
+  if (activeRect.left < visibleLeft) {
+    container.scrollLeft -= visibleLeft - activeRect.left + gap
+  } else if (activeRect.right > visibleRight) {
+    container.scrollLeft += activeRect.right - visibleRight + gap
+  }
+}
+
+/**
+ * 激活标签变化（切文件 / AI 打开）或标签数量变化（新建标签、关闭）后定位；
+ * flush: 'post' 保证量到的是更新后的 DOM。
+ */
+watch(
+  () => [store.activePath, store.tabs.length],
+  () => {
+    void nextTick(() => requestAnimationFrame(scrollActiveIntoView))
+  },
+  { flush: 'post' },
+)
+
+onMounted(() => {
+  void nextTick(() => requestAnimationFrame(scrollActiveIntoView))
+})
 
 const menu = ref<{ x: number; y: number; path: string } | null>(null)
 
@@ -133,7 +186,7 @@ function handleMenuSelect(key: string) {
 
 <template>
   <div class="tabs-bar">
-    <div class="tabs" @scroll="closeMenu" @wheel="onTabsWheel">
+    <div ref="tabsRef" class="tabs" @scroll="closeMenu" @wheel="onTabsWheel">
       <div
         v-for="tab in store.tabs"
         :key="tab.path"
@@ -191,6 +244,7 @@ function handleMenuSelect(key: string) {
 }
 
 .tabs {
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;

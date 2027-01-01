@@ -41,6 +41,7 @@ import {
   type UpdateAiModelInput,
 } from '../api/aiChat'
 import { useTerminalStore } from './terminal'
+import { useEditorStore } from './editor'
 import { messageFromDto, type AiChatBlock, type AiChatMessage } from '../utils/aiChatMessage'
 export type {
   AiChatBlock,
@@ -616,6 +617,16 @@ function createAiChatStore(storeId: string, scope: AiChatScope) {
           item.state = event.state
           item.summary = event.summary
           item.detail = event.detail
+        }
+        // AI 用 open_file 打开文件：在编辑器里切成活动标签并定位到该行
+        if (event.name === 'open_file' && event.state === 'done' && event.detail?.path) {
+          const editorStore = useEditorStore()
+          if (editorStore.projectId === projectId) {
+            void editorStore.openFile(event.detail.path, {
+              line: event.detail.startLine,
+              endLine: event.detail.endLine,
+            })
+          }
         }
         // Agent 终端发生创建、执行或关闭后同步刷新终端列表
         if (event.detail?.terminalId) {

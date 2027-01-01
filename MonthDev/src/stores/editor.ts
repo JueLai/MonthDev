@@ -84,6 +84,14 @@ export const useEditorStore = defineStore('editor', () => {
   const docsExpandedPaths = ref<Set<string>>(new Set())
   const tabs = ref<OpenTab[]>([])
   const activePath = ref<string | null>(null)
+  /**
+   * 打开文件后要定位到的行（AI 的 open_file 用）：seq 递增保证同一文件再次定位也会触发；
+   * 编辑器（MonacoEditor）消费后滚动到该行。
+   */
+  const revealTarget = ref<{ path: string; line: number; endLine: number | null; seq: number } | null>(
+    null,
+  )
+  let revealSeq = 0
   const contents = ref<Record<string, string>>({})
   const savedContents = ref<Record<string, string>>({})
   /** 文件是否带 UTF-8 BOM，用于状态栏展示编码 */
@@ -785,7 +793,20 @@ export const useEditorStore = defineStore('editor', () => {
     }
   }
 
-  async function openFile(rawPath: string) {
+  async function openFile(rawPath: string, options: { line?: number; endLine?: number } = {}) {
+    /** 定位行：先把目标记下来，内容就绪后编辑器按它滚动 */
+    const markReveal = (path: string): void => {
+      const line = Math.floor(options.line ?? 0)
+      if (line < 1) return
+      const endLine = Math.floor(options.endLine ?? 0)
+      revealTarget.value = {
+        path,
+        line,
+        endLine: endLine > line ? endLine : null,
+        seq: (revealSeq += 1),
+      }
+    }
+
     if (rawPath === CONTROL_PANEL_PATH) {
       activePath.value = rawPath
       diffPath.value = null
@@ -805,12 +826,16 @@ export const useEditorStore = defineStore('editor', () => {
     diffPath.value = null
     persistTabs()
 
-    if (contents.value[path] !== undefined) return
+    if (contents.value[path] !== undefined) {
+      markReveal(path)
+      return
+    }
 
     // 图片等二进制文件不读文本内容，由预览区直接渲染
     if (isImageFile(path)) {
       contents.value[path] = ''
       savedContents.value[path] = ''
+      markReveal(path)
       return
     }
 
@@ -820,6 +845,7 @@ export const useEditorStore = defineStore('editor', () => {
       contents.value[path] = file.content
       savedContents.value[path] = file.content
       boms.value[path] = file.has_bom
+      markReveal(path)
     } catch (err) {
       fail(err)
       closeTab(path)
@@ -1603,6 +1629,7 @@ export const useEditorStore = defineStore('editor', () => {
     treeRevision,
     expandedPaths,
     treeDirLoading,
+    revealTarget,
     docsExpandedPaths,
     contents,
     tabs,
